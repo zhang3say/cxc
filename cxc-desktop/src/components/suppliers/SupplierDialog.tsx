@@ -21,7 +21,7 @@ interface SupplierDialogProps {
   t: Messages;
   saving: boolean;
   onClose: () => void;
-  onSubmit: (input: SupplierInput, probeAfterSave: boolean) => Promise<void>;
+  onSubmit: (input: SupplierInput) => Promise<void>;
 }
 
 interface KeyDraft {
@@ -135,7 +135,7 @@ export function SupplierDialog({
     });
   };
 
-  const submit = async (probeAfterSave: boolean) => {
+  const submit = async () => {
     if (!name.trim()) {
       setError(t.supplierName);
       return;
@@ -164,16 +164,13 @@ export function SupplierDialog({
     }
     setError(null);
     try {
-      await onSubmit(
-        {
-          name: name.trim(),
-          base_url: baseUrl.trim(),
-          remark: remark.trim() || undefined,
-          keys: payloadKeys,
-          default_key_id: defaultKeyId,
-        },
-        probeAfterSave,
-      );
+      await onSubmit({
+        name: name.trim(),
+        base_url: baseUrl.trim(),
+        remark: remark.trim() || undefined,
+        keys: payloadKeys,
+        default_key_id: defaultKeyId,
+      });
     } catch (submitError) {
       setError(errorText(submitError));
     }
@@ -352,7 +349,7 @@ export function SupplierDialog({
           <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
             {t.cancel}
           </Button>
-          <Button size="sm" onClick={() => void submit(false)} disabled={saving}>
+          <Button size="sm" onClick={() => void submit()} disabled={saving}>
             {saving ? <Loader2 className="size-3 animate-spin" /> : null}
             {saving ? t.saving : t.save}
           </Button>

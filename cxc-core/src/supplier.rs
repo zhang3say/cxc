@@ -160,8 +160,8 @@ pub fn new_id() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-pub fn short_id(id: &str) -> &str {
-    &id[..id.len().min(8)]
+pub fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
 }
 
 pub fn normalize_name(raw: &str) -> Result<String, SupplierError> {

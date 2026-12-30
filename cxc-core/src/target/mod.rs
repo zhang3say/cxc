@@ -250,33 +250,38 @@ pub fn default_dir_in_home(kind: AgentKind, home: &Path) -> PathBuf {
 /// 从 WSL 获取 Windows 用户家目录：优先 `cmd.exe /c echo %USERPROFILE%`，再回退 `/mnt/c/Users/$USER`。
 #[cfg(target_os = "linux")]
 pub(crate) fn windows_home_from_wsl() -> Option<PathBuf> {
-    let cmd = if Path::new("/mnt/c/Windows/System32/cmd.exe").exists() {
-        "/mnt/c/Windows/System32/cmd.exe"
-    } else {
-        "cmd.exe"
-    };
-    if let Ok(output) = crate::process::command(cmd)
-        .args(["/c", "echo", "%USERPROFILE%"])
-        .output()
-        && output.status.success()
-    {
-        let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !raw.is_empty()
-            && !raw.contains('%')
-            && let Some(wsl_path) = windows_path_to_wsl(&raw)
-            && wsl_path.exists()
-        {
-            return Some(wsl_path);
-        }
-    }
+    static CACHE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let cmd = if Path::new("/mnt/c/Windows/System32/cmd.exe").exists() {
+                "/mnt/c/Windows/System32/cmd.exe"
+            } else {
+                "cmd.exe"
+            };
+            if let Ok(output) = crate::process::command(cmd)
+                .args(["/c", "echo", "%USERPROFILE%"])
+                .output()
+                && output.status.success()
+            {
+                let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !raw.is_empty()
+                    && !raw.contains('%')
+                    && let Some(wsl_path) = windows_path_to_wsl(&raw)
+                    && wsl_path.exists()
+                {
+                    return Some(wsl_path);
+                }
+            }
 
-    let username = std::env::var("USER").ok()?;
-    [
-        PathBuf::from(format!("/mnt/c/Users/{username}")),
-        PathBuf::from(format!("/mnt/c/Users/{}", username.to_lowercase())),
-    ]
-    .into_iter()
-    .find(|candidate| candidate.exists())
+            let username = std::env::var("USER").ok()?;
+            [
+                PathBuf::from(format!("/mnt/c/Users/{username}")),
+                PathBuf::from(format!("/mnt/c/Users/{}", username.to_lowercase())),
+            ]
+            .into_iter()
+            .find(|candidate| candidate.exists())
+        })
+        .clone()
 }
 
 #[cfg(target_os = "linux")]
@@ -474,18 +479,70 @@ pub fn backup(path: &Path) -> Result<(), TargetError> {
 }
 
 pub fn write_secure_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.exists()
-    {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if !parent.exists() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, contents)?;
+
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| "file".into());
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.{pid}.{seq}.cxc.tmp"));
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(path)?.permissions();
-        permissions.set_mode(0o600);
-        fs::set_permissions(path, permissions)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    let rename_res = match fs::rename(&tmp_path, path) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(err) if path.exists() => {
+            // Windows 上 rename 覆盖已存在文件可能失败；先移至备份名，失败时回滚。
+            let prev_path = parent.join(format!(".{file_name}.{pid}.{seq}.cxc.prev"));
+            if fs::rename(path, &prev_path).is_err() {
+                return Err(err);
+            }
+            match fs::rename(&tmp_path, path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&prev_path);
+                    Ok(())
+                }
+                Err(rename_err) => {
+                    let _ = fs::rename(&prev_path, path);
+                    Err(rename_err)
+                }
+            }
+        }
+        Err(err) => Err(err),
+    };
+    if let Err(err) = rename_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
     Ok(())
 }

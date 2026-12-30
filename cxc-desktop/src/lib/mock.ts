@@ -376,9 +376,11 @@ function normalizeClaudeModels(models?: ClaudeModels): ClaudeModels | undefined 
   return entries.length ? (Object.fromEntries(entries) as ClaudeModels) : undefined;
 }
 
+const mockDriftedKeys = new Set<string>(["codex:wsl"]);
+
 function normalizeWebSearch(policy?: GrokWebSearch): GrokWebSearch | undefined {
   if (!policy) return undefined;
-  if (policy.mode === "model" && !policy.model.trim()) return { mode: "follow" };
+  if (policy.mode === "model" && !policy.model.trim()) return undefined;
   return policy;
 }
 
@@ -522,7 +524,7 @@ export async function mockInvoke<T>(
                   : "settings.json";
           const slot = config.agents[kind]?.[env];
           const hasActive = Boolean(slot?.active);
-          const isDrifted = kind === "codex" && env === "wsl" && hasActive;
+          const isDrifted = mockDriftedKeys.has(`${kind}:${env}`) && hasActive;
           const warnings: string[] = [];
           if (kind === "codex" && env === "wsl") {
             warnings.push("检测到外部顶层 openai_base_url 字段，可能覆盖当前中转站配置");
@@ -583,6 +585,7 @@ export async function mockInvoke<T>(
       const env = envKey(payload.env as string);
       const slot = config.agents[kind]?.[env];
       if (slot) slot.active = null;
+      mockDriftedKeys.delete(`${kind}:${env}`);
       save(config);
       return clone(config) as T;
     }
@@ -600,10 +603,11 @@ export async function mockInvoke<T>(
       const masked = key?.api_key
         ? `${key.api_key.slice(0, 4)}…${key.api_key.slice(-4)}`
         : "";
+      const sep = env === "windows" ? "\\" : "/";
       const preview: ApplyPreview = {
         files: [
           {
-            path: `${mockDefaultDir(kind, env)}/${kind === "codex" || kind === "grok" ? "config.toml" : kind === "opencode" ? "opencode.jsonc" : kind === "antigravity" ? "config.json" : "settings.json"}`,
+            path: `${mockDefaultDir(kind, env)}${sep}${kind === "codex" || kind === "grok" ? "config.toml" : kind === "opencode" ? "opencode.jsonc" : kind === "antigravity" ? "config.json" : "settings.json"}`,
             exists: true,
             changes: [
               { key: "model", value: binding.model },
@@ -773,7 +777,7 @@ export async function mockInvoke<T>(
       const built = buildConfig(config, input, `bind-${id().slice(0, 8)}`);
       const slot = config.agents[agent]?.[env] ?? { bindings: [] };
       slot.bindings = [...(slot.bindings ?? []), built];
-      if (activate || !slot.active) slot.active = built.id;
+      if (activate) slot.active = built.id;
       config.agents[agent] = { ...config.agents[agent], [env]: slot };
       save(config);
       return clone(config) as T;
@@ -817,13 +821,18 @@ export async function mockInvoke<T>(
         throw new Error("绑定不存在");
       }
       slot.active = bindingId;
+      mockDriftedKeys.delete(`${agent}:${env}`);
       save(config);
       return clone(config) as T;
     }
 
-    case "rewrite_agent":
+    case "rewrite_agent": {
       await delay(300);
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      mockDriftedKeys.delete(`${agent}:${env}`);
       return clone(config) as T;
+    }
 
     case "get_sync_config": {
       return (config.sync ?? {

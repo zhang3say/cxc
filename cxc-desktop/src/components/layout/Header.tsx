@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import type { Messages } from "@/lib/i18n";
 import { WindowControls, WindowsWindowControls, isMac } from "./WindowControls";
 
-export type Section = "suppliers" | "agents" | "settings";
+export type Section = "suppliers" | "agents";
 
 interface HeaderProps {
   section: Section;

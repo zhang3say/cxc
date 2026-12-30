@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use crate::agent::{AgentConfig, AgentKind, AgentSlot, Agents};
+use crate::agent::{AgentKind, AgentSlot, Agents};
 use crate::config::{Config, Env};
 use crate::protocol::Protocol;
 use crate::supplier::{Supplier, SupplierModel};
@@ -26,27 +26,32 @@ pub struct MergeReport {
 pub fn merge_payload(cfg: &mut Config, payload: SyncPayload) -> MergeReport {
     let mut report = MergeReport::default();
     let mut id_map: HashMap<String, String> = HashMap::new();
+    let mut key_id_map: HashMap<(String, String), String> = HashMap::new();
 
     for remote in payload.suppliers {
-        let local_id =
+        let remote_id = remote.id.clone();
+        let (local_id, mapped_keys) =
             if let Some(local) = cfg.suppliers.iter_mut().find(|local| local.id == remote.id) {
-                merge_supplier(local, &remote);
+                let km = merge_supplier(local, &remote);
                 report.suppliers_updated += 1;
-                local.id.clone()
+                (local.id.clone(), km)
             } else if let Some(local) = cfg
                 .suppliers
                 .iter_mut()
                 .find(|local| same_endpoint(local, &remote))
             {
-                merge_supplier(local, &remote);
+                let km = merge_supplier(local, &remote);
                 report.suppliers_updated += 1;
-                local.id.clone()
+                (local.id.clone(), km)
             } else {
                 cfg.suppliers.push(remote.clone());
                 report.suppliers_added += 1;
-                remote.id.clone()
+                (remote.id.clone(), HashMap::new())
             };
-        id_map.insert(remote.id, local_id);
+        for (rk, lk) in mapped_keys {
+            key_id_map.insert((remote_id.clone(), rk), lk);
+        }
+        id_map.insert(remote_id, local_id);
     }
 
     for kind in AgentKind::ALL {
@@ -56,7 +61,14 @@ pub fn merge_payload(cfg: &mut Config, payload: SyncPayload) -> MergeReport {
             };
             let mut remote_slot = remote_slot;
             for binding in &mut remote_slot.bindings {
-                if let Some(supplier_id) = id_map.get(&binding.supplier_id) {
+                let orig_supplier_id = binding.supplier_id.clone();
+                if let Some(orig_key_id) = binding.key_id.as_deref()
+                    && let Some(mapped_key) =
+                        key_id_map.get(&(orig_supplier_id.clone(), orig_key_id.to_string()))
+                {
+                    binding.key_id = Some(mapped_key.clone());
+                }
+                if let Some(supplier_id) = id_map.get(&orig_supplier_id) {
                     binding.supplier_id = supplier_id.clone();
                 }
             }
@@ -118,11 +130,11 @@ fn count_bindings(agents: &Agents) -> usize {
         .sum()
 }
 
-fn merge_supplier(local: &mut Supplier, remote: &Supplier) {
+fn merge_supplier(local: &mut Supplier, remote: &Supplier) -> HashMap<String, String> {
     local.name = remote.name.clone();
     local.base_url = remote.base_url.clone();
     local.remark = remote.remark.clone();
-    merge_keys(local, remote);
+    let key_map = merge_keys(local, remote);
     local.protocols = Protocol::normalize_all(
         local
             .protocols
@@ -152,24 +164,30 @@ fn merge_supplier(local: &mut Supplier, remote: &Supplier) {
             });
         }
     }
+    key_map
 }
 
 /// 账号按 id 合并：远端新增的账号加入，同名同 Key 的账号去重，本地独有账号保留。
-fn merge_keys(local: &mut Supplier, remote: &Supplier) {
+/// 返回 `remote_key_id -> local_key_id` 映射，供绑定重映射 `key_id`。
+fn merge_keys(local: &mut Supplier, remote: &Supplier) -> HashMap<String, String> {
+    let mut key_map = HashMap::new();
     for remote_key in &remote.keys {
-        let same_id = local.keys.iter_mut().find(|key| key.id == remote_key.id);
-        if let Some(key) = same_id {
+        if let Some(key) = local.keys.iter_mut().find(|key| key.id == remote_key.id) {
             key.name = remote_key.name.clone();
             key.api_key = remote_key.api_key.clone();
             key.remark = remote_key.remark.clone();
+            key_map.insert(remote_key.id.clone(), key.id.clone());
             continue;
         }
-        let same_key = local
+        if let Some(existing) = local
             .keys
             .iter()
-            .any(|key| key.api_key.trim() == remote_key.api_key.trim());
-        if !same_key {
+            .find(|key| key.api_key.trim() == remote_key.api_key.trim())
+        {
+            key_map.insert(remote_key.id.clone(), existing.id.clone());
+        } else {
             local.keys.push(remote_key.clone());
+            key_map.insert(remote_key.id.clone(), remote_key.id.clone());
         }
     }
     if local.default_key_id.is_none() {
@@ -182,6 +200,7 @@ fn merge_keys(local: &mut Supplier, remote: &Supplier) {
     {
         local.default_key_id = local.keys.first().map(|key| key.id.clone());
     }
+    key_map
 }
 
 fn same_endpoint(left: &Supplier, right: &Supplier) -> bool {
@@ -193,12 +212,10 @@ fn same_endpoint(left: &Supplier, right: &Supplier) -> bool {
             .is_some_and(|(a, b)| a == b)
 }
 
-#[allow(dead_code)]
-fn _assert_binding_type(_: &AgentConfig) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::AgentConfig;
     use crate::protocol::Protocol;
     use crate::supplier::{SupplierInput, add_supplier};
 
@@ -275,6 +292,49 @@ mod tests {
                 .all(|binding| binding.supplier_id == local_supplier)
         );
         assert_eq!(slot.active.as_deref(), Some("b1"));
+    }
+
+    #[test]
+    fn merge_remaps_deduped_key_id() {
+        let (mut local, local_supplier) = config_with_supplier();
+        let local_key_id = local.suppliers[0].keys[0].id.clone();
+
+        let mut remote_cfg = Config::default();
+        let remote_supplier = add_supplier(
+            &mut remote_cfg,
+            SupplierInput::single_key(
+                "same".to_string(),
+                "https://api.example.com/v1".to_string(),
+                "sk-1".to_string(),
+                None,
+                Some(vec![Protocol::Responses]),
+            ),
+        )
+        .unwrap();
+        let remote_key_id = remote_supplier.keys[0].id.clone();
+        assert_ne!(remote_key_id, local_key_id);
+
+        remote_cfg
+            .agent_mut(AgentKind::Codex)
+            .slot_mut(Env::Wsl)
+            .bindings
+            .push(AgentConfig {
+                id: "b-remote".to_string(),
+                supplier_id: remote_supplier.id.clone(),
+                key_id: Some(remote_key_id),
+                ..binding("b-remote", "gpt-5-mini")
+            });
+        let payload = super::super::build_payload(&remote_cfg);
+        merge_payload(&mut local, payload);
+
+        let merged = local
+            .agent(AgentKind::Codex)
+            .get(Env::Wsl)
+            .unwrap()
+            .binding("b-remote")
+            .unwrap();
+        assert_eq!(merged.supplier_id, local_supplier);
+        assert_eq!(merged.key_id.as_deref(), Some(local_key_id.as_str()));
     }
 
     #[test]

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AlertCircle, AlertTriangle, CheckCircle2, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -34,7 +35,7 @@ import type {
   UpdateInfo,
   UpdateStatus,
 } from "@/lib/types";
-import { AGENT_LABELS, PROTOCOL_LABELS } from "@/lib/types";
+import { AGENT_LABELS, PROTOCOL_LABELS, emptyAgents } from "@/lib/types";
 import { errorText } from "@/lib/utils";
 
 type ToastKind = "success" | "error" | "info";
@@ -136,6 +137,32 @@ export default function App() {
     void reload();
   }, [reload]);
 
+  useEffect(() => {
+    if (!isTauri) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listen<Config>("config-updated", (event) => {
+      if (!active) return;
+      setConfig(event.payload);
+      void api
+        .detectAgents()
+        .then((next) => {
+          if (active) setDetected(next);
+        })
+        .catch(() => {});
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
   // 首次加载默认选中宿主机环境；之后保留用户的选择。
   useEffect(() => {
     if (envInitialized.current || envInfos.length === 0) return;
@@ -153,7 +180,7 @@ export default function App() {
     localStorage.setItem("cxc-theme", theme);
   }, [theme]);
 
-  const submitSupplier = async (input: SupplierInput, _probeAfterSave: boolean) => {
+  const submitSupplier = async (input: SupplierInput) => {
     setSaving(true);
     try {
       const isNew = !supplierDialog.supplier;
@@ -364,6 +391,10 @@ export default function App() {
     try {
       const updated = await api.addBinding(agent, env, input, activate);
       setConfig(updated);
+      if (activate) {
+        const nextDetected = await api.detectAgents().catch(() => null);
+        if (nextDetected) setDetected(nextDetected);
+      }
       showToast(activate ? t.bindingActivated : t.bindingSaved, "success");
     } catch (error) {
       showToast(errorText(error), "error");
@@ -376,8 +407,13 @@ export default function App() {
   const editBinding = async (id: string, input: AgentConfigInput) => {
     setSaving(true);
     try {
+      const wasActive = config?.agents[agent]?.[env]?.active === id;
       const updated = await api.editBinding(agent, env, id, input);
       setConfig(updated);
+      if (wasActive) {
+        const nextDetected = await api.detectAgents().catch(() => null);
+        if (nextDetected) setDetected(nextDetected);
+      }
       showToast(t.bindingSaved, "success");
     } catch (error) {
       showToast(errorText(error), "error");
@@ -503,6 +539,7 @@ export default function App() {
       `${t.syncDone} · +${result.report.suppliers_added} / ~${result.report.bindings_updated}`,
       "success",
     );
+    return result.config.sync;
   };
 
   const checkUpdate = async () => {
@@ -521,6 +558,7 @@ export default function App() {
 
   const closeSettings = () => {
     setSettingsOpen(false);
+    setUpdateOpen(false);
     setUpdateStatus("idle");
     setUpdateInfo(null);
     setUpdateError(null);
@@ -534,7 +572,7 @@ export default function App() {
     }
   };
 
-  const content = useMemo(() => {
+  const renderContent = () => {
     if (loading) {
       return (
         <div className="flex h-64 items-center justify-center gap-2 text-xs text-muted-foreground">
@@ -597,22 +635,8 @@ export default function App() {
         onTestModelAll={testModelAllProtocols}
       />
     );
-  }, [
-    loading,
-    loadError,
-    config,
-    section,
-    agent,
-    env,
-    envInfos,
-    detected,
-    search,
-    busy,
-    saving,
-    t,
-    selectAgent,
-    reload,
-  ]);
+  };
+  const content = renderContent();
 
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground">
@@ -649,14 +673,7 @@ export default function App() {
           config ?? {
             version: 5,
             suppliers: [],
-            agents: {
-              codex: {},
-              claude: {},
-              grok: {},
-              opencode: {},
-              agy: {},
-              antigravity: {},
-            },
+            agents: emptyAgents(),
             migrated_from_v1: false,
           }
         }

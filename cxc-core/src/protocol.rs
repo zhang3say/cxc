@@ -89,7 +89,11 @@ impl Protocol {
                 } else if base.ends_with("/v1beta") {
                     format!("{base}/models/{model}:generateContent")
                 } else {
-                    format!("{base}/v1beta/models/{model}:generateContent")
+                    let root = base
+                        .strip_suffix("/v1")
+                        .map(|s| s.trim_end_matches('/'))
+                        .unwrap_or(base);
+                    format!("{root}/v1beta/models/{model}:generateContent")
                 }
             }
         }
@@ -269,12 +273,34 @@ fn classify_probe_response(
             status: Some(code),
             reason: "端点返回了 JSON 响应".to_string(),
         }
-    } else if matches!(code, 400 | 404 | 415 | 422) && json_object {
+    } else if matches!(code, 400 | 415 | 422) && json_object {
         ProtocolProbeResult {
             protocol,
             confirmed: true,
             status: Some(code),
             reason: format!("端点存在，返回 {code} 与 JSON 错误体"),
+        }
+    } else if code == 404 && json_object {
+        let lower = body.to_ascii_lowercase();
+        let model_or_protocol_error = [
+            "model",
+            "cxc-probe",
+            "not_found_error",
+            "invalid_request_error",
+            "invalid_argument",
+            "notfound",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle));
+        ProtocolProbeResult {
+            protocol,
+            confirmed: model_or_protocol_error,
+            status: Some(code),
+            reason: if model_or_protocol_error {
+                "端点存在，返回 404 与模型/协议错误 JSON".to_string()
+            } else {
+                "端点返回 404（疑似路由不存在）".to_string()
+            },
         }
     } else if matches!(code, 401 | 403) {
         ProtocolProbeResult {
@@ -310,6 +336,26 @@ pub async fn fetch_models(
     client: &reqwest::Client,
 ) -> Result<Vec<String>, ProtocolError> {
     let base = base_url.trim().trim_end_matches('/');
+    let genai_base = base
+        .strip_suffix("/v1beta/models")
+        .or_else(|| base.strip_suffix("/v1beta"))
+        .or_else(|| base.strip_suffix("/v1"))
+        .map(|s| s.trim_end_matches('/'))
+        .unwrap_or(base);
+    let genai_url = format!("{genai_base}/v1beta/models?pageSize=1000");
+
+    if base.ends_with("/v1beta") || base.ends_with("/v1beta/models") {
+        let first_err = match fetch_models_from_url(&genai_url, api_key, client, true).await {
+            Ok(models) => return Ok(models),
+            Err(err) => err,
+        };
+        let openai_url = format!("{genai_base}/v1/models");
+        if let Ok(models) = fetch_models_from_url(&openai_url, api_key, client, false).await {
+            return Ok(models);
+        }
+        return Err(first_err);
+    }
+
     let openai_url = format!("{base}/models");
     let first_err = match fetch_models_from_url(&openai_url, api_key, client, false).await {
         Ok(models) => return Ok(models),
@@ -317,11 +363,6 @@ pub async fn fetch_models(
     };
 
     // OpenAI /models 失败或为空时，回退尝试 Google Gemini /v1beta/models?pageSize=1000。
-    let genai_base = base
-        .strip_suffix("/v1beta/models")
-        .or_else(|| base.strip_suffix("/v1beta"))
-        .unwrap_or(base);
-    let genai_url = format!("{genai_base}/v1beta/models?pageSize=1000");
     if let Ok(models) = fetch_models_from_url(&genai_url, api_key, client, true).await {
         return Ok(models);
     }
@@ -497,9 +538,9 @@ mod tests {
             .await;
         Mock::given(method("POST"))
             .and(path("/responses"))
-            .respond_with(
-                ResponseTemplate::new(404).set_body_json(serde_json::json!({"error": "no"})),
-            )
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "error": { "type": "not_found_error", "message": "model test-model not found" }
+            })))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -592,6 +633,29 @@ mod tests {
                 .endpoint_for_model("https://api.example.com/v1beta/", "models/gemini-4-neon"),
             "https://api.example.com/v1beta/models/gemini-4-neon:generateContent"
         );
+        assert_eq!(
+            Protocol::Genai.endpoint_for_model("https://api.example.com/v1/", "gemini-4-neon"),
+            "https://api.example.com/v1beta/models/gemini-4-neon:generateContent"
+        );
+    }
+
+    #[test]
+    fn classify_probe_distinguishes_route_404_from_model_404() {
+        let route_404 = classify_probe_response(
+            Protocol::Responses,
+            reqwest::StatusCode::NOT_FOUND,
+            404,
+            r#"{"detail":"Not Found"}"#,
+        );
+        assert!(!route_404.confirmed);
+
+        let model_404 = classify_probe_response(
+            Protocol::Responses,
+            reqwest::StatusCode::NOT_FOUND,
+            404,
+            r#"{"error":{"type":"not_found_error","message":"model cxc-probe not found"}}"#,
+        );
+        assert!(model_404.confirmed);
     }
 
     #[test]

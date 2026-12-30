@@ -66,6 +66,7 @@ struct WslProbeSnapshot {
     distro: Option<String>,
     home: Option<PathBuf>,
     env_vars: HashMap<String, String>,
+    env_win_dirs: HashMap<String, PathBuf>,
     binaries: HashMap<AgentKind, (PathBuf, Option<String>)>,
 }
 
@@ -220,7 +221,7 @@ fn detect_one_with_snapshot(
 
     let adapter = target::adapter_for(kind);
     let config_path = adapter
-        .config_path(env, None)
+        .config_path(env, config_dir.as_deref())
         .ok()
         .map(|path| path.to_string_lossy().to_string());
     let configured = config_dir.as_ref().map(|dir| dir.exists()).unwrap_or(false);
@@ -243,7 +244,8 @@ fn detect_one_with_snapshot(
                 .map(|supplier| (supplier, binding))
         });
 
-    let (managed_state, drift_reason, warnings) = adapter.inspect_state(expected, None, env);
+    let (managed_state, drift_reason, warnings) =
+        adapter.inspect_state(expected, config_dir.as_deref(), env);
 
     DetectedAgent {
         kind,
@@ -300,10 +302,10 @@ fn resolve_dir_with_snapshot(
                 }),
             AgentKind::Agy | AgentKind::Antigravity => None,
         };
-        if let Some((_, var)) = env_pair {
-            if let Ok((path, _, _)) = target::resolve_config_dir_with_source(kind, env, None) {
-                return Some((path, ConfigSource::EnvVar, Some(var.to_string())));
-            }
+        if let Some((_, var)) = env_pair
+            && let Some(win_dir) = snap.env_win_dirs.get(var)
+        {
+            return Some((win_dir.clone(), ConfigSource::EnvVar, Some(var.to_string())));
         }
         if let Some(home) = &snap.home {
             return Some((
@@ -933,29 +935,43 @@ fn read_asar_package_version(asar_path: &Path) -> Option<String> {
     const MAX_PACKAGE_JSON_LEN: usize = 256 * 1024;
 
     let mut file = std::fs::File::open(asar_path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len < 16 {
+        return None;
+    }
     let mut header = [0u8; 16];
     file.read_exact(&mut header).ok()?;
 
     let _pickle_size = u32::from_le_bytes(header[0..4].try_into().ok()?);
     let payload_size = u32::from_le_bytes(header[4..8].try_into().ok()?);
     let _string_pickle_size = u32::from_le_bytes(header[8..12].try_into().ok()?);
-    let json_len = u32::from_le_bytes(header[12..16].try_into().ok()?) as usize;
-    if json_len == 0 || json_len > MAX_MANIFEST_LEN {
+    let json_len_u32 = u32::from_le_bytes(header[12..16].try_into().ok()?);
+    let json_len_u64 = u64::from(json_len_u32);
+    if json_len_u64 == 0 || json_len_u64 > MAX_MANIFEST_LEN as u64 {
         return None;
     }
+    let min_manifest_end = 16u64.checked_add(json_len_u64)?;
+    let data_start = 8u64.checked_add(u64::from(payload_size))?;
+    if data_start < min_manifest_end || data_start > file_len {
+        return None;
+    }
+    let json_len = usize::try_from(json_len_u64).ok()?;
 
     let mut manifest_buf = vec![0u8; json_len];
     file.read_exact(&mut manifest_buf).ok()?;
     let manifest: serde_json::Value = serde_json::from_slice(&manifest_buf).ok()?;
     let entry = manifest.pointer("/files/package.json")?;
     let offset = entry.get("offset")?.as_str()?.parse::<u64>().ok()?;
-    let size = entry.get("size")?.as_u64()? as usize;
-    if size == 0 || size > MAX_PACKAGE_JSON_LEN {
+    let size_u64 = entry.get("size")?.as_u64()?;
+    if size_u64 == 0 || size_u64 > MAX_PACKAGE_JSON_LEN as u64 {
         return None;
     }
-
-    let data_start = 8u64.checked_add(u64::from(payload_size))?;
     let pkg_pos = data_start.checked_add(offset)?;
+    let pkg_end = pkg_pos.checked_add(size_u64)?;
+    if pkg_end > file_len {
+        return None;
+    }
+    let size = usize::try_from(size_u64).ok()?;
     file.seek(SeekFrom::Start(pkg_pos)).ok()?;
 
     let mut pkg_buf = vec![0u8; size];
@@ -1063,7 +1079,13 @@ printf 'DISTRO=%s\n' "${WSL_DISTRO_NAME:-}"
 printf 'WIN_HOME=%s\n' "$(wslpath -w "$HOME" 2>/dev/null || true)"
 for v in CODEX_HOME CLAUDE_CONFIG_DIR GROK_HOME XDG_CONFIG_HOME OPENCODE_CONFIG; do
   eval "val=\${$v:-}"
-  [ -n "$val" ] && printf 'ENV_%s=%s\n' "$v" "$val"
+  if [ -n "$val" ]; then
+    printf 'ENV_%s=%s\n' "$v" "$val"
+    target="$val"
+    if [ "$v" = "OPENCODE_CONFIG" ]; then target="$(dirname "$val")"; fi
+    win_p="$(wslpath -w "$target" 2>/dev/null || true)"
+    [ -n "$win_p" ] && printf 'ENVWIN_%s=%s\n' "$v" "$win_p"
+  fi
 done
 find_bin() {
   name="$1"
@@ -1075,12 +1097,15 @@ find_bin() {
     done
   fi
   if [ -z "$p" ] && [ -d "$HOME/.nvm/versions/node" ]; then
-    for c in $(ls -rd "$HOME/.nvm/versions/node"/*/bin/"$name" 2>/dev/null); do
-      if [ -x "$c" ]; then p="$c"; break; fi
+    for c in "$HOME/.nvm/versions/node"/*/bin/"$name"; do
+      if [ -x "$c" ]; then p="$c"; fi
     done
   fi
   if [ -n "$p" ]; then
-    ver="$("$p" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+    ver=""
+    if [ "$name" != "antigravity" ]; then
+      ver="$("$p" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+    fi
     printf 'BIN_%s=%s\t%s\n' "$name" "$p" "$ver"
   fi
 }
@@ -1109,6 +1134,13 @@ find_bin antigravity /usr/bin/antigravity /usr/local/bin/antigravity /opt/Antigr
         } else if let Some(v) = line.strip_prefix("WIN_HOME=") {
             if !v.trim().is_empty() {
                 snap.home = Some(PathBuf::from(v.trim()));
+            }
+        } else if let Some(rest) = line.strip_prefix("ENVWIN_") {
+            if let Some((k, v)) = rest.split_once('=')
+                && !v.trim().is_empty()
+            {
+                snap.env_win_dirs
+                    .insert(k.to_string(), PathBuf::from(v.trim()));
             }
         } else if let Some(rest) = line.strip_prefix("ENV_") {
             if let Some((k, v)) = rest.split_once('=') {
@@ -1403,6 +1435,27 @@ mod tests {
             read_asar_package_version(&asar_path),
             Some("2.43.1".to_string())
         );
+
+        // 畸形/截断头部：payload_size=0、超大 json_len、截断文件均须安全返回 None
+        let bad_payload = temp.path().join("bad_payload.asar");
+        let mut bad = Vec::new();
+        bad.extend_from_slice(&4u32.to_le_bytes());
+        bad.extend_from_slice(&0u32.to_le_bytes());
+        bad.extend_from_slice(&4u32.to_le_bytes());
+        bad.extend_from_slice(&16u32.to_le_bytes());
+        bad.extend_from_slice(b"0123456789abcdef");
+        std::fs::write(&bad_payload, bad).unwrap();
+        assert_eq!(read_asar_package_version(&bad_payload), None);
+
+        let huge_manifest = temp.path().join("huge.asar");
+        let mut huge = Vec::new();
+        huge.extend_from_slice(&4u32.to_le_bytes());
+        huge.extend_from_slice(&100u32.to_le_bytes());
+        huge.extend_from_slice(&96u32.to_le_bytes());
+        huge.extend_from_slice(&90u32.to_le_bytes());
+        huge.extend_from_slice(b"tiny");
+        std::fs::write(&huge_manifest, huge).unwrap();
+        assert_eq!(read_asar_package_version(&huge_manifest), None);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-> One place to manage API relays for Codex, Claude Code, Grok CLI and OpenCode — configure once, switch per agent.
+> One place to manage API relays for Codex, Claude Code, Grok CLI, OpenCode, Antigravity CLI (`agy`), and Antigravity Desktop — configure once, switch per agent.
 
 [![Rust Version](https://img.shields.io/badge/rust-1.96%2B-orange)](https://www.rust-lang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
@@ -13,15 +13,15 @@ CXC is a desktop app for managing API relay endpoints used by AI coding tools. R
 
 ## Features
 
-- **Agent = tool + environment** — Codex, Claude Code, Grok CLI and OpenCode are separate agents under WSL and Windows, with independent configuration. Install state is detected from `PATH`; unreachable environments are hidden.
+- **Agent = tool + environment** — Codex, Claude Code, Grok CLI, OpenCode, `agy` CLI and Antigravity Desktop have independent slots under WSL and Windows. Detects desktop bundles (MSIX / `app.asar`) and WSL remote servers (`~/.antigravity-server`, `app-server-daemon`, `ccd-cli`) with cross-environment notices; unreachable environments are hidden.
 - **Global relays** — One record per endpoint: base URL, protocol set, model catalog, remark.
 - **Multiple accounts** — A relay can hold several API keys (personal / team / spare). A binding either picks a specific account or follows the relay default.
-- **Binding list** — Each agent keeps multiple bindings (relay + account + model + reasoning effort + context length + compact ratio). Exactly one is active; activating it writes the target config file.
-- **Three-protocol probing** — Probes Anthropic Messages, OpenAI Chat Completions and OpenAI Responses separately to detect what a relay supports.
+- **Binding list** — Each agent keeps multiple bindings (relay + account + model + reasoning effort + context length + compact ratio). Exactly one is active; supports clean disconnect, drift detection, and redacted write previews.
+- **Four-protocol probing** — Probes OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini (GenAI) separately to detect what a relay supports.
 - **Model picker** — Searchable, keyboard-driven, with an inline refresh for the relay's model list. Retired models are dropped; surviving models keep their test results.
 - **Connectivity tests** — Sends a real inference request per model and records latency, per relay or per model, attributed to the account used.
 - **Card / list views** — The relay page switches between cards and a table; list is the default.
-- **Safe writes** — A `.bak` backup is created before touching any target config; a failed write leaves CXC's own config unchanged.
+- **Safe writes** — Preserves a read-only `.cxc-origin.bak` before first takeover, creates `.bak` on every update, and writes atomically (Unix `0600` temp file); a failed write leaves CXC's own config unchanged.
 - **Also included** — System tray, optional Gist sync (AES-256-GCM), light/dark themes, Chinese/English UI.
 
 ## Screenshots
@@ -77,9 +77,11 @@ Installers are written to `cxc-desktop/src-tauri/target/release/bundle/`.
 Pushing a `cxc-desktop-v*` tag triggers [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), which builds installers on macOS (arm64 / x64) and Windows and opens a **draft** release for review.
 
 ```bash
-git tag cxc-desktop-v1.0.0
-git push origin cxc-desktop-v1.0.0
+git tag cxc-desktop-v1.0.1
+git push origin cxc-desktop-v1.0.1
 ```
+
+Exception: `v1.0.0` is a one-time bridge tag (the workflow also accepts `v*`). Older 0.1.x updaters only recognize tags starting with `v`.
 
 ## Configuration
 
@@ -95,13 +97,15 @@ Writing to a target tool updates these files:
 | Codex | `~/.codex/config.toml` + `auth.json` | `%USERPROFILE%\.codex\config.toml` + `auth.json` |
 | Claude Code | `~/.claude/settings.json` | `%USERPROFILE%\.claude\settings.json` |
 | Grok CLI | `~/.grok/config.toml` | `%USERPROFILE%\.grok\config.toml` |
-| OpenCode | `~/.config/opencode/opencode.json` | `%APPDATA%\opencode\opencode.json` |
+| OpenCode | `~/.config/opencode/opencode.json(c)` | `%USERPROFILE%\.config\opencode\opencode.json(c)` |
+| Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/settings.json` (shared mode also writes `~/.gemini/config/config.json`) | `%USERPROFILE%\.gemini\antigravity-cli\settings.json` |
+| Antigravity Desktop | `~/.gemini/config/config.json` | `%USERPROFILE%\.gemini\config\config.json` (WSL side takes effect when linked to WSL) |
 
-Each tool has one binding list per environment; the active binding is written to that environment's config file. A `.bak` backup is created first.
+Each tool has one binding list per environment; the active binding is written to that environment's config file. A read-only `.cxc-origin.bak` is saved on first takeover, and `.bak` before each update.
 
 ### Configuration migration
 
-CXC 0.2.0 replaces the old `cxc-desktop`. On first launch data is taken over in this order, and any file that would be overwritten is first backed up as `config.yaml.backup.<timestamp>`:
+The current release is CXC 1.0.0 (config schema v5). On first launch, legacy data is taken over in this order, and any file that would be overwritten or upgraded is first backed up as `config.yaml.backup.<timestamp>`:
 
 1. The main path already holds the new format → used as-is.
 2. A previous-generation `cxc-v2` config exists (`~/.config/cxc-v2/config.yaml`) → taken over, because it is newer than the legacy data.

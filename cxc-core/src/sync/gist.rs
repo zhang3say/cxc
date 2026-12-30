@@ -46,8 +46,6 @@ struct UpdateGistRequest {
 
 #[derive(Deserialize, Debug)]
 struct GistFileResponse {
-    #[allow(dead_code)]
-    pub filename: Option<String>,
     pub content: Option<String>,
     #[serde(default)]
     pub truncated: bool,
@@ -199,11 +197,19 @@ impl GistClient {
             return Ok(content.clone());
         }
 
-        // If content was truncated, download raw content via raw_url
+        // If content was truncated, download raw content via raw_url (strictly restricted to gist.githubusercontent.com)
         if let Some(raw_url) = &file.raw_url {
+            let parsed = url::Url::parse(raw_url)
+                .map_err(|e| GistError::Parse(format!("无效的 raw_url: {e}")))?;
+            if parsed.scheme() != "https" || parsed.host_str() != Some("gist.githubusercontent.com")
+            {
+                return Err(GistError::Parse(format!(
+                    "拒绝向非预期域名携带 GitHub Token：{raw_url}"
+                )));
+            }
             let raw_resp = self
                 .client
-                .get(raw_url)
+                .get(parsed)
                 .header(AUTHORIZATION, format!("Bearer {}", self.token.trim()))
                 .send()
                 .await?;

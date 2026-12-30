@@ -197,7 +197,13 @@ pub fn unpack_payload(raw: &str, secret_key: Option<&str>) -> Result<SyncPayload
 }
 
 fn parse_payload_value(value: Value) -> Result<SyncPayload, SyncError> {
-    let version = value.get("version").and_then(Value::as_u64).unwrap_or(1) as u32;
+    let raw_version = value.get("version").and_then(Value::as_u64).unwrap_or(1);
+    let version = u32::try_from(raw_version).map_err(|_| {
+        SyncError::Json(serde_json::Error::io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("同步载荷版本溢出：{raw_version}"),
+        )))
+    })?;
 
     if version >= CURRENT_SYNC_VERSION {
         return Ok(serde_json::from_value(value)?);

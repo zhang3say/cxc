@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertCircle,
@@ -86,10 +86,13 @@ function statusDotClass(status: "ok" | "fail" | "unknown") {
 }
 
 function lastLatencyOf(supplier: Supplier): number | undefined {
-  // 测试失败时不再展示延迟毫秒，仅以成功结果作为端点延迟。
-  return supplier.models.find(
+  // 按 last_test 时间戳取最近一次成功模型的延迟；若无时间戳则退回首个成功记录。
+  const okModels = supplier.models.filter(
     (model) => model.last_ok === true && model.latency_ms != null,
-  )?.latency_ms;
+  );
+  if (okModels.length === 0) return undefined;
+  okModels.sort((a, b) => (b.last_test ?? "").localeCompare(a.last_test ?? ""));
+  return okModels[0]?.latency_ms;
 }
 
 /** 中转站延迟列文案：有成功结果显示毫秒，测试过但全失败显示「失败」。 */
@@ -128,7 +131,6 @@ function initialView(): ViewMode {
 }
 
 interface SupplierActionsProps {
-  supplier: Supplier;
   action?: string;
   t: Messages;
   onProbe: () => void;
@@ -281,7 +283,6 @@ function SupplierCard({
         onClick={(event) => event.stopPropagation()}
       >
         <SupplierActions
-          supplier={supplier}
           action={action}
           t={t}
           onProbe={onProbe}
@@ -358,7 +359,6 @@ function SupplierListRow({
       <td className="px-3 py-2.5" onClick={(event) => event.stopPropagation()}>
         <div className="flex justify-end">
           <SupplierActions
-            supplier={supplier}
             action={action}
             t={t}
             onProbe={onProbe}
@@ -412,6 +412,12 @@ export function SupplierPage({
   const [modelFilter, setModelFilter] = useState<"all" | "ok" | "fail">("all");
   const detail = config.suppliers.find((supplier) => supplier.id === detailId) ?? null;
   const testAccount = effectiveKey(detail ?? undefined, testKeyId);
+
+  useEffect(() => {
+    setModelQuery("");
+    setModelFilter("all");
+    setTestKeyId(undefined);
+  }, [detailId]);
 
   const filteredModels = useMemo(() => {
     if (!detail) return [];
@@ -678,26 +684,37 @@ export function SupplierPage({
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredModels.map((model) => (
-                          <ModelRow
-                            key={model.model}
-                            model={model}
-                            protocols={protocolsFor(model)}
-                            busy={Boolean(busy[detail.id])}
-                            keyName={
-                              detail.keys.find((key) => key.id === model.tested_key_id)?.name
-                            }
-                            t={t}
-                            onTestAll={() =>
-                              onTestModelAll(
-                                detail,
-                                model.model,
-                                protocolsFor(model),
-                                testAccount?.id,
-                              )
-                            }
-                          />
-                        ))}
+                        {filteredModels.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={3}
+                              className="px-3 py-6 text-center text-xs text-muted-foreground"
+                            >
+                              {t.emptySearch}
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredModels.map((model) => (
+                            <ModelRow
+                              key={model.model}
+                              model={model}
+                              protocols={protocolsFor(model)}
+                              busy={Boolean(busy[detail.id])}
+                              keyName={
+                                detail.keys.find((key) => key.id === model.tested_key_id)?.name
+                              }
+                              t={t}
+                              onTestAll={() =>
+                                onTestModelAll(
+                                  detail,
+                                  model.model,
+                                  protocolsFor(model),
+                                  testAccount?.id,
+                                )
+                              }
+                            />
+                          ))
+                        )}
                       </tbody>
                     </table>
                   </div>

@@ -11,6 +11,11 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 
+struct AppState {
+    config_lock: tokio::sync::Mutex<()>,
+    http: reqwest::Client,
+}
+
 #[derive(Serialize)]
 struct ProbeResponse {
     config: Config,
@@ -222,19 +227,27 @@ fn get_config() -> Result<Config, String> {
 }
 
 #[tauri::command]
-fn get_envs() -> Vec<Env> {
-    detect::reachable_envs()
+async fn get_envs() -> Vec<Env> {
+    tokio::task::spawn_blocking(detect::reachable_envs)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn get_env_infos() -> Vec<detect::EnvInfo> {
-    detect::env_infos()
+async fn get_env_infos() -> Vec<detect::EnvInfo> {
+    tokio::task::spawn_blocking(detect::env_infos)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn detect_agents() -> Result<Vec<DetectedAgent>, String> {
-    let cfg = load_config()?;
-    Ok(detect::detect_all(&cfg))
+async fn detect_agents() -> Result<Vec<DetectedAgent>, String> {
+    tokio::task::spawn_blocking(|| {
+        let cfg = load_config()?;
+        Ok(detect::detect_all(&cfg))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -274,18 +287,28 @@ fn delete_supplier(app: tauri::AppHandle, id: String) -> Result<Config, String> 
 }
 
 #[tauri::command]
-async fn probe_supplier(app: tauri::AppHandle, id: String) -> Result<ProbeResponse, String> {
-    let mut cfg = load_config()?;
-    let supplier = cfg
-        .supplier(&id)
-        .cloned()
-        .ok_or_else(|| format!("供应商不存在：{id}"))?;
-    let key = supplier
-        .default_key()
-        .ok_or_else(|| format!("中转站没有可用账号：{id}"))?;
-    let client = http_client()?;
-    let report = protocol::probe_supplier(&supplier, &key.api_key, &client).await;
+async fn probe_supplier(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<ProbeResponse, String> {
+    let (supplier, api_key) = {
+        let cfg = load_config()?;
+        let supplier = cfg
+            .supplier(&id)
+            .cloned()
+            .ok_or_else(|| format!("供应商不存在：{id}"))?;
+        let key = supplier
+            .default_key()
+            .ok_or_else(|| format!("中转站没有可用账号：{id}"))?
+            .api_key
+            .clone();
+        (supplier, key)
+    };
+    let report = protocol::probe_supplier(&supplier, &api_key, &state.http).await;
 
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
     if let Some(target) = cfg.supplier_mut(&id) {
         target.protocols = report.protocols.clone();
         target.last_probe = Some(chrono::Local::now());
@@ -299,19 +322,29 @@ async fn probe_supplier(app: tauri::AppHandle, id: String) -> Result<ProbeRespon
 }
 
 #[tauri::command]
-async fn fetch_supplier_models(id: String) -> Result<ModelsResponse, String> {
-    let mut cfg = load_config()?;
-    let supplier = cfg
-        .supplier(&id)
-        .cloned()
-        .ok_or_else(|| format!("供应商不存在：{id}"))?;
-    let key = supplier
-        .default_key()
-        .ok_or_else(|| format!("中转站没有可用账号：{id}"))?;
-    let client = http_client()?;
-    let models = connectivity::fetch_models(&supplier.base_url, &key.api_key, &client)
+async fn fetch_supplier_models(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<ModelsResponse, String> {
+    let (base_url, api_key) = {
+        let cfg = load_config()?;
+        let supplier = cfg
+            .supplier(&id)
+            .cloned()
+            .ok_or_else(|| format!("供应商不存在：{id}"))?;
+        let key = supplier
+            .default_key()
+            .ok_or_else(|| format!("中转站没有可用账号：{id}"))?
+            .api_key
+            .clone();
+        (supplier.base_url, key)
+    };
+    let models = connectivity::fetch_models(&base_url, &api_key, &state.http)
         .await
         .map_err(|error| error.to_string())?;
+
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
     if let Some(target) = cfg.supplier_mut(&id) {
         supplier::replace_discovered_models(target, models.clone());
     }
@@ -324,27 +357,36 @@ async fn fetch_supplier_models(id: String) -> Result<ModelsResponse, String> {
 
 #[tauri::command]
 async fn test_supplier_model(
+    state: tauri::State<'_, AppState>,
     id: String,
     model: String,
     protocol: String,
     key_id: Option<String>,
 ) -> Result<ModelTestResponse, String> {
-    let mut cfg = load_config()?;
-    let supplier = cfg
-        .supplier(&id)
-        .cloned()
-        .ok_or_else(|| format!("供应商不存在：{id}"))?;
     let protocol = parse_protocol(&protocol)?;
-    let key = supplier::effective_key(&supplier, key_id.as_deref())
-        .ok_or_else(|| format!("中转站没有可用账号：{id}"))?;
-    let client = http_client()?;
-    let result = connectivity::test_model(&supplier, &key.api_key, &model, protocol, &client).await;
+    let (supplier, key_id_resolved, api_key) = {
+        let cfg = load_config()?;
+        let supplier = cfg
+            .supplier(&id)
+            .cloned()
+            .ok_or_else(|| format!("供应商不存在：{id}"))?;
+        let (key_id_resolved, api_key) = {
+            let key = supplier::effective_key(&supplier, key_id.as_deref())
+                .ok_or_else(|| format!("中转站没有可用账号：{id}"))?;
+            (key.id.clone(), key.api_key.clone())
+        };
+        (supplier, key_id_resolved, api_key)
+    };
+    let result = connectivity::test_model(&supplier, &api_key, &model, protocol, &state.http).await;
+
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
     supplier::record_model_test(
         &mut cfg,
         &id,
         &model,
         protocol,
-        Some(&key.id),
+        Some(&key_id_resolved),
         result.ok,
         result.latency_ms,
         result.error.clone(),
@@ -359,25 +401,34 @@ async fn test_supplier_model(
 
 #[tauri::command]
 async fn test_supplier_models(
+    state: tauri::State<'_, AppState>,
     id: String,
     key_id: Option<String>,
 ) -> Result<BulkTestResponse, String> {
+    let (supplier, key_id_resolved, api_key) = {
+        let cfg = load_config()?;
+        let supplier = cfg
+            .supplier(&id)
+            .cloned()
+            .ok_or_else(|| format!("供应商不存在：{id}"))?;
+        let (key_id_resolved, api_key) = {
+            let key = supplier::effective_key(&supplier, key_id.as_deref())
+                .ok_or_else(|| format!("中转站没有可用账号：{id}"))?;
+            (key.id.clone(), key.api_key.clone())
+        };
+        (supplier, key_id_resolved, api_key)
+    };
+    let outcomes = connectivity::test_supplier_models(&supplier, &api_key, &state.http).await;
+
+    let _guard = state.config_lock.lock().await;
     let mut cfg = load_config()?;
-    let supplier = cfg
-        .supplier(&id)
-        .cloned()
-        .ok_or_else(|| format!("供应商不存在：{id}"))?;
-    let key = supplier::effective_key(&supplier, key_id.as_deref())
-        .ok_or_else(|| format!("中转站没有可用账号：{id}"))?;
-    let client = http_client()?;
-    let outcomes = connectivity::test_supplier_models(&supplier, &key.api_key, &client).await;
     for outcome in &outcomes {
         let _ = supplier::record_model_test(
             &mut cfg,
             &id,
             &outcome.model,
             outcome.protocol,
-            Some(&key.id),
+            Some(&key_id_resolved),
             outcome.result.ok,
             outcome.result.latency_ms,
             outcome.result.error.clone(),
@@ -424,12 +475,19 @@ fn edit_binding(
     let mut cfg = load_config()?;
     let kind = parse_agent(&agent)?;
     let env = Env::parse(&env);
+    let was_active = cfg
+        .agent(kind)
+        .get(env)
+        .and_then(|slot| slot.active.as_deref())
+        == Some(id.as_str());
     let adapter = target::adapter_for(kind);
     agent::edit_binding(&mut cfg, kind, env, &id, input, adapter.as_ref())
         .map_err(|error| error.to_string())?;
     save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
-    notify_written(kind, env, &cfg);
+    if was_active {
+        notify_written(kind, env, &cfg);
+    }
     let _ = app.emit("config-updated", &cfg);
     Ok(cfg)
 }
@@ -447,6 +505,7 @@ fn delete_binding(
     agent::delete_binding(&mut cfg, kind, env, &id).map_err(|error| error.to_string())?;
     save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
     Ok(cfg)
 }
 
@@ -530,12 +589,21 @@ async fn test_gist_connection(token: String, gist_id: Option<String>) -> Result<
 }
 
 #[tauri::command]
-async fn sync_push(app: tauri::AppHandle) -> Result<SyncResponse, String> {
-    let mut cfg = load_config()?;
-    let mut sync_config = config::get_sync_config(&cfg);
-    sync::push_to_gist(&cfg, &mut sync_config)
+async fn sync_push(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<SyncResponse, String> {
+    let (snapshot_cfg, mut sync_config) = {
+        let cfg = load_config()?;
+        let sc = config::get_sync_config(&cfg);
+        (cfg, sc)
+    };
+    sync::push_to_gist(&snapshot_cfg, &mut sync_config)
         .await
         .map_err(|error| error.to_string())?;
+
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
     config::update_sync_config(&mut cfg, sync_config);
     save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
@@ -546,7 +614,11 @@ async fn sync_push(app: tauri::AppHandle) -> Result<SyncResponse, String> {
 }
 
 #[tauri::command]
-async fn sync_pull(app: tauri::AppHandle) -> Result<SyncResponse, String> {
+async fn sync_pull(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<SyncResponse, String> {
+    let _guard = state.config_lock.lock().await;
     let mut cfg = load_config()?;
     let mut sync_config = config::get_sync_config(&cfg);
     let report = sync::pull_from_gist(&mut cfg, &mut sync_config, sync::merge::SyncMode::Overwrite)
@@ -555,6 +627,7 @@ async fn sync_pull(app: tauri::AppHandle) -> Result<SyncResponse, String> {
     config::update_sync_config(&mut cfg, sync_config);
     save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
     Ok(SyncResponse {
         config: cfg,
         report,
@@ -562,7 +635,11 @@ async fn sync_pull(app: tauri::AppHandle) -> Result<SyncResponse, String> {
 }
 
 #[tauri::command]
-async fn sync_merge(app: tauri::AppHandle) -> Result<SyncResponse, String> {
+async fn sync_merge(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<SyncResponse, String> {
+    let _guard = state.config_lock.lock().await;
     let mut cfg = load_config()?;
     let mut sync_config = config::get_sync_config(&cfg);
     let report = sync::pull_from_gist(&mut cfg, &mut sync_config, sync::merge::SyncMode::Merge)
@@ -571,6 +648,7 @@ async fn sync_merge(app: tauri::AppHandle) -> Result<SyncResponse, String> {
     config::update_sync_config(&mut cfg, sync_config);
     save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
     Ok(SyncResponse {
         config: cfg,
         report,
@@ -749,7 +827,12 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     set_app_user_model_id();
 
+    let http = http_client().unwrap_or_default();
     tauri::Builder::default()
+        .manage(AppState {
+            config_lock: tokio::sync::Mutex::new(()),
+            http,
+        })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);

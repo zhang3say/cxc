@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Activity, Check, Copy, Loader2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Activity, Check, Copy, Eye, EyeOff, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -90,6 +90,8 @@ export function BindingDialog({
   const [claudeAuthMode, setClaudeAuthMode] = useState<ClaudeAuthMode>("auth_token");
   const [agyMode, setAgyMode] = useState<AgyMode>("shared_gateway");
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [showExportKey, setShowExportKey] = useState(false);
+  const testReqIdRef = useRef(0);
   const [webSearchMode, setWebSearchMode] = useState<GrokWebSearch["mode"]>("follow");
   const [webSearchModel, setWebSearchModel] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -114,8 +116,14 @@ export function BindingDialog({
   const supplier = suppliers.find((item) => item.id === supplierId);
 
   useEffect(() => {
+    testReqIdRef.current += 1;
+    setTesting(false);
+  }, [open, supplierId, model, protocol, keyId]);
+
+  useEffect(() => {
     if (!open) {
       setInitializedKey(null);
+      setShowExportKey(false);
       return;
     }
     const key = `${agent}:${env}:${binding?.id ?? "new"}`;
@@ -186,10 +194,22 @@ export function BindingDialog({
 
   const defaultAccount = effectiveKey(supplier, undefined);
   const selectedAccount = effectiveKey(supplier, keyId || undefined);
-  const envExportCmd =
-    env === "windows"
-      ? `$env:GEMINI_API_KEY="${selectedAccount?.api_key ?? "<YOUR_KEY>"}"`
-      : `export GEMINI_API_KEY="${selectedAccount?.api_key ?? "<YOUR_KEY>"}"`;
+  const rawApiKey = selectedAccount?.api_key ?? "";
+  const maskedApiKey = rawApiKey
+    ? rawApiKey.length <= 8
+      ? "••••"
+      : `${rawApiKey.slice(0, 4)}…${rawApiKey.slice(-4)}`
+    : "<YOUR_KEY>";
+  const formatEnvCmd = (val: string) => {
+    if (env === "windows") {
+      return `$env:GEMINI_API_KEY='${val.replace(/'/g, "''")}'`;
+    }
+    return `export GEMINI_API_KEY='${val.replace(/'/g, "'\\''")}'`;
+  };
+  const envExportCmdDisplay = formatEnvCmd(
+    showExportKey && rawApiKey ? rawApiKey : maskedApiKey,
+  );
+  const envExportCmdCopy = formatEnvCmd(rawApiKey || "<YOUR_KEY>");
 
   const buildInput = (): AgentConfigInput | null => {
     if (!supplierId) {
@@ -208,7 +228,7 @@ export function BindingDialog({
       capabilities.compact_ratio && compact.trim() ? Number(compact) : undefined;
     if (
       compactValue != null &&
-      (Number.isNaN(compactValue) || compactValue < 70 || compactValue > 100)
+      (!Number.isInteger(compactValue) || compactValue < 70 || compactValue > 100)
     ) {
       setError(t.compactRange);
       return null;
@@ -259,23 +279,34 @@ export function BindingDialog({
 
   const runTest = async () => {
     if (!supplierId || !model.trim()) return;
+    const reqId = ++testReqIdRef.current;
     setTesting(true);
     setTestResult(null);
     try {
-      setTestResult(
-        await onTest(supplierId, model.trim(), protocol, keyId || undefined),
-      );
+      const result = await onTest(supplierId, model.trim(), protocol, keyId || undefined);
+      if (reqId === testReqIdRef.current) {
+        setTestResult(result);
+      }
     } catch (testError) {
-      setTestResult({ ok: false, latency_ms: 0, error: errorText(testError) });
+      if (reqId === testReqIdRef.current) {
+        setTestResult({ ok: false, latency_ms: 0, error: errorText(testError) });
+      }
     } finally {
-      setTesting(false);
+      if (reqId === testReqIdRef.current) {
+        setTesting(false);
+      }
     }
   };
 
-  const copyEnvCommand = () => {
-    void navigator.clipboard?.writeText(envExportCmd);
-    setCopiedCmd(true);
-    window.setTimeout(() => setCopiedCmd(false), 1600);
+  const copyEnvCommand = async () => {
+    if (!navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(envExportCmdCopy);
+      setCopiedCmd(true);
+      window.setTimeout(() => setCopiedCmd(false), 1600);
+    } catch {
+      // 剪贴板不可用时静默忽略，避免误报成功
+    }
   };
 
   return (
@@ -319,15 +350,30 @@ export function BindingDialog({
                   <p className="text-[11px] leading-relaxed text-muted-foreground">
                     {t.agyStandaloneHint}
                   </p>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <code className="min-w-0 flex-1 truncate rounded bg-card px-2 py-1 font-mono text-[11px] text-foreground">
-                      {envExportCmd}
+                      {envExportCmdDisplay}
                     </code>
+                    {rawApiKey ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        aria-label={showExportKey ? "隐藏 Key" : "显示 Key"}
+                        onClick={() => setShowExportKey((v) => !v)}
+                      >
+                        {showExportKey ? (
+                          <EyeOff className="size-3" />
+                        ) : (
+                          <Eye className="size-3" />
+                        )}
+                      </Button>
+                    ) : null}
                     <Button
                       type="button"
                       size="xs"
                       variant="outline"
-                      onClick={copyEnvCommand}
+                      onClick={() => void copyEnvCommand()}
                     >
                       {copiedCmd ? (
                         <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
@@ -554,6 +600,7 @@ export function BindingDialog({
                   type="number"
                   min={70}
                   max={100}
+                  step={1}
                   value={compact}
                   onChange={(event) => setCompact(event.target.value)}
                   placeholder="70–100"

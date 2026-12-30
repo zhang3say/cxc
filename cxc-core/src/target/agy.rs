@@ -227,24 +227,53 @@ impl AgentAdapter for AgyAdapter {
                         return (ManagedState::Drifted, Some(err.to_string()), warnings);
                     }
                 };
-                let (state, reason, _) = antigravity::AntigravityAdapter::new().inspect_state(
-                    Some((supplier, config)),
-                    Some(&shared_dir),
-                    env,
-                );
+                let (state, reason, antigravity_warnings) = antigravity::AntigravityAdapter::new()
+                    .inspect_state(Some((supplier, config)), Some(&shared_dir), env);
+                for w in antigravity_warnings {
+                    if !warnings.contains(&w) {
+                        warnings.push(w);
+                    }
+                }
                 if state != ManagedState::Active {
                     return (state, reason, warnings);
                 }
-                if let Ok(settings_path) = self.config_path(env, custom_dir)
-                    && let Ok(doc) = load_json_or_empty(&settings_path)
-                    && let Some(model) = doc.get("model").and_then(Value::as_str)
-                    && model != config.model.trim()
-                {
+                let Ok(settings_path) = self.config_path(env, custom_dir) else {
                     return (
                         ManagedState::Drifted,
-                        Some(format!("settings.json 中的 model 已变更为 {model}")),
+                        Some("无法定位 settings.json".to_string()),
                         warnings,
                     );
+                };
+                if !settings_path.exists() {
+                    return (
+                        ManagedState::Drifted,
+                        Some("settings.json 不存在".to_string()),
+                        warnings,
+                    );
+                }
+                let Ok(doc) = load_json_or_empty(&settings_path) else {
+                    return (
+                        ManagedState::Drifted,
+                        Some("settings.json 解析失败".to_string()),
+                        warnings,
+                    );
+                };
+                match doc.get("model").and_then(Value::as_str) {
+                    Some(model) if model == config.model.trim() => {}
+                    Some(model) => {
+                        return (
+                            ManagedState::Drifted,
+                            Some(format!("settings.json 中的 model 已变更为 {model}")),
+                            warnings,
+                        );
+                    }
+                    None => {
+                        return (
+                            ManagedState::Drifted,
+                            Some("settings.json 缺少 model 字段".to_string()),
+                            warnings,
+                        );
+                    }
                 }
                 (ManagedState::Active, None, warnings)
             }
@@ -259,6 +288,13 @@ impl AgentAdapter for AgyAdapter {
                         warnings,
                     );
                 };
+                if !settings_path.exists() {
+                    return (
+                        ManagedState::Drifted,
+                        Some("settings.json 不存在".to_string()),
+                        warnings,
+                    );
+                }
                 let Ok(doc) = load_json_or_empty(&settings_path) else {
                     return (
                         ManagedState::Drifted,
@@ -283,6 +319,25 @@ impl AgentAdapter for AgyAdapter {
                     return (
                         ManagedState::Drifted,
                         Some(format!("model 已变更为 {actual_model}")),
+                        warnings,
+                    );
+                }
+                let key = provider_key(supplier);
+                let expected_model_name =
+                    Self::standalone_model_name(&supplier.base_url, &config.model);
+                let actual_model_name = doc
+                    .get("customModelsConfig")
+                    .and_then(|v| v.get("customModels"))
+                    .and_then(|v| v.get(&key))
+                    .and_then(|v| v.get("modelName"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if actual_model_name != expected_model_name {
+                    return (
+                        ManagedState::Drifted,
+                        Some(format!(
+                            "customModels.{key}.modelName 已变更为 {actual_model_name}"
+                        )),
                         warnings,
                     );
                 }
@@ -524,5 +579,55 @@ mod tests {
         assert!(after.get("modelProvider").is_none());
         assert!(after.get("customModelsConfig").is_none());
         assert!(after.get("model").is_none());
+    }
+
+    #[test]
+    fn shared_gateway_detects_missing_or_corrupt_settings_and_standalone_url_drift() {
+        let root = TempDir::new().unwrap();
+        let agy_dir = root.path().join("antigravity-cli");
+        let shared_dir = root.path().join("config");
+        fs::create_dir_all(&agy_dir).unwrap();
+        fs::create_dir_all(&shared_dir).unwrap();
+        let adapter = AgyAdapter::new();
+        let sup = supplier("https://relay.example.com");
+        let shared_cfg = config(Protocol::ChatCompletions, AgyMode::SharedGateway);
+
+        adapter
+            .apply(&sup, &key(), &shared_cfg, Some(&agy_dir), Env::Wsl)
+            .unwrap();
+        assert_eq!(
+            adapter
+                .inspect_state(Some((&sup, &shared_cfg)), Some(&agy_dir), Env::Wsl)
+                .0,
+            ManagedState::Active
+        );
+
+        fs::write(agy_dir.join("settings.json"), "{broken").unwrap();
+        assert_eq!(
+            adapter
+                .inspect_state(Some((&sup, &shared_cfg)), Some(&agy_dir), Env::Wsl)
+                .0,
+            ManagedState::Drifted
+        );
+
+        fs::remove_file(agy_dir.join("settings.json")).unwrap();
+        assert_eq!(
+            adapter
+                .inspect_state(Some((&sup, &shared_cfg)), Some(&agy_dir), Env::Wsl)
+                .0,
+            ManagedState::Drifted
+        );
+
+        let solo_cfg = config(Protocol::Genai, AgyMode::StandaloneGemini);
+        adapter
+            .apply(&sup, &key(), &solo_cfg, Some(&agy_dir), Env::Wsl)
+            .unwrap();
+        let changed_sup = supplier("https://other.example.com");
+        assert_eq!(
+            adapter
+                .inspect_state(Some((&changed_sup, &solo_cfg)), Some(&agy_dir), Env::Wsl)
+                .0,
+            ManagedState::Drifted
+        );
     }
 }

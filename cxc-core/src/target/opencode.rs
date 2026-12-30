@@ -314,33 +314,79 @@ impl AgentAdapter for OpenCodeAdapter {
         custom_dir: Option<&Path>,
         env: Env,
     ) -> Result<ApplyPreview, TargetError> {
-        let package = Self::package_v2(config.protocol)?;
         let path = self.config_path(env, custom_dir)?;
+        let legacy_v1 = if path.exists() {
+            fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| parse_jsonc(&raw).ok())
+                .is_some_and(|doc| Self::uses_legacy_v1(&doc))
+        } else {
+            false
+        };
         let key = provider_key(supplier);
         let model = config.model.trim();
-        let mut changes = vec![
-            PreviewChange {
-                key: "model".to_string(),
-                value: format!("{key}/{model}"),
-            },
-            PreviewChange {
-                key: format!("providers.{key}.package"),
-                value: package.to_string(),
-            },
-            PreviewChange {
-                key: format!("providers.{key}.settings.baseURL"),
-                value: supplier.base_url.trim().to_string(),
-            },
-            PreviewChange {
-                key: format!("providers.{key}.settings.apiKey"),
-                value: mask_secret(&account.api_key),
-            },
-        ];
-        if let Some(ratio) = config.compact_ratio_percent() {
-            changes.push(PreviewChange {
-                key: "compaction.buffer".to_string(),
-                value: format!("{}%", 100 - ratio),
-            });
+        let mut changes = if legacy_v1 {
+            let npm = Self::npm_v1(config.protocol)?;
+            let mut list = vec![
+                PreviewChange {
+                    key: "model".to_string(),
+                    value: format!("{key}/{model}"),
+                },
+                PreviewChange {
+                    key: format!("provider.{key}.npm"),
+                    value: npm.to_string(),
+                },
+                PreviewChange {
+                    key: format!("provider.{key}.options.baseURL"),
+                    value: supplier.base_url.trim().to_string(),
+                },
+                PreviewChange {
+                    key: format!("provider.{key}.options.apiKey"),
+                    value: mask_secret(&account.api_key),
+                },
+            ];
+            if let Some(ratio) = config.compact_ratio_percent() {
+                list.push(PreviewChange {
+                    key: "compaction.reserved".to_string(),
+                    value: format!("{}%", 100 - ratio),
+                });
+            }
+            list
+        } else {
+            let package = Self::package_v2(config.protocol)?;
+            let mut list = vec![
+                PreviewChange {
+                    key: "model".to_string(),
+                    value: format!("{key}/{model}"),
+                },
+                PreviewChange {
+                    key: format!("providers.{key}.package"),
+                    value: package.to_string(),
+                },
+                PreviewChange {
+                    key: format!("providers.{key}.settings.baseURL"),
+                    value: supplier.base_url.trim().to_string(),
+                },
+                PreviewChange {
+                    key: format!("providers.{key}.settings.apiKey"),
+                    value: mask_secret(&account.api_key),
+                },
+            ];
+            if let Some(ratio) = config.compact_ratio_percent() {
+                list.push(PreviewChange {
+                    key: "compaction.buffer".to_string(),
+                    value: format!("{}%", 100 - ratio),
+                });
+            }
+            list
+        };
+        let _ = &mut changes;
+        let mut notes = Vec::new();
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonc"))
+        {
+            notes.push("写入 opencode.jsonc 后会标准化为 JSON（原注释不会保留）".to_string());
         }
         Ok(ApplyPreview {
             files: vec![PreviewFile {
@@ -348,7 +394,7 @@ impl AgentAdapter for OpenCodeAdapter {
                 exists: path.exists(),
                 changes,
             }],
-            notes: Vec::new(),
+            notes,
         })
     }
 }
@@ -470,5 +516,15 @@ mod tests {
                 .unwrap();
         assert_eq!(doc["provider"]["other"]["npm"], "x");
         assert_eq!(doc["provider"]["cxc-abcdef12"]["npm"], "@ai-sdk/anthropic");
+
+        let preview = OpenCodeAdapter::new()
+            .preview_apply(&supplier(), &key(), &cfg, Some(dir.path()), Env::Wsl)
+            .unwrap();
+        assert!(
+            preview.files[0]
+                .changes
+                .iter()
+                .any(|c| c.key == "provider.cxc-abcdef12.npm" && c.value == "@ai-sdk/anthropic")
+        );
     }
 }

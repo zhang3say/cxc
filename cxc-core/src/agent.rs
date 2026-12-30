@@ -12,6 +12,7 @@ pub enum AgentKind {
     Codex,
     Claude,
     Grok,
+    #[serde(rename = "opencode")]
     OpenCode,
     Agy,
     Antigravity,
@@ -133,7 +134,7 @@ impl AgentKind {
             },
             AgentKind::Agy => AgentCapabilities {
                 protocols: vec![Protocol::ChatCompletions, Protocol::Genai],
-                reasoning_effort: true,
+                reasoning_effort: false,
                 plan_reasoning_effort: false,
                 context_length: true,
                 compact_ratio: false,
@@ -164,7 +165,7 @@ impl AgentKind {
             AgentKind::Claude => vec!["low", "medium", "high", "xhigh", "max"],
             AgentKind::Grok => vec!["minimal", "low", "medium", "high", "xhigh", "max"],
             AgentKind::OpenCode => vec!["minimal", "low", "medium", "high", "xhigh"],
-            AgentKind::Agy => vec!["none", "low", "medium", "high", "xhigh", "max"],
+            AgentKind::Agy => Vec::new(),
             AgentKind::Antigravity => Vec::new(),
         }
     }
@@ -651,17 +652,38 @@ pub fn rewrite(
 }
 
 /// 断开 CXC 对目标工具的接管：精准移除 CXC 注入的配置字段，并清空 `slot.active`。
+/// 当断开共享 Gateway（`agy` 共享模式或 `Antigravity` 桌面端）时，同步清空另一侧共享模式的 `active`。
 pub fn disconnect_agent(
     cfg: &mut Config,
     kind: AgentKind,
     env: Env,
     adapter: &dyn AgentAdapter,
 ) -> Result<(), AgentError> {
+    let agy_is_shared = cfg
+        .agent(AgentKind::Agy)
+        .get(env)
+        .and_then(AgentSlot::active_binding)
+        .map(|b| b.agy_mode.unwrap_or_default() == AgyMode::SharedGateway)
+        .unwrap_or(true);
+
     adapter
         .disconnect(None, env)
         .map_err(|error| AgentError::Write(error.to_string()))?;
     if let Some(slot) = cfg.agent_mut(kind).get_mut(env) {
         slot.active = None;
+    }
+    match kind {
+        AgentKind::Agy if agy_is_shared => {
+            if let Some(slot) = cfg.agent_mut(AgentKind::Antigravity).get_mut(env) {
+                slot.active = None;
+            }
+        }
+        AgentKind::Antigravity if agy_is_shared => {
+            if let Some(slot) = cfg.agent_mut(AgentKind::Agy).get_mut(env) {
+                slot.active = None;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -1266,6 +1288,116 @@ mod tests {
             ),
             Err(AgentError::SupplierProtocolMissing(_))
         ));
+    }
+
+    #[test]
+    fn agent_kind_serde_matches_as_str_and_parse() {
+        for kind in AgentKind::ALL {
+            let serialized = serde_json::to_string(&kind).unwrap();
+            let expected = format!("\"{}\"", kind.as_str());
+            assert_eq!(serialized, expected, "AgentKind::{kind:?} serde 不一致");
+            let deserialized: AgentKind = serde_json::from_str(&serialized).unwrap();
+            assert_eq!(deserialized, kind);
+            assert_eq!(AgentKind::parse(kind.as_str()), Some(kind));
+        }
+    }
+
+    #[test]
+    fn disconnect_shared_agy_clears_antigravity_active() {
+        let mut cfg = Config::default();
+        let sup = supplier(&mut cfg, vec![Protocol::Genai]);
+        let ok = FakeAdapter { fail: false };
+
+        let agy_b = add_binding(
+            &mut cfg,
+            AgentKind::Agy,
+            Env::Wsl,
+            AgentConfigInput {
+                agy_mode: Some(AgyMode::SharedGateway),
+                ..input(&sup.id, Protocol::Genai, "gemini-4-neon")
+            },
+            true,
+            &ok,
+        )
+        .unwrap();
+        add_binding(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            input(&sup.id, Protocol::Genai, "gemini-4-neon"),
+            true,
+            &ok,
+        )
+        .unwrap();
+        assert!(
+            cfg.agent(AgentKind::Antigravity)
+                .get(Env::Wsl)
+                .unwrap()
+                .active
+                .is_some()
+        );
+        assert_eq!(
+            cfg.agent(AgentKind::Agy)
+                .get(Env::Wsl)
+                .unwrap()
+                .active
+                .as_deref(),
+            Some(agy_b.id.as_str())
+        );
+
+        disconnect_agent(&mut cfg, AgentKind::Agy, Env::Wsl, &ok).unwrap();
+        assert!(
+            cfg.agent(AgentKind::Agy)
+                .get(Env::Wsl)
+                .unwrap()
+                .active
+                .is_none()
+        );
+        assert!(
+            cfg.agent(AgentKind::Antigravity)
+                .get(Env::Wsl)
+                .unwrap()
+                .active
+                .is_none()
+        );
+
+        // 独立模式断开 agy 不应清空 Antigravity active
+        add_binding(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            input(&sup.id, Protocol::Genai, "gemini-4-neon"),
+            true,
+            &ok,
+        )
+        .unwrap();
+        add_binding(
+            &mut cfg,
+            AgentKind::Agy,
+            Env::Wsl,
+            AgentConfigInput {
+                agy_mode: Some(AgyMode::StandaloneGemini),
+                ..input(&sup.id, Protocol::Genai, "gemini-4-neon")
+            },
+            true,
+            &ok,
+        )
+        .unwrap();
+        disconnect_agent(&mut cfg, AgentKind::Agy, Env::Wsl, &ok).unwrap();
+        assert!(
+            cfg.agent(AgentKind::Agy)
+                .get(Env::Wsl)
+                .unwrap()
+                .active
+                .is_none()
+        );
+        assert!(
+            cfg.agent(AgentKind::Antigravity)
+                .get(Env::Wsl)
+                .unwrap()
+                .active
+                .is_some()
+        );
     }
 
     #[test]

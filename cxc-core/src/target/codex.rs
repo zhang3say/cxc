@@ -110,24 +110,26 @@ impl AgentAdapter for CodexAdapter {
         output
             .parse::<DocumentMut>()
             .map_err(|error| TargetError::SerializeError(error.to_string()))?;
-        write_secure_file(&config_path, output.as_bytes()).map_err(|error| {
-            TargetError::WriteError {
-                path: config_path.clone(),
-                source: error,
-            }
-        })?;
 
+        // 先完成 auth.json 的读取、解析与序列化校验，避免 config.toml 已改而 auth.json 失败造成半写入。
         let auth_data = if auth_path.exists() {
             read_to_string(&auth_path)?
         } else {
             String::from("{\"auth_mode\": \"apikey\", \"OPENAI_API_KEY\": \"\"}")
         };
         let mut auth: Value = serde_json::from_str(&auth_data)
-            .map_err(|error| TargetError::ParseError(error.to_string()))?;
+            .map_err(|error| TargetError::ParseError(format!("auth.json 解析失败: {error}")))?;
         auth["auth_mode"] = Value::String("apikey".to_string());
         auth["OPENAI_API_KEY"] = Value::String(account.api_key.clone());
         let auth_output = serde_json::to_string_pretty(&auth)
             .map_err(|error| TargetError::SerializeError(error.to_string()))?;
+
+        write_secure_file(&config_path, output.as_bytes()).map_err(|error| {
+            TargetError::WriteError {
+                path: config_path.clone(),
+                source: error,
+            }
+        })?;
         write_secure_file(&auth_path, auth_output.as_bytes()).map_err(|error| {
             TargetError::WriteError {
                 path: auth_path.clone(),
@@ -184,10 +186,13 @@ impl AgentAdapter for CodexAdapter {
         if auth_path.exists() {
             backup(&auth_path)?;
             let auth_data = read_to_string(&auth_path)?;
-            if let Ok(mut auth) = serde_json::from_str::<Value>(&auth_data)
-                && let Some(obj) = auth.as_object_mut()
-            {
+            let mut auth: Value = serde_json::from_str(&auth_data)
+                .map_err(|error| TargetError::ParseError(format!("auth.json 解析失败: {error}")))?;
+            if let Some(obj) = auth.as_object_mut() {
                 obj.remove("OPENAI_API_KEY");
+                if obj.get("auth_mode").and_then(Value::as_str) == Some("apikey") {
+                    obj.remove("auth_mode");
+                }
                 let auth_output = serde_json::to_string_pretty(&auth)
                     .map_err(|error| TargetError::SerializeError(error.to_string()))?;
                 write_secure_file(&auth_path, auth_output.as_bytes()).map_err(|error| {
@@ -580,6 +585,22 @@ mod tests {
         assert!(win.contains("两者独立生效"));
         let wsl = format_codex_wsl_notice(Env::Wsl, &distros).unwrap();
         assert!(wsl.contains("WSL 项目与 WSL CLI"));
+    }
+
+    #[test]
+    fn corrupt_auth_json_fails_before_writing_config_toml() {
+        let dir = TempDir::new().unwrap();
+        let original_toml = "model = \"keep-me\"\n";
+        fs::write(dir.path().join("config.toml"), original_toml).unwrap();
+        fs::write(dir.path().join("auth.json"), "{broken json").unwrap();
+
+        let err =
+            CodexAdapter::new().apply(&supplier(), &key(), &config(), Some(dir.path()), Env::Wsl);
+        assert!(err.is_err());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            original_toml
+        );
     }
 
     #[test]

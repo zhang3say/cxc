@@ -1,13 +1,12 @@
 import { Activity, Check, Edit2, Eye, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Messages } from "@/lib/i18n";
-import type { AgentConfig, AgentKind, Supplier } from "@/lib/types";
+import type { AgentConfig, Supplier } from "@/lib/types";
 import { PROTOCOL_LABELS } from "@/lib/types";
 
 interface BindingRowProps {
   binding: AgentConfig;
   supplier: Supplier | undefined;
-  agent: AgentKind;
   isActive: boolean;
   busy: boolean;
   testing: boolean;

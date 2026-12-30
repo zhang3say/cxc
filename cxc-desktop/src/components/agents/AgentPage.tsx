@@ -139,6 +139,7 @@ export function AgentPage({
     data: ApplyPreview | null;
     error: string | null;
   }>({ open: false, loading: false, data: null, error: null });
+  const previewReqIdRef = useRef(0);
   const [copiedPath, setCopiedPath] = useState(false);
   const [showUndetected, setShowUndetected] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -406,11 +407,14 @@ export function AgentPage({
   };
 
   const openPreview = async (binding: AgentConfig) => {
+    const reqId = ++previewReqIdRef.current;
     setPreviewState({ open: true, loading: true, data: null, error: null });
     try {
       const data = await onPreview(binding);
+      if (reqId !== previewReqIdRef.current) return;
       setPreviewState({ open: true, loading: false, data, error: null });
     } catch (error) {
+      if (reqId !== previewReqIdRef.current) return;
       setPreviewState({
         open: true,
         loading: false,
@@ -420,11 +424,20 @@ export function AgentPage({
     }
   };
 
-  const copyDisplayPath = () => {
-    if (!displayPath) return;
-    void navigator.clipboard?.writeText(displayPath);
-    setCopiedPath(true);
-    window.setTimeout(() => setCopiedPath(false), 1600);
+  const closePreview = () => {
+    previewReqIdRef.current += 1;
+    setPreviewState((current) => ({ ...current, open: false }));
+  };
+
+  const copyDisplayPath = async () => {
+    if (!displayPath || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(displayPath);
+      setCopiedPath(true);
+      window.setTimeout(() => setCopiedPath(false), 1600);
+    } catch {
+      // 剪贴板写入失败时不误报已复制
+    }
   };
 
   if (navigation.length === 0 && undetected.length === 0) {
@@ -678,6 +691,10 @@ export function AgentPage({
                     <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
                       {t.readyStatus}
                     </span>
+                  ) : detection?.status === "installed_unconfigured" ? (
+                    <span className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300">
+                      {t.unconfiguredStatus}
+                    </span>
                   ) : detection?.status === "config_only" ? (
                     <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
                       {t.configOnlyStatus}
@@ -773,9 +790,9 @@ export function AgentPage({
 
           {detection?.warnings?.length ? (
             <div className="mt-3 space-y-1">
-              {detection.warnings.map((warning) => (
+              {detection.warnings.map((warning, index) => (
                 <div
-                  key={warning}
+                  key={`${index}-${warning}`}
                   className="flex items-start gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-[11.5px] text-muted-foreground"
                 >
                   <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
@@ -807,7 +824,6 @@ export function AgentPage({
                 supplier={config.suppliers.find(
                   (item) => item.id === binding.supplier_id,
                 )}
-                agent={activeAgent}
                 isActive={binding.id === activeId}
                 busy={busy || saving}
                 testing={testingId === binding.id}
@@ -841,9 +857,9 @@ export function AgentPage({
 
       <Dialog
         open={previewState.open}
-        onOpenChange={(open) =>
-          setPreviewState((current) => ({ ...current, open }))
-        }
+        onOpenChange={(open) => {
+          if (!open) closePreview();
+        }}
       >
         <DialogContent className="flex max-h-[82vh] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-6 shadow-xl sm:max-w-xl">
           <DialogHeader className="mb-4 shrink-0 border-b border-border pb-3">
@@ -899,9 +915,9 @@ export function AgentPage({
                 ))}
                 {previewState.data.notes.length ? (
                   <div className="space-y-1.5">
-                    {previewState.data.notes.map((note) => (
+                    {previewState.data.notes.map((note, index) => (
                       <p
-                        key={note}
+                        key={`${index}-${note}`}
                         className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200"
                       >
                         {note}
@@ -914,13 +930,7 @@ export function AgentPage({
           </div>
 
           <DialogFooter className="mt-4 shrink-0 border-t border-border pt-3">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                setPreviewState((current) => ({ ...current, open: false }))
-              }
-            >
+            <Button size="sm" variant="outline" onClick={closePreview}>
               {t.close}
             </Button>
           </DialogFooter>

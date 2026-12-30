@@ -179,12 +179,14 @@ pub(crate) fn load_at(path: &Path, previous: Option<&Path>) -> Result<Config, Co
     };
     let main_is_legacy = main_value.as_ref().is_some_and(is_legacy_v1);
 
-    // 1) 主路径已是新格式：直接用，版本落后就顺手升级。
+    // 1) 主路径已是新格式：直接用，版本落后就先备份再升级。
     if let Some(value) = main_value
         && !main_is_legacy
     {
+        let existing_version = extract_version(&value)?;
         let mut cfg = parse_value(value)?;
-        if read_version(path)? < CONFIG_VERSION {
+        if existing_version < CONFIG_VERSION {
+            backup_file(path)?;
             save_to(path, &cfg)?;
         }
         cfg.version = CONFIG_VERSION;
@@ -260,42 +262,47 @@ pub fn load_from(path: &Path) -> Result<Config, ConfigError> {
     parse_value(value)
 }
 
-fn parse_value(value: serde_yaml::Value) -> Result<Config, ConfigError> {
-    let version = value
+fn extract_version(value: &serde_yaml::Value) -> Result<u32, ConfigError> {
+    let raw = value
         .get("version")
         .and_then(serde_yaml::Value::as_u64)
-        .unwrap_or(0) as u32;
-
-    if version >= CONFIG_VERSION {
-        let mut cfg: Config = serde_yaml::from_value(value)?;
-        cfg.version = CONFIG_VERSION;
-        return Ok(cfg);
-    }
-
-    if version == 4 {
-        let legacy: LegacyConfigV4 = serde_yaml::from_value(value)?;
-        return Ok(legacy.into_config());
-    }
-
-    if version == 3 {
-        let legacy: LegacyConfigV3 = serde_yaml::from_value(value)?;
-        return Ok(legacy.into_config());
-    }
-
-    let legacy: LegacyConfigV2 = serde_yaml::from_value(value)?;
-    Ok(legacy.into_config())
+        .ok_or_else(|| {
+            ConfigError::ParseError(serde_yaml::Error::custom(
+                "配置文件缺少有效的整数 version 字段，拒绝覆盖原文件",
+            ))
+        })?;
+    u32::try_from(raw).map_err(|_| {
+        ConfigError::ParseError(serde_yaml::Error::custom(format!(
+            "不支持的配置版本：{raw}"
+        )))
+    })
 }
 
-fn read_version(path: &Path) -> Result<u32, ConfigError> {
-    let data = fs::read(path).map_err(|source| ConfigError::ReadError {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let value: serde_yaml::Value = serde_yaml::from_slice(&data)?;
-    Ok(value
-        .get("version")
-        .and_then(serde_yaml::Value::as_u64)
-        .unwrap_or(0) as u32)
+fn parse_value(value: serde_yaml::Value) -> Result<Config, ConfigError> {
+    let version = extract_version(&value)?;
+
+    match version {
+        5 => {
+            let mut cfg: Config = serde_yaml::from_value(value)?;
+            cfg.version = CONFIG_VERSION;
+            Ok(cfg)
+        }
+        4 => {
+            let legacy: LegacyConfigV4 = serde_yaml::from_value(value)?;
+            Ok(legacy.into_config())
+        }
+        3 => {
+            let legacy: LegacyConfigV3 = serde_yaml::from_value(value)?;
+            Ok(legacy.into_config())
+        }
+        2 => {
+            let legacy: LegacyConfigV2 = serde_yaml::from_value(value)?;
+            Ok(legacy.into_config())
+        }
+        other => Err(ConfigError::ParseError(serde_yaml::Error::custom(format!(
+            "不支持的配置版本：{other}（当前仅支持 2..={CONFIG_VERSION}）"
+        )))),
+    }
 }
 
 pub fn save(cfg: &Config) -> Result<(), ConfigError> {
@@ -320,30 +327,7 @@ pub fn save_to(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
 }
 
 fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("yaml.tmp");
-    fs::write(&tmp, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&tmp)?.permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(&tmp, perms)?;
-    }
-    #[cfg(windows)]
-    {
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
-    }
-    fs::rename(&tmp, path)
-}
-
-pub fn backup_config_file() -> Result<Option<PathBuf>, ConfigError> {
-    let path = config_path()?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    backup_file(&path).map(Some)
+    crate::target::write_secure_file(path, contents)
 }
 
 /// 把文件复制成 `config.yaml.backup.<时间戳>`。
@@ -355,6 +339,15 @@ pub fn backup_file(path: &Path) -> Result<PathBuf, ConfigError> {
         path: backup_path.clone(),
         source,
     })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(&backup_path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o600);
+            let _ = fs::set_permissions(&backup_path, perms);
+        }
+    }
     Ok(backup_path)
 }
 
@@ -946,7 +939,7 @@ migrated_from_v1: true
     }
 
     #[test]
-    fn roundtrips_v4_config() {
+    fn roundtrips_v5_config() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
         let mut cfg = Config::default();
@@ -958,5 +951,38 @@ migrated_from_v1: true
 
         let loaded = load_from(&path).unwrap();
         assert_eq!(loaded, cfg);
+    }
+
+    #[test]
+    fn rejects_unknown_version_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let original = "version: 99\nfoo: bar\n";
+        fs::write(&path, original).unwrap();
+
+        assert!(load_at(&path, None).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn backs_up_before_upgrading_v4() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let v4 = "version: 4\nsuppliers: []\nagents: {}\nmigrated_from_v1: false\n";
+        fs::write(&path, v4).unwrap();
+
+        let loaded = load_at(&path, None).unwrap();
+        assert_eq!(loaded.version, CONFIG_VERSION);
+        let backups: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("config.yaml.backup.")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), v4);
     }
 }

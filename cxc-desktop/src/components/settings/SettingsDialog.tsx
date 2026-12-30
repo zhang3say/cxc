@@ -55,7 +55,7 @@ interface SettingsDialogProps {
   onClose: () => void;
   onSyncSave: (sync: SyncConfig) => Promise<void>;
   onTestGist: (token: string, gistId: string) => Promise<string>;
-  onSyncAction: (action: "push" | "pull" | "merge") => Promise<void>;
+  onSyncAction: (action: "push" | "pull" | "merge") => Promise<SyncConfig | undefined>;
   version: string;
   updateStatus: UpdateStatus;
   updateInfo: UpdateInfo | null;
@@ -95,17 +95,21 @@ export function SettingsDialog({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [syncing, setSyncing] = useState<string | null>(null);
+  const [confirmPull, setConfirmPull] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{
     kind: "success" | "error";
     text: string;
   } | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setConfirmPull(false);
+      return;
+    }
     setSync(config.sync ?? { gist_token: "", gist_id: "" });
     setSyncNotice(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+    setConfirmPull(false);
+  }, [open, config.sync]);
 
   const updateSync = (patch: Partial<SyncConfig>) => {
     setSync((current) => ({ ...current, ...patch }));
@@ -140,14 +144,14 @@ export function SettingsDialog({
 
   const runSync = async (action: "push" | "pull" | "merge") => {
     setSyncing(action);
+    setConfirmPull(false);
     setSyncNotice(null);
     try {
       await onSyncSave(sync);
-      await onSyncAction(action);
-      setSync((current) => ({
-        ...current,
-        last_synced_at: new Date().toISOString(),
-      }));
+      const updatedSync = await onSyncAction(action);
+      if (updatedSync) {
+        setSync(updatedSync);
+      }
       setSyncNotice({ kind: "success", text: t.syncDone });
     } catch (syncError) {
       setSyncNotice({ kind: "error", text: errorText(syncError) });
@@ -157,9 +161,13 @@ export function SettingsDialog({
   };
 
   const gistId = sync.gist_id.trim();
-  const gistUrl = /^https?:\/\//.test(gistId)
-    ? gistId
-    : `https://gist.github.com/${gistId}`;
+  const gistUrl = !gistId
+    ? null
+    : /^https:\/\/gist\.github\.com\//i.test(gistId)
+      ? gistId
+      : /^[A-Za-z0-9._-]+$/.test(gistId)
+        ? `https://gist.github.com/${encodeURIComponent(gistId)}`
+        : null;
 
   const tabs: { id: SettingsTab; icon: typeof Cloud; label: string }[] = [
     { id: "general", icon: SlidersHorizontal, label: t.tabGeneral },
@@ -380,7 +388,7 @@ export function SettingsDialog({
                     <Label className="text-xs font-medium text-muted-foreground">
                       {t.gistIdLabel}
                     </Label>
-                    {gistId ? (
+                    {gistUrl ? (
                       <button
                         type="button"
                         onClick={() => openExternal(gistUrl)}
@@ -442,7 +450,7 @@ export function SettingsDialog({
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={() => void runSync("pull")}
+                    onClick={() => setConfirmPull(true)}
                     disabled={Boolean(syncing)}
                   >
                     {syncing === "pull" ? (
@@ -466,6 +474,29 @@ export function SettingsDialog({
                     {t.merge}
                   </Button>
                 </div>
+
+                {confirmPull ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
+                    <span>覆盖拉取会替换本地全部中转站与绑定，确认继续？</span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => setConfirmPull(false)}
+                      >
+                        {t.cancel}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="destructive"
+                        disabled={Boolean(syncing)}
+                        onClick={() => void runSync("pull")}
+                      >
+                        {t.pull}
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
 
                 {syncNotice ? (
                   <p
