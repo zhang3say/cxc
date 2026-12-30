@@ -116,8 +116,6 @@ Migration merges the old per-tool provider lists into global relays keyed by add
 - **Frontend (React)** — React 19 + TypeScript + Vite 7, Tailwind CSS 4 + Radix UI.
 - **Format-preserving AST edits** — Codex / Grok TOML files are edited with `toml_edit`, keeping formatting and comments.
 
-Architecture decisions live in [docs/adr/](docs/adr/).
-
 ## License
 
 MIT

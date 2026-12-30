@@ -87,7 +87,7 @@ git tag cxc-desktop-v1.0.1
 git push origin cxc-desktop-v1.0.1
 ```
 
-例外：`v1.0.0` 是一次性桥接标签（工作流同样接受 `v*`）。0.1.x 的检查更新只认标签开头的 `v`，用 `cxc-desktop-v1.0.0` 老用户收不到提示，详见 [ADR-0025](docs/adr/0025-take-over-cxc-name-and-config.md)。
+例外：`v1.0.0` 是一次性桥接标签（工作流同样接受 `v*`）。0.1.x 的检查更新只认标签开头的 `v`，用 `cxc-desktop-v1.0.0` 老用户收不到提示。
 
 ## 配置文件
 
@@ -123,8 +123,6 @@ CXC 0.2.0 取代了旧的 `cxc-desktop`。首次启动按以下优先级接管�
 - **后端（Rust）** — Tauri 2 + Tokio + Reqwest，负责探测、连通性测试、配置文件读写与同步。
 - **前端（React）** — React 19 + TypeScript + Vite 7，Tailwind CSS 4 + Radix UI。
 - **保留格式的 AST 修改** — Codex / Grok 的 TOML 用 `toml_edit` 修改，保留原有格式与注释。
-
-架构决策记录见 [docs/adr/](docs/adr/)。
 
 ## 许可证
 
