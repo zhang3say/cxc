@@ -308,28 +308,8 @@ function AntigravityGlyph({ className = "size-5" }: { className?: string }) {
 
 function AgyLogo() {
   return (
-    <span className="relative inline-flex size-6 items-center justify-center">
-      <AntigravityGlyph className="size-5" />
-      <span className="absolute -bottom-0.5 -right-0.5 flex h-[11px] w-[13px] items-center justify-center rounded-[3px] border border-card bg-[#18181b] dark:border-card dark:bg-[#27272a]">
-        <svg viewBox="0 0 12 10" className="h-[7px] w-[9px]" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <path
-            d="M1.5 2L4.8 5L1.5 8"
-            stroke="#FFFFFF"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <line
-            x1="6"
-            y1="8"
-            x2="10.5"
-            y2="8"
-            stroke="#FFFFFF"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-          />
-        </svg>
-      </span>
+    <span className="inline-flex size-6 items-center justify-center rounded-md bg-[#18181b] dark:border dark:border-white/15 dark:bg-[#0f1014]">
+      <AntigravityGlyph className="size-4" />
     </span>
   );
 }
