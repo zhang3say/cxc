@@ -71,6 +71,64 @@ function OpenCodeLogo() {
   );
 }
 
+function AgyLogo() {
+  const grad = `agy-${useId().replace(/:/g, "")}`;
+  return (
+    <svg viewBox="0 0 24 24" className="size-6" xmlns="http://www.w3.org/2000/svg">
+      <rect width="24" height="24" rx="6" fill={`url(#${grad})`} />
+      <path
+        d="M6.5 8.2L10.3 12L6.5 15.8"
+        stroke="white"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="none"
+      />
+      <path
+        d="M15.8 7.5L16.7 10.1L19.3 11L16.7 11.9L15.8 14.5L14.9 11.9L12.3 11L14.9 10.1L15.8 7.5Z"
+        fill="white"
+      />
+      <line
+        x1="11.5"
+        y1="16"
+        x2="17.5"
+        y2="16"
+        stroke="white"
+        strokeOpacity="0.85"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+      <defs>
+        <linearGradient id={grad} x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#0ea5e9" />
+          <stop offset="1" stopColor="#2563eb" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+}
+
+function AntigravityLogo() {
+  const grad = `ag-app-${useId().replace(/:/g, "")}`;
+  return (
+    <svg viewBox="0 0 24 24" className="size-6" xmlns="http://www.w3.org/2000/svg">
+      <rect width="24" height="24" rx="6" fill={`url(#${grad})`} />
+      <path
+        d="M12 4.5C13.1 8.8 15.2 10.9 19.5 12C15.2 13.1 13.1 15.2 12 19.5C10.9 15.2 8.8 13.1 4.5 12C8.8 10.9 10.9 8.8 12 4.5Z"
+        fill="white"
+      />
+      <circle cx="17.5" cy="6.5" r="1.4" fill="white" fillOpacity="0.85" />
+      <defs>
+        <linearGradient id={grad} x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#10b981" />
+          <stop offset="0.5" stopColor="#0ea5e9" />
+          <stop offset="1" stopColor="#6366f1" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+}
+
 export function AgentMark({ agent }: { agent: AgentKind }) {
   return (
     <span className="flex size-6 shrink-0 items-center justify-center" aria-hidden="true">
@@ -78,6 +136,8 @@ export function AgentMark({ agent }: { agent: AgentKind }) {
       {agent === "claude" ? <ClaudeLogo /> : null}
       {agent === "grok" ? <GrokLogo /> : null}
       {agent === "opencode" ? <OpenCodeLogo /> : null}
+      {agent === "agy" ? <AgyLogo /> : null}
+      {agent === "antigravity" ? <AntigravityLogo /> : null}
     </span>
   );
 }

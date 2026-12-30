@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Bot, Moon, Plus, Search, Server, Settings2, Sun } from "lucide-react";
+import { Bot, Moon, Plus, RefreshCw, Search, Server, Settings2, Sun, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Messages } from "@/lib/i18n";
@@ -14,6 +14,7 @@ interface HeaderProps {
   onSearch: (value: string) => void;
   onAdd: () => void;
   addLabel: string;
+  onRedetect: () => void;
   onSettings: () => void;
   theme: "light" | "dark";
   onToggleTheme: () => void;
@@ -32,6 +33,7 @@ export function Header({
   onSearch,
   onAdd,
   addLabel,
+  onRedetect,
   onSettings,
   theme,
   onToggleTheme,
@@ -50,33 +52,35 @@ export function Header({
     return () => window.removeEventListener("keydown", focusSearch);
   }, []);
 
+  const placeholder =
+    section === "suppliers"
+      ? t.searchSuppliersPlaceholder
+      : t.searchBindingsPlaceholder;
+
   return (
     <header
       data-tauri-drag-region
-      className="sticky top-0 z-40 grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-b border-border/30 bg-background/40 px-5 py-3 backdrop-blur-xl"
+      className="sticky top-0 z-40 grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-b border-border bg-card/95 px-5 py-2.5 backdrop-blur-md"
     >
       <div data-tauri-drag-region className="flex min-w-0 items-center justify-start gap-3">
         <WindowControls />
-        <div data-tauri-drag-region className="flex shrink-0 select-none items-center gap-1.5">
-          <div className="relative flex size-8 items-center justify-center overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+        <div data-tauri-drag-region className="flex shrink-0 select-none items-center gap-2">
+          <div className="relative flex size-7 items-center justify-center overflow-hidden rounded-lg border border-border bg-card shadow-xs">
             <img src="/logo.png" alt="CXC" className="size-full object-cover" />
           </div>
-          <h1
-            className="bg-gradient-to-r from-[#0075de] to-[#00a3ff] bg-clip-text text-sm font-black leading-none tracking-tighter text-transparent"
-            style={{ fontFamily: "'Geist Mono Variable', 'Geist Mono', monospace" }}
-          >
+          <h1 className="font-mono text-sm font-black leading-none tracking-tight text-foreground">
             CXC
           </h1>
         </div>
 
-        <div className="flex h-8 items-center rounded-lg border border-border/60 bg-muted/40 p-0.5">
+        <div className="flex h-8 items-center rounded-lg border border-border bg-muted/70 p-0.5">
           {sections.map(({ key, icon: Icon, label }) => (
             <button
               key={key}
               onClick={() => onSection(key)}
-              className={`flex h-full items-center gap-1.5 rounded-md px-2.5 text-[11px] font-bold transition-all ${
+              className={`flex h-full items-center gap-1.5 rounded-md px-3 text-xs font-semibold transition-all ${
                 section === key
-                  ? "border border-border/10 bg-card text-foreground shadow-sm"
+                  ? "bg-card text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -87,31 +91,59 @@ export function Header({
         </div>
       </div>
 
-      <div className="group relative w-40 transition-all duration-300 focus-within:w-60 sm:w-48">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/35 transition-colors group-focus-within:text-primary" />
+      <div className="group relative w-48 transition-all duration-200 focus-within:w-64 sm:w-56">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/70 transition-colors group-focus-within:text-primary" />
         <Input
           ref={searchRef}
           value={search}
           onChange={(event) => onSearch(event.target.value)}
-          placeholder={t.searchShort}
+          placeholder={placeholder}
           aria-label={t.searchPlaceholder}
-          className="h-8 w-full rounded-md border border-transparent bg-muted/20 pl-8 pr-12 text-xs shadow-none transition-all placeholder:text-muted-foreground/30 hover:border-border/40 focus:border-primary focus:bg-background focus:ring-0 focus-visible:ring-0"
+          className="h-8 w-full rounded-md border border-border bg-muted/50 pl-8 pr-12 text-xs shadow-none transition-colors placeholder:text-muted-foreground/65 focus:border-primary focus:bg-background focus-visible:ring-0"
         />
-        <div className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center transition-all duration-200 group-focus-within:scale-95 group-focus-within:opacity-0">
-          <kbd className="hidden h-5 select-none items-center gap-0.5 rounded border border-border/40 bg-muted/30 px-1.5 font-mono text-[9px] font-medium text-muted-foreground/45 shadow-[inset_0_-1px_0_rgba(0,0,0,0.02)] sm:inline-flex">
-            {isMac ? "⌘ F" : "Ctrl F"}
-          </kbd>
-        </div>
+        {search ? (
+          <button
+            type="button"
+            onClick={() => {
+              onSearch("");
+              searchRef.current?.focus();
+            }}
+            aria-label={t.clearSearch}
+            title={t.clearSearch}
+            className="absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <X className="size-3" />
+          </button>
+        ) : (
+          <div className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center transition-opacity group-focus-within:opacity-0">
+            <kbd className="hidden h-5 select-none items-center gap-0.5 rounded border border-border bg-card px-1.5 font-mono text-[10px] font-medium text-muted-foreground sm:inline-flex">
+              {isMac ? "⌘F" : "Ctrl F"}
+            </kbd>
+          </div>
+        )}
       </div>
 
-      <div data-tauri-drag-region className="flex min-w-0 items-center justify-end gap-2">
-        {section === "suppliers" && (
+      <div data-tauri-drag-region className="flex min-w-0 items-center justify-end gap-1.5">
+        {section === "suppliers" ? (
           <Button
             onClick={onAdd}
-            className="size-8 shrink-0 rounded-md bg-primary text-primary-foreground shadow-sm transition-all hover:bg-primary/90"
+            size="sm"
+            className="h-8 shrink-0 gap-1.5 rounded-md bg-primary px-2.5 text-xs font-semibold text-primary-foreground shadow-xs hover:bg-primary/90"
             title={addLabel}
           >
-            <Plus className="size-4" />
+            <Plus className="size-3.5" />
+            <span className="hidden lg:inline">{addLabel}</span>
+          </Button>
+        ) : (
+          <Button
+            variant="outline"
+            size="icon"
+            onClick={onRedetect}
+            className="size-8 shrink-0 border-border bg-card text-muted-foreground hover:text-foreground"
+            title={t.redetect}
+            aria-label={t.redetect}
+          >
+            <RefreshCw className="size-3.5" />
           </Button>
         )}
 
@@ -119,23 +151,21 @@ export function Header({
           variant="outline"
           size="icon"
           onClick={onToggleTheme}
-          className="size-8 shrink-0 border-border bg-card/50 text-foreground shadow-sm backdrop-blur-md hover:bg-card/70"
-          title={theme === "dark" ? "Light" : "Dark"}
+          className="size-8 shrink-0 border-border bg-card text-muted-foreground hover:text-foreground"
+          title={theme === "dark" ? t.themeLight : t.themeDark}
+          aria-label={theme === "dark" ? t.themeLight : t.themeDark}
         >
-          {theme === "dark" ? (
-            <Sun className="size-4 text-muted-foreground" />
-          ) : (
-            <Moon className="size-4 text-muted-foreground" />
-          )}
+          {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
         </Button>
         <Button
           variant="outline"
           size="icon"
           onClick={onSettings}
-          className="size-8 shrink-0 border-border bg-card/50 text-foreground shadow-sm backdrop-blur-md hover:bg-card/70"
+          className="size-8 shrink-0 border-border bg-card text-muted-foreground hover:text-foreground"
           title={t.settingsTitle}
+          aria-label={t.settingsTitle}
         >
-          <Settings2 className="size-4 text-muted-foreground" />
+          <Settings2 className="size-4" />
         </Button>
         <WindowsWindowControls />
       </div>

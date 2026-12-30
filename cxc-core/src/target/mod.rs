@@ -1,14 +1,21 @@
+pub mod agy;
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod grok;
 pub mod opencode;
 
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+use url::Url;
 
 use crate::agent::{AgentConfig, AgentKind};
 use crate::config::Env;
+use crate::detect::{ConfigSource, ManagedState};
 use crate::supplier::{Supplier, SupplierKey};
 
 #[derive(Error, Debug)]
@@ -37,6 +44,25 @@ pub enum TargetError {
     },
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PreviewChange {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PreviewFile {
+    pub path: String,
+    pub exists: bool,
+    pub changes: Vec<PreviewChange>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ApplyPreview {
+    pub files: Vec<PreviewFile>,
+    pub notes: Vec<String>,
+}
+
 pub trait AgentAdapter {
     fn kind(&self) -> AgentKind;
     fn config_path(&self, env: Env, custom_dir: Option<&Path>) -> Result<PathBuf, TargetError>;
@@ -48,6 +74,21 @@ pub trait AgentAdapter {
         custom_dir: Option<&Path>,
         env: Env,
     ) -> Result<(), TargetError>;
+    fn disconnect(&self, custom_dir: Option<&Path>, env: Env) -> Result<(), TargetError>;
+    fn inspect_state(
+        &self,
+        expected: Option<(&Supplier, &AgentConfig)>,
+        custom_dir: Option<&Path>,
+        env: Env,
+    ) -> (ManagedState, Option<String>, Vec<String>);
+    fn preview_apply(
+        &self,
+        supplier: &Supplier,
+        account: &SupplierKey,
+        config: &AgentConfig,
+        custom_dir: Option<&Path>,
+        env: Env,
+    ) -> Result<ApplyPreview, TargetError>;
 }
 
 pub fn adapter_for(kind: AgentKind) -> Box<dyn AgentAdapter> {
@@ -56,17 +97,34 @@ pub fn adapter_for(kind: AgentKind) -> Box<dyn AgentAdapter> {
         AgentKind::Claude => Box::new(claude::ClaudeAdapter::new()),
         AgentKind::Grok => Box::new(grok::GrokAdapter::new()),
         AgentKind::OpenCode => Box::new(opencode::OpenCodeAdapter::new()),
+        AgentKind::Agy => Box::new(agy::AgyAdapter::new()),
+        AgentKind::Antigravity => Box::new(antigravity::AntigravityAdapter::new()),
     }
 }
 
-/// 解析 agent 在指定环境下的配置目录。自定义目录优先；否则按环境推导。
+/// 解析 agent 在指定环境下的配置目录。
+/// 优先级：自定义目录 > 官方环境变量（宿主环境） > 平台默认目录。
 pub fn resolve_config_dir(
     kind: AgentKind,
     env: Env,
     custom_dir: Option<&Path>,
 ) -> Result<PathBuf, TargetError> {
+    resolve_config_dir_with_source(kind, env, custom_dir).map(|(path, _, _)| path)
+}
+
+pub fn resolve_config_dir_with_source(
+    kind: AgentKind,
+    env: Env,
+    custom_dir: Option<&Path>,
+) -> Result<(PathBuf, ConfigSource, Option<String>), TargetError> {
     if let Some(dir) = custom_dir {
-        return Ok(dir.to_path_buf());
+        return Ok((dir.to_path_buf(), ConfigSource::Custom, None));
+    }
+
+    if crate::detect::is_host_env(env)
+        && let Some((dir, var_name)) = config_dir_from_host_env(kind)
+    {
+        return Ok((dir, ConfigSource::EnvVar, Some(var_name.to_string())));
     }
 
     #[cfg(target_os = "linux")]
@@ -74,14 +132,24 @@ pub fn resolve_config_dir(
         match env {
             Env::Wsl => {
                 let home = dirs::home_dir().ok_or(TargetError::NoHomeDir)?;
-                Ok(default_dir_in_home(kind, &home))
+                Ok((
+                    default_dir_in_home(kind, &home),
+                    ConfigSource::Default,
+                    None,
+                ))
             }
             Env::Windows => {
-                windows_home_from_wsl(kind).ok_or_else(|| TargetError::ConfigDirNotFound {
-                    agent: kind.display_name(),
-                    env: env.label(),
-                    path: "Windows 用户目录".to_string(),
-                })
+                let home =
+                    windows_home_from_wsl().ok_or_else(|| TargetError::ConfigDirNotFound {
+                        agent: kind.display_name(),
+                        env: env.label(),
+                        path: "Windows 用户目录".to_string(),
+                    })?;
+                Ok((
+                    default_dir_in_home(kind, &home),
+                    ConfigSource::Default,
+                    None,
+                ))
             }
         }
     }
@@ -91,12 +159,11 @@ pub fn resolve_config_dir(
         match env {
             Env::Windows => {
                 let home = dirs::home_dir().ok_or(TargetError::NoHomeDir)?;
-                if kind == AgentKind::OpenCode {
-                    if let Some(appdata) = dirs::config_dir() {
-                        return Ok(appdata.join("opencode"));
-                    }
-                }
-                Ok(default_dir_in_home(kind, &home))
+                Ok((
+                    default_dir_in_home(kind, &home),
+                    ConfigSource::Default,
+                    None,
+                ))
             }
             Env::Wsl => {
                 let home =
@@ -105,7 +172,11 @@ pub fn resolve_config_dir(
                         env: env.label(),
                         path: "WSL 用户目录".to_string(),
                     })?;
-                Ok(default_dir_in_home(kind, &home))
+                Ok((
+                    default_dir_in_home(kind, &home),
+                    ConfigSource::Default,
+                    None,
+                ))
             }
         }
     }
@@ -115,7 +186,11 @@ pub fn resolve_config_dir(
         match env {
             Env::Wsl => {
                 let home = dirs::home_dir().ok_or(TargetError::NoHomeDir)?;
-                Ok(default_dir_in_home(kind, &home))
+                Ok((
+                    default_dir_in_home(kind, &home),
+                    ConfigSource::Default,
+                    None,
+                ))
             }
             Env::Windows => Err(TargetError::ConfigDirNotFound {
                 agent: kind.display_name(),
@@ -126,39 +201,102 @@ pub fn resolve_config_dir(
     }
 }
 
+fn config_dir_from_host_env(kind: AgentKind) -> Option<(PathBuf, &'static str)> {
+    match kind {
+        AgentKind::Codex => non_empty_env("CODEX_HOME").map(|v| (PathBuf::from(v), "CODEX_HOME")),
+        AgentKind::Claude => {
+            non_empty_env("CLAUDE_CONFIG_DIR").map(|v| (PathBuf::from(v), "CLAUDE_CONFIG_DIR"))
+        }
+        AgentKind::Grok => non_empty_env("GROK_HOME").map(|v| (PathBuf::from(v), "GROK_HOME")),
+        AgentKind::OpenCode => {
+            if let Some(cfg_file) = non_empty_env("OPENCODE_CONFIG") {
+                let path = PathBuf::from(cfg_file);
+                let dir = path.parent().map(Path::to_path_buf).unwrap_or(path);
+                return Some((dir, "OPENCODE_CONFIG"));
+            }
+            non_empty_env("XDG_CONFIG_HOME")
+                .map(|v| (PathBuf::from(v).join("opencode"), "XDG_CONFIG_HOME"))
+        }
+        AgentKind::Agy | AgentKind::Antigravity => None,
+    }
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// 各 Agent 在用户家目录下的官方默认配置目录（全平台统一，含 Windows OpenCode）。
 pub fn default_dir_in_home(kind: AgentKind, home: &Path) -> PathBuf {
     match kind {
         AgentKind::Codex => home.join(".codex"),
         AgentKind::Claude => home.join(".claude"),
         AgentKind::Grok => home.join(".grok"),
+        // 官方文档：OpenCode 在全平台（含 Windows）默认均使用 ~/.config/opencode
         AgentKind::OpenCode => home.join(".config").join("opencode"),
+        AgentKind::Agy => home.join(".gemini").join("antigravity-cli"),
+        AgentKind::Antigravity => home.join(".gemini").join("config"),
     }
 }
 
+/// 从 WSL 获取 Windows 用户家目录：优先 `cmd.exe /c echo %USERPROFILE%`，再回退 `/mnt/c/Users/$USER`。
 #[cfg(target_os = "linux")]
-fn windows_home_from_wsl(kind: AgentKind) -> Option<PathBuf> {
+pub(crate) fn windows_home_from_wsl() -> Option<PathBuf> {
+    let cmd = if Path::new("/mnt/c/Windows/System32/cmd.exe").exists() {
+        "/mnt/c/Windows/System32/cmd.exe"
+    } else {
+        "cmd.exe"
+    };
+    if let Ok(output) = crate::process::command(cmd)
+        .args(["/c", "echo", "%USERPROFILE%"])
+        .output()
+        && output.status.success()
+    {
+        let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !raw.is_empty()
+            && !raw.contains('%')
+            && let Some(wsl_path) = windows_path_to_wsl(&raw)
+            && wsl_path.exists()
+        {
+            return Some(wsl_path);
+        }
+    }
+
     let username = std::env::var("USER").ok()?;
-    let candidates = [
+    [
         PathBuf::from(format!("/mnt/c/Users/{username}")),
         PathBuf::from(format!("/mnt/c/Users/{}", username.to_lowercase())),
-    ];
-    for home in candidates {
-        if !home.exists() {
-            continue;
-        }
-        let dir = match kind {
-            AgentKind::OpenCode => home.join("AppData").join("Roaming").join("opencode"),
-            _ => default_dir_in_home(kind, &home),
-        };
-        if dir.exists() {
-            return Some(dir);
+    ]
+    .into_iter()
+    .find(|candidate| candidate.exists())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn windows_path_to_wsl(win_path: &str) -> Option<PathBuf> {
+    let trimmed = win_path.trim().trim_matches('"');
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3 && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/') {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let rest = trimmed[3..].replace('\\', "/");
+        return Some(PathBuf::from(format!("/mnt/{drive}/{rest}")));
+    }
+    let output = crate::process::command("wslpath")
+        .args(["-u", trimmed])
+        .output()
+        .ok()?;
+    if output.status.success() {
+        let converted = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !converted.is_empty() {
+            return Some(PathBuf::from(converted));
         }
     }
     None
 }
 
 #[cfg(target_os = "windows")]
-fn wsl_home_from_windows() -> Option<PathBuf> {
+pub(crate) fn wsl_home_from_windows() -> Option<PathBuf> {
     let output = crate::process::command("wsl")
         .args(["-e", "sh", "-lc", "wslpath -w \"$HOME\""])
         .output()
@@ -168,15 +306,42 @@ fn wsl_home_from_windows() -> Option<PathBuf> {
     }
     let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if path.is_empty() {
-        return None;
+        None
+    } else {
+        Some(PathBuf::from(path))
     }
-    Some(PathBuf::from(path))
+}
+
+/// 首次接管前保存一份只读原始备份 `.cxc-origin.bak`，此后不再覆盖。
+pub fn ensure_origin_backup(path: &Path) -> Result<(), TargetError> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let Some(name) = path.file_name() else {
+        return Ok(());
+    };
+    let mut origin_name = name.to_os_string();
+    origin_name.push(".cxc-origin.bak");
+    let mut origin_path = path.to_path_buf();
+    origin_path.set_file_name(origin_name);
+    if origin_path.exists() {
+        return Ok(());
+    }
+    let data = fs::read(path).map_err(|source| TargetError::ReadError {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    write_secure_file(&origin_path, &data).map_err(|source| TargetError::WriteError {
+        path: origin_path,
+        source,
+    })
 }
 
 pub fn backup(path: &Path) -> Result<(), TargetError> {
     if !path.exists() {
         return Ok(());
     }
+    ensure_origin_backup(path)?;
     let data = fs::read(path).map_err(|source| TargetError::ReadError {
         path: path.to_path_buf(),
         source,
@@ -223,4 +388,227 @@ pub fn read_to_string(path: &Path) -> Result<String, TargetError> {
 
 pub fn provider_key(supplier: &Supplier) -> String {
     format!("cxc-{}", crate::supplier::short_id(&supplier.id))
+}
+
+pub fn mask_secret(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        return "••••".to_string();
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+/// 校验 Antigravity / `agy` 网关 URL：非回环地址禁止明文 `http://`。
+pub fn validate_gateway_url(raw: &str) -> Result<String, TargetError> {
+    let normalized = normalize_gateway_url(raw);
+    let parsed = Url::parse(&normalized)
+        .map_err(|_| TargetError::ParseError(format!("无效的网关地址：{normalized}")))?;
+    match parsed.scheme() {
+        "https" => Ok(normalized),
+        "http" => {
+            let host = parsed.host_str().unwrap_or("");
+            let is_loopback = host.eq_ignore_ascii_case("localhost")
+                || host == "::1"
+                || host == "[::1]"
+                || host
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .parse::<IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback());
+            if is_loopback {
+                Ok(normalized)
+            } else {
+                Err(TargetError::ParseError(
+                    "Antigravity 仅允许 HTTPS 或回环地址（localhost / 127.0.0.1 / ::1）"
+                        .to_string(),
+                ))
+            }
+        }
+        other => Err(TargetError::ParseError(format!(
+            "Antigravity 网关不支持协议 {other}，请使用 https:// 或回环 http://"
+        ))),
+    }
+}
+
+pub fn normalize_gateway_url(raw: &str) -> String {
+    let mut base = raw.trim().trim_end_matches('/').to_string();
+    if let Some(stripped) = base.strip_suffix("/v1beta") {
+        base = stripped.trim_end_matches('/').to_string();
+    }
+    base
+}
+
+/// 轻量无依赖 JSONC 解析：移除 `//` 行注释、`/* */` 块注释及尾逗号。
+pub fn parse_jsonc(input: &str) -> Result<Value, String> {
+    let stripped = strip_jsonc_comments(input);
+    let cleaned = strip_trailing_commas(&stripped);
+    serde_json::from_str(&cleaned).map_err(|err| err.to_string())
+}
+
+fn strip_jsonc_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    let mut in_string = false;
+    let mut escape = false;
+
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+        } else if ch == '/' {
+            match chars.peek() {
+                Some('/') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if next == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                }
+                Some('*') => {
+                    chars.next();
+                    let mut prev = '\0';
+                    for next in chars.by_ref() {
+                        if next == '\n' {
+                            out.push('\n');
+                        }
+                        if prev == '*' && next == '/' {
+                            break;
+                        }
+                        prev = next;
+                    }
+                }
+                _ => out.push(ch),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn strip_trailing_commas(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut in_string = false;
+    let mut escape = false;
+
+    for (idx, &ch) in chars.iter().enumerate() {
+        if in_string {
+            out.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+        } else if ch == ',' {
+            let mut next_idx = idx + 1;
+            while next_idx < chars.len() && chars[next_idx].is_whitespace() {
+                next_idx += 1;
+            }
+            if next_idx < chars.len() && matches!(chars[next_idx], '}' | ']') {
+                continue;
+            }
+            out.push(ch);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_jsonc_with_comments_and_trailing_commas() {
+        let raw = r#"{
+            // 行注释
+            "url": "https://example.com//not-comment", /* 块注释 */
+            "items": [1, 2, 3,],
+            "nested": { "a": true, },
+        }"#;
+        let value = parse_jsonc(raw).unwrap();
+        assert_eq!(value["url"], "https://example.com//not-comment");
+        assert_eq!(value["items"].as_array().unwrap().len(), 3);
+        assert_eq!(value["nested"]["a"], true);
+    }
+
+    #[test]
+    fn validates_antigravity_gateway_urls() {
+        assert!(validate_gateway_url("https://relay.example.com/v1beta/").is_ok());
+        assert_eq!(
+            validate_gateway_url("https://relay.example.com/v1beta/").unwrap(),
+            "https://relay.example.com"
+        );
+        assert!(validate_gateway_url("http://127.0.0.1:3425").is_ok());
+        assert!(validate_gateway_url("http://localhost:8080/v1").is_ok());
+        assert!(validate_gateway_url("http://[::1]:3425").is_ok());
+        assert!(validate_gateway_url("http://relay.example.com").is_err());
+    }
+
+    #[test]
+    fn masks_secret_properly() {
+        assert_eq!(mask_secret("sk-1234567890abcd"), "sk-1…abcd");
+        assert_eq!(mask_secret("short"), "••••");
+        assert_eq!(mask_secret(""), "");
+    }
+
+    #[test]
+    fn origin_backup_is_created_once_and_never_overwritten() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        fs::write(&path, r#"{"origin":true}"#).unwrap();
+        backup(&path).unwrap();
+        fs::write(&path, r#"{"changed":true}"#).unwrap();
+        backup(&path).unwrap();
+        let origin = fs::read_to_string(temp.path().join("config.json.cxc-origin.bak")).unwrap();
+        let latest = fs::read_to_string(temp.path().join("config.json.bak")).unwrap();
+        assert_eq!(origin, r#"{"origin":true}"#);
+        assert_eq!(latest, r#"{"changed":true}"#);
+    }
+
+    #[test]
+    fn opencode_default_dir_is_dot_config_opencode() {
+        let home = Path::new("/home/tester");
+        assert_eq!(
+            default_dir_in_home(AgentKind::OpenCode, home),
+            home.join(".config").join("opencode")
+        );
+        assert_eq!(
+            default_dir_in_home(AgentKind::Agy, home),
+            home.join(".gemini").join("antigravity-cli")
+        );
+        assert_eq!(
+            default_dir_in_home(AgentKind::Antigravity, home),
+            home.join(".gemini").join("config")
+        );
+    }
 }

@@ -3,6 +3,7 @@ import { mockInvoke } from "./mock";
 import type {
   AgentConfigInput,
   AgentKind,
+  ApplyPreview,
   Config,
   CustomDirs,
   DetectedAgent,
@@ -69,6 +70,10 @@ export const api = {
     call<Config>("activate_binding", { agent, env, id }),
   rewriteAgent: (agent: AgentKind, env: Env) =>
     call<Config>("rewrite_agent", { agent, env }),
+  disconnectAgent: (agent: AgentKind, env: Env) =>
+    call<Config>("disconnect_agent", { agent, env }),
+  previewBindingApply: (agent: AgentKind, env: Env, id: string) =>
+    call<ApplyPreview>("preview_binding_apply", { agent, env, id }),
 
   saveSettings: (customDirs: CustomDirs) =>
     call<Config>("save_settings", { customDirs }),

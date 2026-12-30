@@ -411,7 +411,10 @@ fn build_config(
         context_length: provider.context_length.clone(),
         compact_ratio: provider.compact_ratio,
         claude_models: provider.claude_models.clone(),
+        claude_lock_effort_env: None,
+        claude_auth_mode: None,
         grok_web_search: provider.grok_web_search.clone(),
+        agy_mode: None,
     };
 
     match agent::build_binding(cfg, kind, input) {
@@ -504,14 +507,8 @@ fn next_key_name(supplier: &Supplier) -> String {
 fn protocol_for(kind: AgentKind, wire_api: &str) -> Protocol {
     match kind {
         AgentKind::Claude => Protocol::Messages,
-        AgentKind::Codex => {
-            if wire_api.trim() == "chat" {
-                Protocol::ChatCompletions
-            } else {
-                Protocol::Responses
-            }
-        }
-        AgentKind::Grok | AgentKind::OpenCode => {
+        AgentKind::Codex => Protocol::Responses,
+        AgentKind::Grok | AgentKind::OpenCode | AgentKind::Agy | AgentKind::Antigravity => {
             Protocol::parse(wire_api).unwrap_or(Protocol::ChatCompletions)
         }
     }

@@ -234,7 +234,7 @@ fn get_env_infos() -> Vec<detect::EnvInfo> {
 #[tauri::command]
 fn detect_agents() -> Result<Vec<DetectedAgent>, String> {
     let cfg = load_config()?;
-    Ok(detect::detect_all(&cfg.custom_dirs))
+    Ok(detect::detect_all(&cfg))
 }
 
 #[tauri::command]
@@ -479,6 +479,34 @@ fn rewrite_agent(agent: String, env: String) -> Result<Config, String> {
     agent::rewrite(&cfg, kind, env, adapter.as_ref()).map_err(|error| error.to_string())?;
     notify_written(kind, env, &cfg);
     Ok(cfg)
+}
+
+#[tauri::command]
+fn disconnect_agent(app: tauri::AppHandle, agent: String, env: String) -> Result<Config, String> {
+    let mut cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    let adapter = target::adapter_for(kind);
+    agent::disconnect_agent(&mut cfg, kind, env, adapter.as_ref())
+        .map_err(|error| error.to_string())?;
+    save_config(&cfg)?;
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn preview_binding_apply(
+    agent: String,
+    env: String,
+    id: String,
+) -> Result<target::ApplyPreview, String> {
+    let cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    let adapter = target::adapter_for(kind);
+    agent::preview_binding(&cfg, kind, env, &id, adapter.as_ref())
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -811,6 +839,8 @@ pub fn run() {
             delete_binding,
             activate_binding,
             rewrite_agent,
+            disconnect_agent,
+            preview_binding_apply,
             save_settings,
             get_sync_config,
             save_sync_config,

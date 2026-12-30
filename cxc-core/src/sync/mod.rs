@@ -358,7 +358,10 @@ mod tests {
             context_length: None,
             compact_ratio: None,
             claude_models: None,
+            claude_lock_effort_env: None,
+            claude_auth_mode: None,
             grok_web_search: None,
+            agy_mode: None,
         }
     }
 

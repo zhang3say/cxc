@@ -2,6 +2,7 @@ import type {
   AgentConfig,
   AgentConfigInput,
   AgentKind,
+  ApplyPreview,
   ClaudeModels,
   Config,
   CustomDirs,
@@ -18,7 +19,7 @@ import type {
   SupplierKeyInput,
   SyncConfig,
 } from "./types";
-import { AGENT_KINDS, ENVS, effectiveKey, emptyDirs } from "./types";
+import { AGENT_KINDS, ENVS, defaultDirHint, effectiveKey, emptyDirs } from "./types";
 
 const STORAGE_KEY = "cxc-mock-config";
 
@@ -44,7 +45,7 @@ function seed(): Config {
           },
         ],
         default_key_id: "key-or-1",
-        protocols: ["chat_completions", "messages"],
+        protocols: ["chat_completions", "messages", "genai"],
         remark: "主力中转，覆盖 Claude 与通用模型",
         last_probe: new Date().toISOString(),
         models: [
@@ -85,7 +86,7 @@ function seed(): Config {
         base_url: "https://codex.example.com/v1",
         keys: [{ id: "key-codex-1", name: "默认", api_key: "sk-codex-demo" }],
         default_key_id: "key-codex-1",
-        protocols: ["responses", "chat_completions"],
+        protocols: ["responses"],
         remark: "Codex 专用 Responses 端点",
         last_probe: new Date().toISOString(),
         models: [
@@ -231,6 +232,36 @@ function seed(): Config {
           ],
         },
       },
+      agy: {
+        wsl: {
+          active: "bind-agy-1",
+          bindings: [
+            {
+              id: "bind-agy-1",
+              supplier_id: "a1b2c3d4e5f60718",
+              protocol: "genai",
+              model: "gemini-4-neon",
+              reasoning_effort: "high",
+              context_length: "1m",
+              agy_mode: "shared_gateway",
+            },
+          ],
+        },
+      },
+      antigravity: {
+        windows: {
+          active: "bind-ag-app-1",
+          bindings: [
+            {
+              id: "bind-ag-app-1",
+              supplier_id: "a1b2c3d4e5f60718",
+              protocol: "chat_completions",
+              model: "gemini-4-neon",
+              context_length: "1m",
+            },
+          ],
+        },
+      },
     },
     custom_dirs: emptyDirs(),
     migrated_from_v1: true,
@@ -297,19 +328,16 @@ function references(config: Config, supplierId: string): string[] {
 }
 
 function probeReport(supplier: Supplier): ProbeReport {
-  const confirmed = supplier.protocols.length
-    ? supplier.protocols
-    : (["chat_completions", "responses", "messages"] as Protocol[]);
-  const results = (["chat_completions", "responses", "messages"] as Protocol[]).map(
-    (protocol) => ({
-      protocol,
-      confirmed: confirmed.includes(protocol),
-      status: confirmed.includes(protocol) ? 200 : 404,
-      reason: confirmed.includes(protocol)
-        ? "端点返回了 JSON 响应"
-        : "端点返回 404，正文不是 JSON",
-    }),
-  );
+  const all: Protocol[] = ["chat_completions", "responses", "messages", "genai"];
+  const confirmed = supplier.protocols.length ? supplier.protocols : all;
+  const results = all.map((protocol) => ({
+    protocol,
+    confirmed: confirmed.includes(protocol),
+    status: confirmed.includes(protocol) ? 200 : 404,
+    reason: confirmed.includes(protocol)
+      ? "端点返回了 JSON 响应"
+      : "端点返回 404，正文不是 JSON",
+  }));
   return {
     added: confirmed.filter((protocol) => !supplier.protocols.includes(protocol)),
     protocols: confirmed,
@@ -353,7 +381,10 @@ function buildConfig(
     context_length: input.context_length?.trim() || undefined,
     compact_ratio: input.compact_ratio,
     claude_models: normalizeClaudeModels(input.claude_models),
+    claude_lock_effort_env: input.claude_lock_effort_env || undefined,
+    claude_auth_mode: input.claude_auth_mode || undefined,
     grok_web_search: normalizeWebSearch(input.grok_web_search),
+    agy_mode: input.agy_mode || undefined,
   };
 }
 
@@ -454,27 +485,117 @@ export async function mockInvoke<T>(
       const detected: DetectedAgent[] = [];
       for (const env of ENVS) {
         for (const kind of AGENT_KINDS) {
+          const isUninstalled =
+            (kind === "claude" && env === "windows") ||
+            (kind === "opencode" && env === "windows");
+          const dir = defaultDirHint(kind, env);
+          const fileName =
+            kind === "codex" || kind === "grok"
+              ? "config.toml"
+              : kind === "opencode"
+                ? "opencode.jsonc"
+                : kind === "antigravity"
+                  ? "config.json"
+                  : "settings.json";
+          const slot = config.agents[kind]?.[env];
+          const hasActive = Boolean(slot?.active);
+          const isDrifted = kind === "codex" && env === "wsl" && hasActive;
+          const warnings: string[] = [];
+          if (kind === "codex" && env === "wsl") {
+            warnings.push("检测到外部顶层 openai_base_url 字段，可能覆盖当前中转站配置");
+          }
+          if (kind === "agy" || kind === "antigravity") {
+            warnings.push(
+              "共享 ~/.gemini/config/config.json 会同时影响 Antigravity 桌面端与 agy CLI",
+            );
+          }
           detected.push({
             kind,
             env,
-            installed: true,
-            binary:
-              env === "wsl"
+            installed: !isUninstalled,
+            status: isUninstalled ? "not_found" : "ready",
+            binary: isUninstalled
+              ? undefined
+              : env === "wsl"
                 ? `/home/leezi/.local/bin/${kind}`
-                : `C:\\Users\\leezi\\AppData\\Roaming\\npm\\${kind}.cmd`,
-            config_dir:
-              env === "wsl"
-                ? kind === "opencode"
-                  ? "/home/leezi/.config/opencode"
-                  : `/home/leezi/.${kind}`
-                : kind === "opencode"
-                  ? "C:\\Users\\leezi\\AppData\\Roaming\\opencode"
-                  : `C:\\Users\\leezi\\.${kind}`,
-            configured: true,
+                : kind === "antigravity"
+                  ? "C:\\Users\\leezi\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe"
+                  : `C:\\Users\\leezi\\AppData\\Local\\bin\\${kind}.exe`,
+            version: isUninstalled
+              ? undefined
+              : kind === "codex"
+                ? "codex-cli 0.180.0"
+                : kind === "agy"
+                  ? "1.6.5"
+                  : kind === "grok"
+                    ? "grok 1.0.122"
+                    : "1.0.0",
+            install_source: isUninstalled
+              ? undefined
+              : kind === "antigravity"
+                ? "app_bundle"
+                : "native",
+            config_dir: dir,
+            config_path: `${dir}${env === "windows" ? "\\" : "/"}${fileName}`,
+            config_source: "default",
+            configured: !isUninstalled,
+            managed_state: isDrifted
+              ? "drifted"
+              : hasActive
+                ? "active"
+                : "disconnected",
+            drift_reason: isDrifted
+              ? "model_provider 已变更为 \"magpie\"（预期 cxc-b2c3d4e5）"
+              : undefined,
+            warnings,
           });
         }
       }
       return detected as T;
+    }
+
+    case "disconnect_agent": {
+      await delay(200);
+      const kind = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const slot = config.agents[kind]?.[env];
+      if (slot) slot.active = null;
+      save(config);
+      return clone(config) as T;
+    }
+
+    case "preview_binding_apply": {
+      const kind = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const bindingId = payload.id as string;
+      const binding = config.agents[kind]?.[env]?.bindings.find(
+        (b) => b.id === bindingId,
+      );
+      if (!binding) throw new Error("绑定不存在");
+      const supplier = supplierOf(config, binding.supplier_id);
+      const key = effectiveKey(supplier, binding.key_id);
+      const masked = key?.api_key
+        ? `${key.api_key.slice(0, 4)}…${key.api_key.slice(-4)}`
+        : "";
+      const preview: ApplyPreview = {
+        files: [
+          {
+            path: `${defaultDirHint(kind, env)}/${kind === "codex" || kind === "grok" ? "config.toml" : kind === "opencode" ? "opencode.jsonc" : kind === "antigravity" ? "config.json" : "settings.json"}`,
+            exists: true,
+            changes: [
+              { key: "model", value: binding.model },
+              { key: "base_url", value: supplier.base_url },
+              { key: "protocol", value: binding.protocol },
+              { key: "api_key", value: masked },
+            ],
+          },
+        ],
+        notes:
+          kind === "agy" || kind === "antigravity"
+            ? ["此配置为 Antigravity 桌面端与 agy CLI 共享 ~/.gemini/config/config.json"]
+            : [],
+      };
+      return preview as T;
     }
 
     case "add_supplier": {

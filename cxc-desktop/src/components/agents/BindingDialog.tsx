@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Activity, Loader2 } from "lucide-react";
+import { Activity, Check, Copy, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -19,6 +19,8 @@ import type {
   AgentConfig,
   AgentConfigInput,
   AgentKind,
+  AgyMode,
+  ClaudeAuthMode,
   Config,
   Env,
   GrokWebSearch,
@@ -50,6 +52,7 @@ interface BindingDialogProps {
     supplierId: string,
     model: string,
     protocol: Protocol,
+    keyId?: string,
   ) => Promise<ModelTestResult>;
   onRefreshModels: (supplierId: string) => Promise<void>;
 }
@@ -81,7 +84,12 @@ export function BindingDialog({
   const [opus, setOpus] = useState("");
   const [sonnet, setSonnet] = useState("");
   const [haiku, setHaiku] = useState("");
+  const [fable, setFable] = useState("");
   const [subagent, setSubagent] = useState("");
+  const [claudeLockEffortEnv, setClaudeLockEffortEnv] = useState(false);
+  const [claudeAuthMode, setClaudeAuthMode] = useState<ClaudeAuthMode>("auth_token");
+  const [agyMode, setAgyMode] = useState<AgyMode>("shared_gateway");
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const [webSearchMode, setWebSearchMode] = useState<GrokWebSearch["mode"]>("follow");
   const [webSearchModel, setWebSearchModel] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -91,6 +99,13 @@ export function BindingDialog({
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+
+  const allowedProtocols = useMemo(() => {
+    if (agent === "agy" && agyMode === "standalone_gemini") {
+      return ["genai"] as Protocol[];
+    }
+    return capabilities.protocols;
+  }, [agent, agyMode, capabilities.protocols]);
 
   const compatibleSuppliers = useMemo(
     () => suppliers.filter((supplier) => supplier.protocols.includes(protocol)),
@@ -106,7 +121,10 @@ export function BindingDialog({
     const key = `${agent}:${env}:${binding?.id ?? "new"}`;
     if (initializedKey === key) return;
 
-    const initialProtocol = binding?.protocol ?? capabilities.protocols[0];
+    const initialProtocol =
+      binding?.protocol && capabilities.protocols.includes(binding.protocol)
+        ? binding.protocol
+        : capabilities.protocols[0];
     const initialSupplier =
       suppliers.find((item) => item.id === binding?.supplier_id) ??
       suppliers.find((item) => item.protocols.includes(initialProtocol));
@@ -122,7 +140,11 @@ export function BindingDialog({
     setOpus(binding?.claude_models?.opus ?? "");
     setSonnet(binding?.claude_models?.sonnet ?? "");
     setHaiku(binding?.claude_models?.haiku ?? "");
+    setFable(binding?.claude_models?.fable ?? "");
     setSubagent(binding?.claude_models?.subagent ?? "");
+    setClaudeLockEffortEnv(Boolean(binding?.claude_lock_effort_env));
+    setClaudeAuthMode(binding?.claude_auth_mode ?? "auth_token");
+    setAgyMode(binding?.agy_mode ?? "shared_gateway");
     setWebSearchMode(binding?.grok_web_search?.mode ?? "follow");
     setWebSearchModel(
       binding?.grok_web_search?.mode === "model" ? binding.grok_web_search.model : "",
@@ -132,6 +154,13 @@ export function BindingDialog({
     setRefreshError(null);
     setInitializedKey(key);
   }, [open, agent, env, binding, suppliers, capabilities.protocols, initializedKey]);
+
+  const chooseAgyMode = (nextMode: AgyMode) => {
+    setAgyMode(nextMode);
+    if (nextMode === "standalone_gemini" && protocol !== "genai") {
+      chooseProtocol("genai");
+    }
+  };
 
   const chooseProtocol = (next: Protocol) => {
     setProtocol(next);
@@ -148,7 +177,6 @@ export function BindingDialog({
   const chooseSupplier = (nextId: string) => {
     setSupplierId(nextId);
     setTestResult(null);
-    // 换中转站后账号列表整体变化，回到「跟随默认」。
     setKeyId("");
     const next = suppliers.find((item) => item.id === nextId);
     if (next && !next.models.some((item) => item.model === model)) {
@@ -157,6 +185,11 @@ export function BindingDialog({
   };
 
   const defaultAccount = effectiveKey(supplier, undefined);
+  const selectedAccount = effectiveKey(supplier, keyId || undefined);
+  const envExportCmd =
+    env === "windows"
+      ? `$env:GEMINI_API_KEY="${selectedAccount?.api_key ?? "<YOUR_KEY>"}"`
+      : `export GEMINI_API_KEY="${selectedAccount?.api_key ?? "<YOUR_KEY>"}"`;
 
   const buildInput = (): AgentConfigInput | null => {
     if (!supplierId) {
@@ -171,7 +204,8 @@ export function BindingDialog({
       setError(t.selectModel);
       return null;
     }
-    const compactValue = compact.trim() ? Number(compact) : undefined;
+    const compactValue =
+      capabilities.compact_ratio && compact.trim() ? Number(compact) : undefined;
     if (
       compactValue != null &&
       (Number.isNaN(compactValue) || compactValue < 70 || compactValue > 100)
@@ -185,25 +219,31 @@ export function BindingDialog({
       key_id: keyId || undefined,
       protocol,
       model: model.trim(),
-      reasoning_effort: reasoning || undefined,
+      reasoning_effort: capabilities.reasoning_effort ? reasoning || undefined : undefined,
       plan_reasoning_effort: capabilities.plan_reasoning_effort
         ? planReasoning || undefined
         : undefined,
-      context_length: context.trim() || undefined,
+      context_length: capabilities.context_length ? context.trim() || undefined : undefined,
       compact_ratio: compactValue,
       claude_models: capabilities.claude_models
         ? {
             opus: opus.trim() || undefined,
             sonnet: sonnet.trim() || undefined,
             haiku: haiku.trim() || undefined,
+            fable: fable.trim() || undefined,
             subagent: subagent.trim() || undefined,
           }
         : undefined,
+      claude_lock_effort_env: capabilities.claude_effort_lock
+        ? claudeLockEffortEnv
+        : undefined,
+      claude_auth_mode: capabilities.claude_auth_mode ? claudeAuthMode : undefined,
       grok_web_search: capabilities.grok_web_search
         ? webSearchMode === "model"
           ? { mode: "model", model: webSearchModel.trim() }
           : { mode: webSearchMode }
         : undefined,
+      agy_mode: capabilities.agy_mode ? agyMode : undefined,
     };
   };
 
@@ -222,12 +262,20 @@ export function BindingDialog({
     setTesting(true);
     setTestResult(null);
     try {
-      setTestResult(await onTest(supplierId, model.trim(), protocol));
+      setTestResult(
+        await onTest(supplierId, model.trim(), protocol, keyId || undefined),
+      );
     } catch (testError) {
       setTestResult({ ok: false, latency_ms: 0, error: errorText(testError) });
     } finally {
       setTesting(false);
     }
+  };
+
+  const copyEnvCommand = () => {
+    void navigator.clipboard?.writeText(envExportCmd);
+    setCopiedCmd(true);
+    window.setTimeout(() => setCopiedCmd(false), 1600);
   };
 
   return (
@@ -236,9 +284,9 @@ export function BindingDialog({
         onEscapeKeyDown={(event) => {
           if (pickerOpen) event.preventDefault();
         }}
-        className="flex max-h-[88vh] flex-col gap-0 overflow-hidden rounded-2xl border-border/50 bg-card/95 p-6 shadow-2xl backdrop-blur-xl sm:max-w-lg"
+        className="flex max-h-[88vh] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-6 shadow-2xl sm:max-w-lg"
       >
-        <DialogHeader className="mb-4 shrink-0 gap-1.5 border-b border-border/30 pb-4">
+        <DialogHeader className="mb-4 shrink-0 gap-1.5 border-b border-border pb-4">
           <DialogTitle className="text-base font-bold tracking-tight">
             {binding ? t.editBinding : t.newBinding}
           </DialogTitle>
@@ -249,22 +297,67 @@ export function BindingDialog({
         </DialogHeader>
 
         <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
+          {capabilities.agy_mode ? (
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground">
+                {t.agyModeLabel}
+              </Label>
+              <CxcSelect
+                value={agyMode}
+                onValueChange={(value) => chooseAgyMode(value as AgyMode)}
+                options={[
+                  { value: "shared_gateway", label: t.agyModeShared },
+                  { value: "standalone_gemini", label: t.agyModeStandalone },
+                ]}
+              />
+              {agyMode === "shared_gateway" ? (
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {t.agySharedHint}
+                </p>
+              ) : (
+                <div className="space-y-1.5 rounded-lg border border-border bg-muted/50 p-2.5">
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {t.agyStandaloneHint}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <code className="min-w-0 flex-1 truncate rounded bg-card px-2 py-1 font-mono text-[11px] text-foreground">
+                      {envExportCmd}
+                    </code>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={copyEnvCommand}
+                    >
+                      {copiedCmd ? (
+                        <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <Copy className="size-3" />
+                      )}
+                      {copiedCmd ? t.copied : t.copyEnvCmd}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
+              <Label className="text-xs font-semibold text-muted-foreground">
                 {t.protocols}
               </Label>
               <CxcSelect
                 value={protocol}
                 onValueChange={(value) => chooseProtocol(value as Protocol)}
-                options={capabilities.protocols.map((item) => ({
+                options={allowedProtocols.map((item) => ({
                   value: item,
                   label: PROTOCOL_FULL_LABELS[item],
                 }))}
               />
             </div>
             <div className="space-y-1.5">
-              <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
+              <Label className="text-xs font-semibold text-muted-foreground">
                 {t.selectSupplier}
               </Label>
               <CxcSelect
@@ -281,7 +374,7 @@ export function BindingDialog({
 
           {supplier && supplier.keys.length > 0 ? (
             <div className="space-y-1.5">
-              <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
+              <Label className="text-xs font-semibold text-muted-foreground">
                 {t.selectAccount}
               </Label>
               <CxcSelect
@@ -304,13 +397,13 @@ export function BindingDialog({
           ) : null}
 
           {compatibleSuppliers.length === 0 ? (
-            <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400">
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
               {t.protocolMissing}
             </p>
           ) : null}
 
           <div className="space-y-1.5">
-            <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
+            <Label className="text-xs font-semibold text-muted-foreground">
               {t.model}
             </Label>
             <ModelPicker
@@ -345,10 +438,10 @@ export function BindingDialog({
             <div
               role="status"
               aria-live="polite"
-              className={`rounded-md border px-3 py-2 text-[11px] ${
+              className={`rounded-lg border px-3 py-2 text-xs font-medium ${
                 testResult.ok
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                  : "border-red-200 bg-red-50 text-red-600"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300"
               }`}
             >
               {testResult.ok ? t.success : t.failed} · {testResult.latency_ms} ms
@@ -356,79 +449,123 @@ export function BindingDialog({
             </div>
           ) : null}
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
-                {t.reasoningEffort}
-              </Label>
-              <CxcSelect
-                value={reasoning}
-                onValueChange={setReasoning}
-                options={[
-                  { value: "", label: t.none },
-                  ...REASONING_OPTIONS[agent].map((item) => ({ value: item, label: item })),
-                ]}
-              />
-            </div>
-            {capabilities.plan_reasoning_effort ? (
+          {capabilities.reasoning_effort ? (
+            <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
-                  {t.planReasoningEffort}
+                <Label className="text-xs font-semibold text-muted-foreground">
+                  {t.reasoningEffort}
                 </Label>
                 <CxcSelect
-                  value={planReasoning}
-                  onValueChange={setPlanReasoning}
+                  value={reasoning}
+                  onValueChange={setReasoning}
                   options={[
                     { value: "", label: t.none },
                     ...REASONING_OPTIONS[agent].map((item) => ({ value: item, label: item })),
                   ]}
                 />
               </div>
+              {capabilities.plan_reasoning_effort ? (
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold text-muted-foreground">
+                    {t.planReasoningEffort}
+                  </Label>
+                  <CxcSelect
+                    value={planReasoning}
+                    onValueChange={setPlanReasoning}
+                    options={[
+                      { value: "", label: t.none },
+                      ...REASONING_OPTIONS[agent].map((item) => ({ value: item, label: item })),
+                    ]}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {capabilities.claude_effort_lock || capabilities.claude_auth_mode ? (
+            <div className="space-y-3 rounded-lg border border-border bg-muted/40 p-3">
+              {capabilities.claude_effort_lock ? (
+                <label className="flex cursor-pointer items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={claudeLockEffortEnv}
+                    onChange={(event) => setClaudeLockEffortEnv(event.target.checked)}
+                    className="mt-0.5 size-4 rounded border-border accent-primary"
+                  />
+                  <span className="space-y-0.5">
+                    <span className="block text-xs font-semibold text-foreground">
+                      {t.claudeLockEffortEnv}
+                    </span>
+                    <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                      {t.claudeLockEffortEnvHint}
+                    </span>
+                  </span>
+                </label>
+              ) : null}
+              {capabilities.claude_auth_mode ? (
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold text-muted-foreground">
+                    {t.claudeAuthMode}
+                  </Label>
+                  <CxcSelect
+                    value={claudeAuthMode}
+                    onValueChange={(value) => setClaudeAuthMode(value as ClaudeAuthMode)}
+                    options={[
+                      { value: "auth_token", label: t.claudeAuthToken },
+                      { value: "api_key", label: t.claudeAuthApiKey },
+                    ]}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-2 gap-3">
+            {capabilities.context_length ? (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground">
+                  {t.contextLength}
+                </Label>
+                {agent === "claude" ? (
+                  <CxcSelect
+                    value={context}
+                    onValueChange={setContext}
+                    options={[
+                      { value: "", label: t.none },
+                      { value: "1m", label: "1m" },
+                    ]}
+                  />
+                ) : (
+                  <Input
+                    value={context}
+                    onChange={(event) => setContext(event.target.value)}
+                    placeholder="200k / 500k / 1m"
+                    className="h-9 rounded-md border-border bg-input font-mono text-xs"
+                  />
+                )}
+              </div>
+            ) : null}
+            {capabilities.compact_ratio ? (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground">
+                  {t.compactRatio}
+                </Label>
+                <Input
+                  type="number"
+                  min={70}
+                  max={100}
+                  value={compact}
+                  onChange={(event) => setCompact(event.target.value)}
+                  placeholder="70–100"
+                  className="h-9 rounded-md border-border bg-input font-mono text-xs"
+                />
+              </div>
             ) : null}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
-                {t.contextLength}
-              </Label>
-              {agent === "claude" ? (
-                <CxcSelect
-                  value={context}
-                  onValueChange={setContext}
-                  options={[
-                    { value: "", label: t.none },
-                    { value: "1m", label: "1m" },
-                  ]}
-                />
-              ) : (
-                <Input
-                  value={context}
-                  onChange={(event) => setContext(event.target.value)}
-                  placeholder="200k / 500k / 1m"
-                  className="h-9 rounded-md border-border/30 bg-muted/10 font-mono text-xs focus:border-primary/60 focus:bg-background/80 focus-visible:ring-primary/40"
-                />
-              )}
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
-                {t.compactRatio}
-              </Label>
-              <Input
-                type="number"
-                min={70}
-                max={100}
-                value={compact}
-                onChange={(event) => setCompact(event.target.value)}
-                placeholder="70–100"
-                className="h-9 rounded-md border-border/30 bg-muted/10 font-mono text-xs focus:border-primary/60 focus:bg-background/80 focus-visible:ring-primary/40"
-              />
-            </div>
-          </div>
-
           {capabilities.claude_models ? (
-            <div className="space-y-2 rounded-lg border border-border/40 bg-muted/10 p-3">
-              <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
+            <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
+              <Label className="text-xs font-semibold text-muted-foreground">
                 {t.claudeModels}
               </Label>
               <div className="grid grid-cols-2 gap-2">
@@ -436,6 +573,7 @@ export function BindingDialog({
                   { label: t.opus, value: opus, set: setOpus },
                   { label: t.sonnet, value: sonnet, set: setSonnet },
                   { label: t.haiku, value: haiku, set: setHaiku },
+                  { label: t.fable, value: fable, set: setFable },
                   { label: t.subagent, value: subagent, set: setSubagent },
                 ].map((item) => (
                   <Input
@@ -443,17 +581,17 @@ export function BindingDialog({
                     value={item.value}
                     onChange={(event) => item.set(event.target.value)}
                     placeholder={item.label}
-                    className="h-8 rounded-md border-border/30 bg-card font-mono text-[10px] focus:border-primary/60 focus-visible:ring-primary/40"
+                    className="h-8 rounded-md border-border bg-card font-mono text-xs"
                   />
                 ))}
               </div>
-              <p className="text-[10px] text-muted-foreground/70">{t.claudeModelsHint}</p>
+              <p className="text-[11px] text-muted-foreground">{t.claudeModelsHint}</p>
             </div>
           ) : null}
 
           {capabilities.grok_web_search ? (
-            <div className="space-y-2 rounded-lg border border-border/40 bg-muted/10 p-3">
-              <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
+            <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
+              <Label className="text-xs font-semibold text-muted-foreground">
                 {t.webSearch}
               </Label>
               <CxcSelect
@@ -471,20 +609,20 @@ export function BindingDialog({
                   value={webSearchModel}
                   onChange={(event) => setWebSearchModel(event.target.value)}
                   placeholder={t.model}
-                  className="h-8 rounded-md border-border/30 bg-card font-mono text-[10px] focus:border-primary/60 focus-visible:ring-primary/40"
+                  className="h-8 rounded-md border-border bg-card font-mono text-xs"
                 />
               ) : null}
             </div>
           ) : null}
 
           {error ? (
-            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-600">
+            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300">
               {error}
             </p>
           ) : null}
         </div>
 
-        <DialogFooter className="mt-4 shrink-0 gap-2 border-t border-border/30 pt-4">
+        <DialogFooter className="mt-4 shrink-0 gap-2 border-t border-border pt-4">
           <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
             {t.cancel}
           </Button>
@@ -494,11 +632,11 @@ export function BindingDialog({
             onClick={() => void runTest()}
             disabled={testing || saving || !supplierId || !model.trim()}
           >
-            {testing ? <Loader2 className="size-3 animate-spin" /> : <Activity className="size-3" />}
+            {testing ? <Loader2 className="size-3.5 animate-spin" /> : <Activity className="size-3.5" />}
             {t.test}
           </Button>
           <Button size="sm" onClick={() => void submit(false)} disabled={saving}>
-            {saving ? <Loader2 className="size-3 animate-spin" /> : null}
+            {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
             {saving ? t.saving : t.save}
           </Button>
           {!binding ? (

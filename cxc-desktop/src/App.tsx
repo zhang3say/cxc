@@ -394,12 +394,59 @@ export default function App() {
     try {
       const updated = await api.activateBinding(agent, env, binding.id);
       setConfig(updated);
+      const nextDetected = await api.detectAgents();
+      setDetected(nextDetected);
       showToast(t.bindingActivated, "success");
     } catch (error) {
       showToast(errorText(error), "error");
     } finally {
       setSaving(false);
     }
+  };
+
+  const rewriteCurrentAgent = async () => {
+    setSaving(true);
+    try {
+      await api.rewriteAgent(agent, env);
+      const nextDetected = await api.detectAgents();
+      setDetected(nextDetected);
+      showToast(t.rewritten, "success");
+    } catch (error) {
+      showToast(errorText(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const disconnectCurrentAgent = async () => {
+    const info = envInfos.find((item) => item.env === env);
+    const label = `${AGENT_LABELS[agent]}${info && !info.host ? ` ${info.label}` : ""}`;
+    const isShared = agent === "agy" || agent === "antigravity";
+    setConfirm({
+      title: `${t.disconnectConfirmTitle} · ${label}`,
+      description: (
+        <>
+          <span className="block">{t.disconnectConfirmDesc(label)}</span>
+          {isShared ? (
+            <span className="mt-2 block rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
+              {t.disconnectSharedWarn}
+            </span>
+          ) : null}
+        </>
+      ),
+      confirmLabel: t.disconnect,
+      onConfirm: async () => {
+        const updated = await api.disconnectAgent(agent, env);
+        setConfig(updated);
+        const nextDetected = await api.detectAgents();
+        setDetected(nextDetected);
+        showToast(t.disconnected, "success");
+      },
+    });
+  };
+
+  const previewBinding = async (binding: AgentConfig) => {
+    return api.previewBindingApply(agent, env, binding.id);
   };
 
   const deleteBinding = async (binding: AgentConfig) => {
@@ -508,7 +555,7 @@ export default function App() {
     }
     if (loadError) {
       return (
-        <div className="flex h-64 flex-col items-center justify-center gap-3 rounded-xl border border-red-200 bg-red-50 text-red-600">
+        <div className="flex h-64 flex-col items-center justify-center gap-3 rounded-xl border border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300">
           <AlertCircle className="size-6" />
           <p className="text-xs font-semibold">
             {t.errorPrefix}
@@ -537,6 +584,10 @@ export default function App() {
           onEdit={editBinding}
           onDelete={deleteBinding}
           onActivate={activateBinding}
+          onRewrite={rewriteCurrentAgent}
+          onDisconnect={disconnectCurrentAgent}
+          onPreview={previewBinding}
+          onOpenSettings={() => setSettingsOpen(true)}
           onTest={testModel}
           onRefreshModels={refreshModels}
         />
@@ -575,11 +626,7 @@ export default function App() {
   ]);
 
   return (
-    <div className="relative flex h-screen flex-col overflow-hidden bg-[#f6f5f4]/80 text-foreground backdrop-blur-[20px] saturate-[1.1] dark:bg-[#151515]/85 dark:saturate-[1.15]">
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 z-0 bg-gradient-to-tr from-primary/[0.04] via-transparent to-orange-500/[0.04]"
-      />
+    <div className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground">
       <Header
         section={section}
         onSection={setSection}
@@ -587,13 +634,14 @@ export default function App() {
         onSearch={setSearch}
         onAdd={() => setSupplierDialog({ open: true, supplier: null })}
         addLabel={t.addSupplier}
+        onRedetect={() => void reload()}
         onSettings={() => setSettingsOpen(true)}
         theme={theme}
         onToggleTheme={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
         t={t}
       />
 
-      <main className="relative z-10 mx-auto w-full max-w-[1200px] flex-1 overflow-y-auto px-5 py-5">
+      <main className="mx-auto w-full max-w-[1200px] flex-1 overflow-y-auto px-5 py-5">
         {content}
       </main>
 
@@ -610,22 +658,27 @@ export default function App() {
         open={settingsOpen}
         config={
           config ?? {
-            version: 3,
+            version: 5,
             suppliers: [],
             agents: {
               codex: {},
               claude: {},
               grok: {},
               opencode: {},
+              agy: {},
+              antigravity: {},
             },
             custom_dirs: emptyDirs(),
             migrated_from_v1: false,
           }
         }
+        detected={detected}
         envs={envs}
         t={t}
         lang={lang}
         onLang={setLang}
+        theme={theme}
+        onTheme={setTheme}
         onClose={closeSettings}
         onSave={saveSettings}
         onSyncSave={saveSync}
@@ -650,13 +703,13 @@ export default function App() {
       />
 
       <Dialog open={confirm != null} onOpenChange={(open) => !open && setConfirm(null)}>
-        <DialogContent className="gap-0 overflow-hidden rounded-2xl border-border/50 bg-card/95 p-6 shadow-2xl backdrop-blur-xl duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] sm:max-w-md dark:bg-card/90">
-          <div className="flex items-start gap-4">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-full border border-red-500/20 bg-red-500/10 text-red-500 shadow-[0_0_15px_rgba(239,68,68,0.12)] dark:bg-red-500/20">
-              <AlertTriangle className="size-5 animate-pulse" />
+        <DialogContent className="gap-0 overflow-hidden rounded-2xl border-border bg-card p-6 shadow-2xl sm:max-w-md">
+          <div className="flex items-start gap-3.5">
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-full border border-red-200 bg-red-50 text-red-600 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-400">
+              <AlertTriangle className="size-4" />
             </div>
             <div className="min-w-0 flex-1">
-              <DialogHeader className="gap-1.5 pb-0">
+              <DialogHeader className="gap-1 pb-0">
                 <DialogTitle className="text-base font-bold tracking-tight text-foreground">
                   {confirm?.title}
                 </DialogTitle>
@@ -667,14 +720,14 @@ export default function App() {
             </div>
           </div>
 
-          <DialogFooter className="mt-6 border-t border-border/30 pt-4">
+          <DialogFooter className="mt-5 border-t border-border pt-4">
             <div className="flex w-full justify-end gap-2">
               {confirm?.blocked ? (
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => setConfirm(null)}
-                  className="h-8 rounded-lg border border-border/40 bg-muted/5 px-4 text-xs font-bold text-muted-foreground transition-all duration-200 hover:bg-muted/15 hover:text-foreground active:scale-[0.98]"
+                  className="h-8 px-4 text-xs font-semibold"
                 >
                   {t.close}
                 </Button>
@@ -684,7 +737,7 @@ export default function App() {
                     type="button"
                     variant="outline"
                     onClick={() => setConfirm(null)}
-                    className="h-8 rounded-lg border border-border/40 bg-muted/5 px-4 text-xs font-bold text-muted-foreground transition-all duration-200 hover:bg-muted/15 hover:text-foreground active:scale-[0.98]"
+                    className="h-8 px-4 text-xs font-semibold"
                   >
                     {t.cancel}
                   </Button>
@@ -700,7 +753,7 @@ export default function App() {
                         );
                       }
                     }}
-                    className="h-8 rounded-lg border border-red-600/30 bg-gradient-to-r from-red-500 to-rose-600 px-4 text-xs font-bold text-white transition-all duration-200 hover:from-red-600 hover:to-rose-700 hover:shadow-lg hover:shadow-red-500/25 active:scale-[0.98]"
+                    className="h-8 bg-red-600 px-4 text-xs font-semibold text-white hover:bg-red-700"
                   >
                     {confirm?.confirmLabel}
                   </Button>
@@ -715,11 +768,11 @@ export default function App() {
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            className={`pointer-events-auto flex items-start gap-2 rounded-lg border bg-card/95 px-3 py-2 text-[11px] shadow-lg backdrop-blur-xl ${
+            className={`pointer-events-auto flex items-start gap-2 rounded-lg border bg-card px-3 py-2.5 text-xs shadow-lg ${
               toast.kind === "error"
-                ? "border-red-200 text-red-600"
+                ? "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-950/90 dark:text-red-200"
                 : toast.kind === "success"
-                  ? "border-emerald-200 text-emerald-700"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-950/90 dark:text-emerald-200"
                   : "border-border text-foreground"
             }`}
           >

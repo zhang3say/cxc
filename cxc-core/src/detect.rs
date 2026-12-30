@@ -1,18 +1,56 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::agent::{AgentKind, CustomDirs};
-use crate::config::Env;
+use crate::config::{Config, Env};
 use crate::target;
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentDetectStatus {
+    Ready,
+    InstalledUnconfigured,
+    ConfigOnly,
+    #[default]
+    NotFound,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigSource {
+    Custom,
+    EnvVar,
+    #[default]
+    Default,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedState {
+    Active,
+    #[default]
+    Disconnected,
+    Drifted,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct DetectedAgent {
     pub kind: AgentKind,
     pub env: Env,
     pub installed: bool,
+    pub status: AgentDetectStatus,
     pub binary: Option<String>,
+    pub version: Option<String>,
+    pub install_source: Option<String>,
     pub config_dir: Option<String>,
+    pub config_path: Option<String>,
+    pub config_source: ConfigSource,
+    pub config_source_detail: Option<String>,
     pub configured: bool,
+    pub managed_state: ManagedState,
+    pub drift_reason: Option<String>,
+    pub warnings: Vec<String>,
 }
 
 /// 界面上环境的展示信息。`host` 表示当前进程直接运行在这个环境里。
@@ -21,6 +59,15 @@ pub struct EnvInfo {
     pub env: Env,
     pub label: String,
     pub host: bool,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Default)]
+struct WslProbeSnapshot {
+    distro: Option<String>,
+    home: Option<PathBuf>,
+    env_vars: HashMap<String, String>,
+    binaries: HashMap<AgentKind, (PathBuf, Option<String>)>,
 }
 
 pub fn env_infos() -> Vec<EnvInfo> {
@@ -39,16 +86,12 @@ pub fn env_infos() -> Vec<EnvInfo> {
         .collect()
 }
 
-fn is_host_env(env: Env) -> bool {
+pub fn is_host_env(env: Env) -> bool {
     #[cfg(target_os = "windows")]
     {
         env == Env::Windows
     }
-    #[cfg(target_os = "linux")]
-    {
-        env == Env::Wsl
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(not(target_os = "windows"))]
     {
         env == Env::Wsl
     }
@@ -57,25 +100,39 @@ fn is_host_env(env: Env) -> bool {
 fn env_label(env: Env, distro: Option<&str>) -> String {
     match env {
         Env::Windows => "Windows".to_string(),
-        Env::Wsl => match distro.map(str::trim).filter(|name| !name.is_empty()) {
-            Some(name) => format!("WSL ({name})"),
-            None => "WSL".to_string(),
-        },
+        Env::Wsl => {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = distro;
+                "macOS".to_string()
+            }
+            #[cfg(target_os = "linux")]
+            {
+                match distro.map(str::trim).filter(|name| !name.is_empty()) {
+                    Some(name) => format!("WSL ({name})"),
+                    None => "Linux".to_string(),
+                }
+            }
+            #[cfg(target_os = "windows")]
+            {
+                match distro.map(str::trim).filter(|name| !name.is_empty()) {
+                    Some(name) => format!("WSL ({name})"),
+                    None => "WSL".to_string(),
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+            {
+                let _ = distro;
+                "Local".to_string()
+            }
+        }
     }
 }
 
 fn wsl_distro_name() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
-        let output = crate::process::command("wsl")
-            .args(["-e", "sh", "-lc", "printf %s \"$WSL_DISTRO_NAME\""])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        return (!name.is_empty()).then_some(name);
+        probe_wsl_once().and_then(|snap| snap.distro)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -91,7 +148,7 @@ pub fn reachable_envs() -> Vec<Env> {
     #[cfg(target_os = "linux")]
     {
         let mut envs = vec![Env::Wsl];
-        if std::path::Path::new("/mnt/c/Windows/System32/cmd.exe").exists() {
+        if Path::new("/mnt/c/Windows/System32/cmd.exe").exists() {
             envs.push(Env::Windows);
         }
         envs
@@ -112,97 +169,338 @@ pub fn reachable_envs() -> Vec<Env> {
     }
 }
 
-pub fn detect_all(custom_dirs: &CustomDirs) -> Vec<DetectedAgent> {
+pub fn detect_all(config: &Config) -> Vec<DetectedAgent> {
+    let envs = reachable_envs();
+    #[cfg(target_os = "windows")]
+    let wsl_snap = if envs.contains(&Env::Wsl) {
+        probe_wsl_once()
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "windows"))]
+    let wsl_snap: Option<WslProbeSnapshot> = None;
+
     let mut detected = Vec::new();
-    for env in reachable_envs() {
+    for env in envs {
         for kind in AgentKind::ALL {
-            detected.push(detect_one(kind, env, custom_dirs));
+            detected.push(detect_one_with_snapshot(
+                kind,
+                env,
+                config,
+                wsl_snap.as_ref(),
+            ));
         }
     }
     detected
 }
 
 pub fn detect_one(kind: AgentKind, env: Env, custom_dirs: &CustomDirs) -> DetectedAgent {
-    let binary = find_binary(kind.binary_name(), env);
-    let config_dir = target::resolve_config_dir(kind, env, custom_dirs.get(kind, env)).ok();
+    let cfg = Config {
+        custom_dirs: custom_dirs.clone(),
+        ..Config::default()
+    };
+    detect_one_with_snapshot(kind, env, &cfg, None)
+}
+
+fn detect_one_with_snapshot(
+    kind: AgentKind,
+    env: Env,
+    config: &Config,
+    wsl_snap: Option<&WslProbeSnapshot>,
+) -> DetectedAgent {
+    let custom_dir = config.custom_dirs.get(kind, env);
+    let (binary_path, version_hint) = find_binary_and_version(kind, env, wsl_snap);
+    let install_source = binary_path.as_deref().map(infer_install_source);
+    let version = version_hint.or_else(|| {
+        binary_path
+            .as_deref()
+            .and_then(|p| probe_version(kind, p, env))
+    });
+
+    let (config_dir, config_source, config_source_detail) =
+        match resolve_dir_with_snapshot(kind, env, custom_dir, wsl_snap) {
+            Some((dir, source, detail)) => (Some(dir), source, detail),
+            None => (None, ConfigSource::Default, None),
+        };
+
+    let adapter = target::adapter_for(kind);
+    let config_path = adapter
+        .config_path(env, custom_dir)
+        .ok()
+        .map(|path| path.to_string_lossy().to_string());
     let configured = config_dir.as_ref().map(|dir| dir.exists()).unwrap_or(false);
+
+    let installed = binary_path.is_some();
+    let status = match (installed, configured) {
+        (true, true) => AgentDetectStatus::Ready,
+        (true, false) => AgentDetectStatus::InstalledUnconfigured,
+        (false, true) => AgentDetectStatus::ConfigOnly,
+        (false, false) => AgentDetectStatus::NotFound,
+    };
+
+    let expected = config
+        .agent(kind)
+        .get(env)
+        .and_then(|slot| slot.active_binding())
+        .and_then(|binding| {
+            config
+                .supplier(&binding.supplier_id)
+                .map(|supplier| (supplier, binding))
+        });
+
+    let (managed_state, drift_reason, warnings) = adapter.inspect_state(expected, custom_dir, env);
 
     DetectedAgent {
         kind,
         env,
-        installed: binary.is_some(),
-        binary: binary.map(|path| path.to_string_lossy().to_string()),
+        installed,
+        status,
+        binary: binary_path.map(|path| path.to_string_lossy().to_string()),
+        version,
+        install_source,
         config_dir: config_dir.map(|path| path.to_string_lossy().to_string()),
+        config_path,
+        config_source,
+        config_source_detail,
         configured,
+        managed_state,
+        drift_reason,
+        warnings,
     }
 }
 
-fn find_binary(name: &str, env: Env) -> Option<PathBuf> {
-    #[cfg(target_os = "linux")]
+fn resolve_dir_with_snapshot(
+    kind: AgentKind,
+    env: Env,
+    custom_dir: Option<&Path>,
+    wsl_snap: Option<&WslProbeSnapshot>,
+) -> Option<(PathBuf, ConfigSource, Option<String>)> {
+    if custom_dir.is_some() {
+        return target::resolve_config_dir_with_source(kind, env, custom_dir).ok();
+    }
+    #[cfg(target_os = "windows")]
+    if env == Env::Wsl
+        && let Some(snap) = wsl_snap
     {
-        if env == Env::Windows {
-            return windows_which(name);
+        let env_pair = match kind {
+            AgentKind::Codex => snap.env_vars.get("CODEX_HOME").map(|v| (v, "CODEX_HOME")),
+            AgentKind::Claude => snap
+                .env_vars
+                .get("CLAUDE_CONFIG_DIR")
+                .map(|v| (v, "CLAUDE_CONFIG_DIR")),
+            AgentKind::Grok => snap.env_vars.get("GROK_HOME").map(|v| (v, "GROK_HOME")),
+            AgentKind::OpenCode => snap
+                .env_vars
+                .get("OPENCODE_CONFIG")
+                .map(|v| (v, "OPENCODE_CONFIG"))
+                .or_else(|| {
+                    snap.env_vars
+                        .get("XDG_CONFIG_HOME")
+                        .map(|v| (v, "XDG_CONFIG_HOME"))
+                }),
+            AgentKind::Agy | AgentKind::Antigravity => None,
+        };
+        if let Some((_, var)) = env_pair {
+            if let Ok((path, _, _)) = target::resolve_config_dir_with_source(kind, env, None) {
+                return Some((path, ConfigSource::EnvVar, Some(var.to_string())));
+            }
         }
+        if let Some(home) = &snap.home {
+            return Some((
+                target::default_dir_in_home(kind, home),
+                ConfigSource::Default,
+                None,
+            ));
+        }
+    }
+    let _ = wsl_snap;
+    target::resolve_config_dir_with_source(kind, env, custom_dir).ok()
+}
+
+fn find_binary_and_version(
+    kind: AgentKind,
+    env: Env,
+    wsl_snap: Option<&WslProbeSnapshot>,
+) -> (Option<PathBuf>, Option<String>) {
+    #[cfg(target_os = "linux")]
+    if env == Env::Windows {
+        return (find_windows_binary_from_wsl(kind), None);
+    }
+    #[cfg(target_os = "windows")]
+    if env == Env::Wsl {
+        if let Some(snap) = wsl_snap
+            && let Some((path, version)) = snap.binaries.get(&kind)
+        {
+            return (Some(path.clone()), version.clone());
+        }
+        return (None, None);
+    }
+    let _ = (env, wsl_snap);
+
+    if kind == AgentKind::Antigravity {
+        return (find_antigravity_desktop(), None);
+    }
+
+    let name = kind.binary_name();
+    let path = which::which(name).ok().or_else(|| {
+        let home = dirs::home_dir()?;
+        find_in_candidates(name, &home)
+    });
+    (path, None)
+}
+
+fn find_antigravity_desktop() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut candidates = vec![PathBuf::from("/Applications/Antigravity.app")];
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join("Applications/Antigravity.app"));
+        }
+        candidates.into_iter().find(|p| p.exists())
     }
     #[cfg(target_os = "windows")]
     {
-        if env == Env::Wsl {
-            return wsl_which(name);
+        let mut candidates = Vec::new();
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join("Programs/Antigravity/Antigravity.exe"));
         }
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            candidates.push(PathBuf::from(pf).join("Antigravity/Antigravity.exe"));
+        }
+        if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
+            candidates.push(PathBuf::from(pf86).join("Antigravity/Antigravity.exe"));
+        }
+        candidates.into_iter().find(|p| p.is_file())
     }
-    let _ = env;
-    which::which(name).ok().or_else(|| {
-        let home = dirs::home_dir()?;
-        find_in_candidates(name, &home)
-    })
+    #[cfg(target_os = "linux")]
+    {
+        let mut candidates = vec![
+            PathBuf::from("/usr/bin/antigravity"),
+            PathBuf::from("/usr/local/bin/antigravity"),
+            PathBuf::from("/opt/Antigravity/antigravity"),
+        ];
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local/bin/antigravity"));
+            candidates.push(home.join(".local/share/applications/antigravity.desktop"));
+        }
+        candidates.into_iter().find(|p| p.exists())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        None
+    }
 }
 
-/// 各家安装脚本常把可执行文件放进自己的目录，且只写入交互式 shell 的配置。
-/// 这里补一份固定候选路径，避免非登录/非交互环境里 `which` 找不到。
+/// 各家安装脚本与包管理器常用路径，避免非登录/GUI 环境里 `which` 找不到。
 fn candidate_bins(name: &str) -> &'static [&'static str] {
     match name {
         "codex" => &[
             "$HOME/.local/bin/codex",
             "$HOME/.codex/bin/codex",
+            "/opt/homebrew/bin/codex",
             "/usr/local/bin/codex",
+            "$HOME/.volta/bin/codex",
+            "$HOME/.bun/bin/codex",
+            "$HOME/.local/share/pnpm/codex",
+            "$HOME/.fnm/aliases/default/bin/codex",
+            "$HOME/.local/share/mise/shims/codex",
         ],
         "claude" => &[
             "$HOME/.local/bin/claude",
             "$HOME/.claude/local/claude",
+            "/opt/homebrew/bin/claude",
             "/usr/local/bin/claude",
+            "$HOME/.volta/bin/claude",
+            "$HOME/.bun/bin/claude",
+            "$HOME/.local/share/pnpm/claude",
+            "$HOME/.fnm/aliases/default/bin/claude",
+            "$HOME/.local/share/mise/shims/claude",
         ],
         "grok" => &[
             "$HOME/.grok/bin/grok",
             "$HOME/.local/bin/grok",
+            "/opt/homebrew/bin/grok",
             "/usr/local/bin/grok",
             "/usr/bin/grok",
+            "$HOME/.volta/bin/grok",
+            "$HOME/.bun/bin/grok",
+            "$HOME/.local/share/pnpm/grok",
+            "$HOME/.fnm/aliases/default/bin/grok",
+            "$HOME/.local/share/mise/shims/grok",
         ],
         "opencode" => &[
             "$HOME/.opencode/bin/opencode",
             "$HOME/.local/bin/opencode",
+            "/opt/homebrew/bin/opencode",
             "/usr/local/bin/opencode",
+            "$HOME/.volta/bin/opencode",
+            "$HOME/.bun/bin/opencode",
+            "$HOME/.local/share/pnpm/opencode",
+            "$HOME/.fnm/aliases/default/bin/opencode",
+            "$HOME/.local/share/mise/shims/opencode",
+        ],
+        "agy" => &[
+            "$HOME/.local/bin/agy",
+            "$HOME/.gemini/antigravity-cli/bin/agy",
+            "/opt/homebrew/bin/agy",
+            "/usr/local/bin/agy",
         ],
         _ => &[],
     }
 }
 
-fn candidate_paths(name: &str, home: &std::path::Path) -> Vec<PathBuf> {
-    candidate_bins(name)
+fn candidate_paths(name: &str, home: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = candidate_bins(name)
         .iter()
         .map(|raw| match raw.strip_prefix("$HOME/") {
             Some(rest) => home.join(rest),
             None => PathBuf::from(raw),
         })
-        .collect()
+        .collect();
+
+    // 扫描 nvm 下的 node 版本（按版本倒序，优先最新版本）。
+    let nvm_root = home.join(".nvm/versions/node");
+    if let Ok(entries) = std::fs::read_dir(nvm_root) {
+        let mut versions: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path().join("bin").join(name))
+            .collect();
+        versions.sort_by(|a, b| b.cmp(a));
+        paths.extend(versions);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if name == "agy" {
+            if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                paths.push(PathBuf::from(local).join("agy/bin/agy.exe"));
+            }
+            paths.push(home.join(".local/bin/agy.exe"));
+            paths.push(home.join(".gemini/antigravity-cli/bin/agy.exe"));
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            paths.push(PathBuf::from(&appdata).join(format!("npm/{name}.cmd")));
+            paths.push(PathBuf::from(&appdata).join(format!("npm/{name}.exe")));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            paths.push(PathBuf::from(&local).join(format!("npm/{name}.cmd")));
+            paths.push(PathBuf::from(&local).join(format!("npm/{name}.exe")));
+        }
+        paths.push(home.join(format!("scoop/shims/{name}.exe")));
+        paths.push(home.join(format!("scoop/shims/{name}.cmd")));
+        paths.push(home.join(format!(".bun/bin/{name}.exe")));
+    }
+
+    paths
 }
 
-fn find_in_candidates(name: &str, home: &std::path::Path) -> Option<PathBuf> {
+fn find_in_candidates(name: &str, home: &Path) -> Option<PathBuf> {
     candidate_paths(name, home)
         .into_iter()
         .find(|path| is_executable(path))
 }
 
-fn is_executable(path: &std::path::Path) -> bool {
+fn is_executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -216,9 +514,126 @@ fn is_executable(path: &std::path::Path) -> bool {
     }
 }
 
+pub fn infer_install_source(path: &Path) -> String {
+    let raw = path.to_string_lossy().to_ascii_lowercase();
+    if raw.ends_with(".app")
+        || raw.contains("programs/antigravity")
+        || raw.contains("antigravity.desktop")
+    {
+        "app_bundle".to_string()
+    } else if raw.contains("/homebrew/") || raw.contains("/cellar/") {
+        "homebrew".to_string()
+    } else if raw.contains("/.nvm/") {
+        "nvm".to_string()
+    } else if raw.contains("/.fnm/") {
+        "fnm".to_string()
+    } else if raw.contains("/.volta/") {
+        "volta".to_string()
+    } else if raw.contains("/mise/") {
+        "mise".to_string()
+    } else if raw.contains("/.bun/") {
+        "bun".to_string()
+    } else if raw.contains("/pnpm/") {
+        "pnpm".to_string()
+    } else if raw.contains("/scoop/") {
+        "scoop".to_string()
+    } else if raw.contains("\\npm\\") || raw.contains("/npm/") {
+        "npm".to_string()
+    } else if raw.contains("/.codex/bin")
+        || raw.contains("/.claude/local")
+        || raw.contains("/.grok/bin")
+        || raw.contains("/.opencode/bin")
+        || raw.contains("/.gemini/antigravity-cli/bin")
+        || raw.contains("/appdata/local/agy/bin")
+    {
+        "native".to_string()
+    } else {
+        "path".to_string()
+    }
+}
+
+fn probe_version(kind: AgentKind, path: &Path, env: Env) -> Option<String> {
+    if kind == AgentKind::Antigravity {
+        return read_antigravity_desktop_version(path);
+    }
+    if !is_host_env(env) {
+        return None;
+    }
+    let output = crate::process::command(path.as_os_str())
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout.lines().next().map(str::trim).unwrap_or("");
+    if line.is_empty() {
+        None
+    } else {
+        Some(line.to_string())
+    }
+}
+
+fn read_antigravity_desktop_version(path: &Path) -> Option<String> {
+    let candidates = [
+        path.parent().map(|d| d.join("resources/app/package.json")),
+        Some(path.join("Contents/Resources/app/package.json")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if let Ok(content) = std::fs::read_to_string(candidate)
+            && let Ok(json) = serde_json::from_str::<serde_json::Value>(&content)
+            && let Some(ver) = json.get("version").and_then(|v| v.as_str())
+            && !ver.trim().is_empty()
+        {
+            return Some(ver.trim().to_string());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn find_windows_binary_from_wsl(kind: AgentKind) -> Option<PathBuf> {
+    let win_home = target::windows_home_from_wsl();
+    if kind == AgentKind::Antigravity {
+        let mut candidates = Vec::new();
+        if let Some(home) = &win_home {
+            candidates.push(home.join("AppData/Local/Programs/Antigravity/Antigravity.exe"));
+        }
+        candidates.push(PathBuf::from(
+            "/mnt/c/Program Files/Antigravity/Antigravity.exe",
+        ));
+        candidates.push(PathBuf::from(
+            "/mnt/c/Program Files (x86)/Antigravity/Antigravity.exe",
+        ));
+        return candidates.into_iter().find(|p| p.exists());
+    }
+
+    let name = kind.binary_name();
+    if let Some(path) = windows_which(name) {
+        return Some(path);
+    }
+    if let Some(home) = win_home {
+        let mut candidates = vec![
+            home.join(format!("AppData/Roaming/npm/{name}.cmd")),
+            home.join(format!("AppData/Roaming/npm/{name}.exe")),
+            home.join(format!(".local/bin/{name}.exe")),
+            home.join(format!("scoop/shims/{name}.exe")),
+        ];
+        if kind == AgentKind::Agy {
+            candidates.insert(0, home.join("AppData/Local/agy/bin/agy.exe"));
+            candidates.insert(1, home.join(".gemini/antigravity-cli/bin/agy.exe"));
+        }
+        if let Some(found) = candidates.into_iter().find(|p| p.exists()) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 #[cfg(target_os = "linux")]
 fn windows_which(name: &str) -> Option<PathBuf> {
-    let cmd = if std::path::Path::new("/mnt/c/Windows/System32/cmd.exe").exists() {
+    let cmd = if Path::new("/mnt/c/Windows/System32/cmd.exe").exists() {
         "/mnt/c/Windows/System32/cmd.exe"
     } else {
         "cmd.exe"
@@ -252,33 +667,78 @@ fn wsl_available() -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn wsl_which(name: &str) -> Option<PathBuf> {
-    // `wsl -e sh -lc` 只加载登录配置，安装脚本写进 .bashrc 的 PATH 不会生效。
-    let candidates = candidate_bins(name)
-        .iter()
-        .map(|raw| format!("\"{raw}\""))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let script = if candidates.is_empty() {
-        format!("command -v {name}")
-    } else {
-        format!(
-            "command -v {name} || for p in {candidates}; do [ -x \"$p\" ] && {{ echo \"$p\"; break; }}; done"
-        )
-    };
+fn probe_wsl_once() -> Option<WslProbeSnapshot> {
+    // 一次性在 WSL 内部采集发行版、家目录、关键环境变量与全部 CLI 路径/版本，避免多次拉起 wsl.exe。
+    let script = r#"
+printf 'DISTRO=%s\n' "${WSL_DISTRO_NAME:-}"
+printf 'WIN_HOME=%s\n' "$(wslpath -w "$HOME" 2>/dev/null || true)"
+for v in CODEX_HOME CLAUDE_CONFIG_DIR GROK_HOME XDG_CONFIG_HOME OPENCODE_CONFIG; do
+  eval "val=\${$v:-}"
+  [ -n "$val" ] && printf 'ENV_%s=%s\n' "$v" "$val"
+done
+find_bin() {
+  name="$1"
+  shift
+  p="$(command -v "$name" 2>/dev/null || true)"
+  if [ -z "$p" ]; then
+    for c in "$@"; do
+      if [ -x "$c" ]; then p="$c"; break; fi
+    done
+  fi
+  if [ -z "$p" ] && [ -d "$HOME/.nvm/versions/node" ]; then
+    for c in $(ls -rd "$HOME/.nvm/versions/node"/*/bin/"$name" 2>/dev/null); do
+      if [ -x "$c" ]; then p="$c"; break; fi
+    done
+  fi
+  if [ -n "$p" ]; then
+    ver="$("$p" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+    printf 'BIN_%s=%s\t%s\n' "$name" "$p" "$ver"
+  fi
+}
+find_bin codex "$HOME/.local/bin/codex" "$HOME/.codex/bin/codex" /usr/local/bin/codex "$HOME/.bun/bin/codex" "$HOME/.volta/bin/codex"
+find_bin claude "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" /usr/local/bin/claude "$HOME/.bun/bin/claude" "$HOME/.volta/bin/claude"
+find_bin grok "$HOME/.grok/bin/grok" "$HOME/.local/bin/grok" /usr/local/bin/grok /usr/bin/grok
+find_bin opencode "$HOME/.opencode/bin/opencode" "$HOME/.local/bin/opencode" /usr/local/bin/opencode "$HOME/.bun/bin/opencode"
+find_bin agy "$HOME/.local/bin/agy" "$HOME/.gemini/antigravity-cli/bin/agy" /usr/local/bin/agy
+find_bin antigravity /usr/bin/antigravity /usr/local/bin/antigravity /opt/Antigravity/antigravity "$HOME/.local/bin/antigravity"
+"#;
     let output = crate::process::command("wsl")
-        .args(["-e", "sh", "-lc", &script])
+        .args(["-e", "sh", "-lc", script])
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(path))
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut snap = WslProbeSnapshot::default();
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if let Some(v) = line.strip_prefix("DISTRO=") {
+            if !v.trim().is_empty() {
+                snap.distro = Some(v.trim().to_string());
+            }
+        } else if let Some(v) = line.strip_prefix("WIN_HOME=") {
+            if !v.trim().is_empty() {
+                snap.home = Some(PathBuf::from(v.trim()));
+            }
+        } else if let Some(rest) = line.strip_prefix("ENV_") {
+            if let Some((k, v)) = rest.split_once('=') {
+                snap.env_vars.insert(k.to_string(), v.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("BIN_") {
+            if let Some((name, val)) = rest.split_once('=')
+                && let Some(kind) = AgentKind::parse(name)
+            {
+                let (path_str, ver_str) = val.split_once('\t').unwrap_or((val, ""));
+                if !path_str.trim().is_empty() {
+                    let ver = (!ver_str.trim().is_empty()).then(|| ver_str.trim().to_string());
+                    snap.binaries
+                        .insert(kind, (PathBuf::from(path_str.trim()), ver));
+                }
+            }
+        }
     }
+    Some(snap)
 }
 
 /// 当前进程实际使用的 PATH，用于设置页展示与排查。
@@ -299,18 +759,28 @@ mod tests {
 
     #[test]
     fn detects_every_reachable_agent() {
-        let dirs = CustomDirs::default();
-        let agents = detect_all(&dirs);
+        let cfg = Config::default();
+        let agents = detect_all(&cfg);
         assert_eq!(agents.len(), AgentKind::ALL.len() * reachable_envs().len());
         assert!(agents.iter().any(|agent| agent.kind == AgentKind::Codex));
+        assert!(agents.iter().any(|agent| agent.kind == AgentKind::Agy));
+        assert!(
+            agents
+                .iter()
+                .any(|agent| agent.kind == AgentKind::Antigravity)
+        );
     }
 
     #[test]
-    fn grok_candidates_include_installer_location() {
-        let home = std::path::Path::new("/home/tester");
+    fn grok_and_agy_candidates_include_installer_location() {
+        let home = Path::new("/home/tester");
         assert!(
             candidate_paths("grok", home).contains(&home.join(".grok/bin/grok")),
             "Grok Build 安装脚本默认放在 ~/.grok/bin"
+        );
+        assert!(
+            candidate_paths("agy", home).contains(&home.join(".local/bin/agy")),
+            "agy CLI 默认放在 ~/.local/bin/agy"
         );
     }
 
@@ -341,10 +811,33 @@ mod tests {
     }
 
     #[test]
+    fn infers_install_sources() {
+        assert_eq!(
+            infer_install_source(Path::new("/opt/homebrew/bin/codex")),
+            "homebrew"
+        );
+        assert_eq!(
+            infer_install_source(Path::new("/home/u/.nvm/versions/node/v22/bin/claude")),
+            "nvm"
+        );
+        assert_eq!(
+            infer_install_source(Path::new("/Applications/Antigravity.app")),
+            "app_bundle"
+        );
+        assert_eq!(
+            infer_install_source(Path::new("/home/u/.grok/bin/grok")),
+            "native"
+        );
+    }
+
+    #[test]
     fn env_label_includes_wsl_distro() {
-        assert_eq!(env_label(Env::Wsl, Some("Ubuntu")), "WSL (Ubuntu)");
-        assert_eq!(env_label(Env::Wsl, Some("  ")), "WSL");
-        assert_eq!(env_label(Env::Wsl, None), "WSL");
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(env_label(Env::Wsl, Some("Ubuntu")), "WSL (Ubuntu)");
+            assert_eq!(env_label(Env::Wsl, Some("  ")), "Linux");
+            assert_eq!(env_label(Env::Wsl, None), "Linux");
+        }
         assert_eq!(env_label(Env::Windows, Some("Ubuntu")), "Windows");
     }
 }

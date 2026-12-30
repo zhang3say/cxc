@@ -1,12 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileCode2,
+  FolderCog,
   GripVertical,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  RefreshCw,
+  Unplug,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   Tooltip,
   TooltipContent,
@@ -18,6 +35,7 @@ import type {
   AgentConfig,
   AgentConfigInput,
   AgentKind,
+  ApplyPreview,
   Config,
   DetectedAgent,
   Env,
@@ -25,7 +43,7 @@ import type {
   ModelTestResult,
   Protocol,
 } from "@/lib/types";
-import { AGENT_KINDS, AGENT_LABELS, slotOf } from "@/lib/types";
+import { AGENT_KINDS, AGENT_LABELS, activeBinding, slotOf } from "@/lib/types";
 import { AgentMark } from "./AgentMark";
 import { BindingRow } from "./BindingRow";
 import { BindingDialog } from "./BindingDialog";
@@ -44,6 +62,10 @@ interface AgentPageProps {
   onEdit: (id: string, input: AgentConfigInput) => Promise<void>;
   onDelete: (binding: AgentConfig) => Promise<void>;
   onActivate: (binding: AgentConfig) => Promise<void>;
+  onRewrite: () => Promise<void>;
+  onDisconnect: () => Promise<void>;
+  onPreview: (binding: AgentConfig) => Promise<ApplyPreview>;
+  onOpenSettings: () => void;
   onTest: (
     supplierId: string,
     model: string,
@@ -53,9 +75,8 @@ interface AgentPageProps {
   onRefreshModels: (supplierId: string) => Promise<void>;
 }
 
-/** 宿主环境不加后缀；WSL 等间接环境带上发行版，避免同名 Agent 混在一起。 */
 function agentTitle(kind: AgentKind, info: EnvInfo): string {
-  return info.host ? AGENT_LABELS[kind] : `${AGENT_LABELS[kind]} ${info.label}`;
+  return info.host ? AGENT_LABELS[kind] : `${AGENT_LABELS[kind]} · ${info.label}`;
 }
 
 const COLLAPSED_KEY = "cxc.agents.sidebar-collapsed";
@@ -73,6 +94,24 @@ function readOrder(): string[] {
   }
 }
 
+function stateDotClass(state?: DetectedAgent["managed_state"], installed?: boolean) {
+  if (!installed) return "bg-muted-foreground/30";
+  if (state === "drifted") return "bg-amber-500";
+  if (state === "active") return "bg-emerald-500";
+  return "bg-muted-foreground/40";
+}
+
+function sourceLabel(detection: DetectedAgent | undefined, t: Messages): string {
+  if (!detection) return t.sourceDefault;
+  if (detection.config_source === "custom") return t.sourceCustom;
+  if (detection.config_source === "env_var") {
+    return detection.config_source_detail
+      ? `${t.sourceEnvVar}: ${detection.config_source_detail}`
+      : t.sourceEnvVar;
+  }
+  return t.sourceDefault;
+}
+
 export function AgentPage({
   config,
   detected,
@@ -87,6 +126,10 @@ export function AgentPage({
   onEdit,
   onDelete,
   onActivate,
+  onRewrite,
+  onDisconnect,
+  onPreview,
+  onOpenSettings,
   onTest,
   onRefreshModels,
 }: AgentPageProps) {
@@ -94,6 +137,14 @@ export function AgentPage({
     open: false,
     binding: null,
   });
+  const [previewState, setPreviewState] = useState<{
+    open: boolean;
+    loading: boolean;
+    data: ApplyPreview | null;
+    error: string | null;
+  }>({ open: false, loading: false, data: null, error: null });
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [showUndetected, setShowUndetected] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(
@@ -131,27 +182,42 @@ export function AgentPage({
     [envInfos],
   );
 
-  // 列表里只放已安装的 Agent；未安装的不展示。
-  const navigation = useMemo(() => {
-    const items = AGENT_KINDS.flatMap((kind) =>
-      orderedInfos.flatMap((info) => {
-        const itemDetection = detected.find(
+  const { navigation, undetected } = useMemo(() => {
+    const installedList: {
+      key: string;
+      kind: AgentKind;
+      info: EnvInfo;
+      count: number;
+      detection: DetectedAgent | undefined;
+      activeModel?: string;
+    }[] = [];
+    const missingList: typeof installedList = [];
+
+    for (const kind of AGENT_KINDS) {
+      for (const info of orderedInfos) {
+        const detection = detected.find(
           (item) => item.kind === kind && item.env === info.env,
         );
-        if (!itemDetection?.installed) return [];
         const slot = slotOf(config, kind, info.env);
-        return [
-          {
-            key: `${kind}:${info.env}`,
-            kind,
-            info,
-            count: slot?.bindings.length ?? 0,
-          },
-        ];
-      }),
-    );
+        const active = activeBinding(config, kind, info.env);
+        const entry = {
+          key: `${kind}:${info.env}`,
+          kind,
+          info,
+          count: slot?.bindings.length ?? 0,
+          detection,
+          activeModel: active?.model,
+        };
+        if (detection?.installed || detection?.configured) {
+          installedList.push(entry);
+        } else {
+          missingList.push(entry);
+        }
+      }
+    }
+
     const rank = new Map(order.map((key, index) => [key, index]));
-    return items.sort((a, b) => {
+    installedList.sort((a, b) => {
       const aRank = rank.get(a.key);
       const bRank = rank.get(b.key);
       if (aRank === undefined && bRank === undefined) return 0;
@@ -159,12 +225,14 @@ export function AgentPage({
       if (bRank === undefined) return -1;
       return aRank - bRank;
     });
+    return { navigation: installedList, undetected: missingList };
   }, [config, detected, orderedInfos, order]);
 
-  const currentItem = navigation.find(
+  const allItems = useMemo(() => [...navigation, ...undetected], [navigation, undetected]);
+  const currentItem = allItems.find(
     (item) => item.kind === agent && item.info.env === env,
   );
-  const activeItem = currentItem ?? navigation[0];
+  const activeItem = currentItem ?? navigation[0] ?? undetected[0];
   const activeAgent = activeItem?.kind ?? agent;
   const activeEnv = activeItem?.info.env ?? env;
 
@@ -191,6 +259,7 @@ export function AgentPage({
   const selectedTitle = selectedInfo
     ? agentTitle(activeAgent, selectedInfo)
     : AGENT_LABELS[activeAgent];
+  const displayPath = detection?.config_path ?? detection?.config_dir ?? "";
 
   const visible = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -283,11 +352,8 @@ export function AgentPage({
     const scroller = document.getElementById("agent-nav-items")?.parentElement;
     if (scroller) {
       const rect = scroller.getBoundingClientRect();
-      if (event.clientY < rect.top + 32) {
-        scroller.scrollTop -= 10;
-      } else if (event.clientY > rect.bottom - 32) {
-        scroller.scrollTop += 10;
-      }
+      if (event.clientY < rect.top + 32) scroller.scrollTop -= 10;
+      else if (event.clientY > rect.bottom - 32) scroller.scrollTop += 10;
     }
 
     const target = findDropTargetAt(event.clientX, event.clientY);
@@ -343,34 +409,54 @@ export function AgentPage({
     }
   };
 
-  if (navigation.length === 0) {
+  const openPreview = async (binding: AgentConfig) => {
+    setPreviewState({ open: true, loading: true, data: null, error: null });
+    try {
+      const data = await onPreview(binding);
+      setPreviewState({ open: true, loading: false, data, error: null });
+    } catch (error) {
+      setPreviewState({
+        open: true,
+        loading: false,
+        data: null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const copyDisplayPath = () => {
+    if (!displayPath) return;
+    void navigator.clipboard?.writeText(displayPath);
+    setCopiedPath(true);
+    window.setTimeout(() => setCopiedPath(false), 1600);
+  };
+
+  if (navigation.length === 0 && undetected.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
-        <p className="text-xs text-muted-foreground">{t.noInstalledAgents}</p>
-        <p className="text-[10px] text-muted-foreground/50">
-          {t.noInstalledAgentsHint}
-        </p>
+        <p className="text-sm font-medium text-muted-foreground">{t.noInstalledAgents}</p>
+        <p className="text-xs text-muted-foreground/70">{t.noInstalledAgentsHint}</p>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-4 md:flex-row md:items-start">
+    <div className="flex flex-col gap-5 md:flex-row md:items-start">
       <TooltipProvider delayDuration={200}>
         <nav
           aria-label={t.sectionAgents}
           className={`shrink-0 transition-[width] duration-200 md:sticky md:top-0 ${
-            collapsed ? "md:w-16" : "md:w-56"
+            collapsed ? "md:w-16" : "md:w-64"
           }`}
         >
-          <div className="space-y-1 rounded-xl border border-border/25 bg-card/10 p-1.5 backdrop-blur-sm md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:overscroll-contain">
+          <div className="space-y-1 rounded-xl border border-border bg-card p-2 shadow-xs md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:overscroll-contain">
             <div
               className={`flex items-center px-1.5 py-1 ${
                 collapsed ? "md:justify-center" : "justify-between"
               }`}
             >
               <span
-                className={`text-[10px] font-extrabold uppercase tracking-wider text-muted-foreground/70 ${
+                className={`text-[11px] font-bold uppercase tracking-wider text-muted-foreground ${
                   collapsed ? "md:hidden" : ""
                 }`}
               >
@@ -383,7 +469,7 @@ export function AgentPage({
                 aria-expanded={!collapsed}
                 aria-controls="agent-nav-items"
                 title={collapsed ? t.expandAgents : t.collapseAgents}
-                className="hidden shrink-0 rounded-md p-1 text-muted-foreground/60 transition-colors hover:bg-card/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 md:block"
+                className="hidden shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 md:block"
               >
                 {collapsed ? (
                   <PanelLeftOpen className="size-3.5" />
@@ -392,12 +478,21 @@ export function AgentPage({
                 )}
               </button>
             </div>
-            <div id="agent-nav-items" className="space-y-1">
+
+            <div id="agent-nav-items" className="space-y-0.5">
               {navigation.map((item) => {
                 const selected = item.key === activeItem?.key;
                 const itemName = item.info.host
                   ? AGENT_LABELS[item.kind]
-                  : `${AGENT_LABELS[item.kind]} ${item.info.label}`;
+                  : `${AGENT_LABELS[item.kind]} · ${item.info.label}`;
+                const subtitle =
+                  item.detection?.managed_state === "drifted"
+                    ? t.statusDrifted
+                    : item.activeModel
+                      ? item.activeModel
+                      : item.info.host
+                        ? t.statusDisconnected
+                        : item.info.label;
                 return (
                   <Tooltip key={item.key}>
                     <TooltipTrigger asChild>
@@ -408,8 +503,7 @@ export function AgentPage({
                         onKeyDown={(event) => {
                           if (
                             !event.altKey ||
-                            (event.key !== "ArrowUp" &&
-                              event.key !== "ArrowDown")
+                            (event.key !== "ArrowUp" && event.key !== "ArrowDown")
                           ) {
                             return;
                           }
@@ -419,15 +513,11 @@ export function AgentPage({
                         aria-label={`${itemName}, ${t.bindings} ${item.count}`}
                         aria-current={selected ? "true" : undefined}
                         aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                        className={`group relative flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                        className={`group relative flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                           collapsed
                             ? "md:flex-col md:justify-center md:gap-1 md:px-1"
                             : ""
-                        } ${
-                          draggingKey === item.key
-                            ? "cursor-grabbing opacity-40"
-                            : ""
-                        } ${
+                        } ${draggingKey === item.key ? "cursor-grabbing opacity-40" : ""} ${
                           dropTarget?.key === item.key
                             ? dropTarget.after
                               ? "after:absolute after:inset-x-2 after:-bottom-[3px] after:z-10 after:h-[2px] after:rounded-full after:bg-primary"
@@ -435,8 +525,8 @@ export function AgentPage({
                             : ""
                         } ${
                           selected
-                            ? "border-primary/35 bg-primary/[0.06] shadow-[inset_0_0_0_1px_rgba(0,117,222,0.06)]"
-                            : "border-transparent text-muted-foreground hover:border-border/30 hover:bg-card/40 hover:text-foreground"
+                            ? "border-primary/40 bg-primary/[0.08] text-foreground"
+                            : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                         }`}
                       >
                         <AgentMark agent={item.kind} />
@@ -445,30 +535,41 @@ export function AgentPage({
                             collapsed ? "md:hidden" : ""
                           }`}
                         >
-                          <span className="block truncate text-xs font-semibold">
-                            {AGENT_LABELS[item.kind]}
-                          </span>
-                          {item.info.host ? null : (
-                            <span
-                              className="mt-0.5 block truncate text-[10px] font-medium text-muted-foreground/70"
-                              title={item.info.label}
-                            >
-                              {item.info.label}
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate text-[13px] font-semibold text-foreground">
+                              {AGENT_LABELS[item.kind]}
                             </span>
-                          )}
+                            {item.info.host ? null : (
+                              <span className="shrink-0 rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
+                                {ENV_SHORT(item.info.label)}
+                              </span>
+                            )}
+                          </span>
+                          <span
+                            className={`mt-0.5 block truncate font-mono text-[11px] ${
+                              item.detection?.managed_state === "drifted"
+                                ? "font-semibold text-amber-600 dark:text-amber-400"
+                                : "text-muted-foreground"
+                            }`}
+                          >
+                            {subtitle}
+                          </span>
                         </span>
                         <span
-                          className={`shrink-0 font-mono text-[10px] text-muted-foreground/55 ${
-                            collapsed ? "md:hidden" : ""
-                          }`}
-                          title={`${t.bindings} ${item.count}`}
-                        >
-                          {item.count}
-                        </span>
-                        <span
-                          onPointerDown={(event) =>
-                            startPointerDrag(event, item.key)
+                          className={`size-2 shrink-0 rounded-full ${stateDotClass(
+                            item.detection?.managed_state,
+                            item.detection?.installed,
+                          )} ${collapsed ? "md:hidden" : ""}`}
+                          title={
+                            item.detection?.managed_state === "drifted"
+                              ? t.statusDrifted
+                              : item.detection?.managed_state === "active"
+                                ? t.statusActive
+                                : t.statusDisconnected
                           }
+                        />
+                        <span
+                          onPointerDown={(event) => startPointerDrag(event, item.key)}
                           onPointerMove={movePointerDrag}
                           onPointerUp={endPointerDrag}
                           onPointerCancel={cancelPointerDrag}
@@ -477,22 +578,20 @@ export function AgentPage({
                             event.preventDefault();
                             event.stopPropagation();
                           }}
-                          className={`shrink-0 cursor-grab touch-none select-none items-center rounded p-1 active:cursor-grabbing ${
+                          className={`shrink-0 cursor-grab touch-none select-none items-center rounded p-0.5 active:cursor-grabbing ${
                             collapsed ? "hidden" : "hidden md:flex"
                           }`}
                           title={t.dragToReorder}
                         >
                           <GripVertical
-                            className={`size-3 text-muted-foreground/35 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 ${
-                              draggingKey === item.key
-                                ? "opacity-100"
-                                : "opacity-0"
+                            className={`size-3 text-muted-foreground/50 transition-opacity group-hover:opacity-100 ${
+                              draggingKey === item.key ? "opacity-100" : "opacity-0"
                             }`}
                             aria-hidden="true"
                           />
                         </span>
                         {collapsed && !item.info.host ? (
-                          <span className="hidden text-[8px] font-semibold uppercase tracking-wide text-muted-foreground/60 md:block">
+                          <span className="hidden text-[9px] font-semibold uppercase tracking-wide text-muted-foreground md:block">
                             {ENV_SHORT(item.info.label)}
                           </span>
                         ) : null}
@@ -514,86 +613,223 @@ export function AgentPage({
                 );
               })}
             </div>
+
+            {undetected.length > 0 && !collapsed ? (
+              <div className="mt-2 border-t border-border pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowUndetected((v) => !v)}
+                  className="flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] font-semibold text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                >
+                  <span>
+                    {t.undetectedAgents} ({undetected.length})
+                  </span>
+                  {showUndetected ? (
+                    <ChevronDown className="size-3.5" />
+                  ) : (
+                    <ChevronRight className="size-3.5" />
+                  )}
+                </button>
+                {showUndetected ? (
+                  <div className="mt-1 space-y-0.5">
+                    {undetected.map((item) => {
+                      const selected = item.key === activeItem?.key;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => onSelect(item.kind, item.info.env)}
+                          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                            selected
+                              ? "bg-muted font-semibold text-foreground"
+                              : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                          }`}
+                        >
+                          <span className="opacity-50">
+                            <AgentMark agent={item.kind} />
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">
+                            {AGENT_LABELS[item.kind]}
+                          </span>
+                          <span className="shrink-0 text-[10px] text-muted-foreground/80">
+                            {ENV_SHORT(item.info.label)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </nav>
       </TooltipProvider>
 
-      <div className="min-w-0 flex-1 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-1">
-          <div className="flex min-w-0 items-center gap-3">
-            <AgentMark agent={activeAgent} />
-            <div className="min-w-0">
-              <div className="flex min-w-0 items-center gap-2">
-                <h2 className="truncate text-sm font-bold tracking-tight">
-                  {selectedTitle}
-                </h2>
-                <span className="shrink-0 rounded-md border border-border/40 bg-muted/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-muted-foreground/80">
-                  {t.bindings} {bindings.length}
-                </span>
+      <div className="min-w-0 flex-1 space-y-3.5">
+        <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <AgentMark agent={activeAgent} />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="truncate text-base font-bold tracking-tight text-foreground">
+                    {selectedTitle}
+                  </h2>
+                  <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                    {t.bindings} {bindings.length}
+                  </span>
+                  {detection?.status === "ready" ? (
+                    <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
+                      {t.readyStatus}
+                    </span>
+                  ) : detection?.status === "config_only" ? (
+                    <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
+                      {t.configOnlyStatus}
+                    </span>
+                  ) : detection?.status === "not_found" ? (
+                    <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                      {t.notFoundStatus}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                  {detection?.version ? (
+                    <span className="font-mono text-[11px]">
+                      {t.cliVersion}: {detection.version}
+                    </span>
+                  ) : null}
+                  {detection?.install_source ? (
+                    <span className="text-[11px]">
+                      {t.installSource}: {detection.install_source}
+                    </span>
+                  ) : null}
+                  <span className="text-[11px]">{sourceLabel(detection, t)}</span>
+                </div>
+
+                {displayPath ? (
+                  <button
+                    type="button"
+                    onClick={copyDisplayPath}
+                    className="mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                    title={t.copyPath}
+                  >
+                    <span className="truncate">{displayPath}</span>
+                    {copiedPath ? (
+                      <Check className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Copy className="size-3 shrink-0 opacity-70" />
+                    )}
+                  </button>
+                ) : null}
               </div>
-              <p className="mt-1 truncate font-mono text-[10px] text-muted-foreground/60">
-                {detection?.config_dir ?? ""}
-              </p>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {detection?.status === "not_found" ? (
+                <Button size="sm" variant="outline" onClick={onOpenSettings}>
+                  <FolderCog className="size-3.5" />
+                  {t.configureDir}
+                </Button>
+              ) : null}
+              {activeId ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || saving}
+                  onClick={() => void onDisconnect()}
+                  className="border-amber-300/70 text-amber-700 hover:bg-amber-50 dark:border-amber-500/40 dark:text-amber-300 dark:hover:bg-amber-500/15"
+                >
+                  <Unplug className="size-3.5" />
+                  {t.disconnect}
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                onClick={() => setDialog({ open: true, binding: null })}
+                disabled={busy || saving}
+                className="gap-1.5 bg-primary text-primary-foreground hover:bg-primary/90"
+              >
+                <Plus className="size-3.5" />
+                {t.newBinding}
+              </Button>
             </div>
           </div>
-          <Button
-            size="icon"
-            onClick={() => setDialog({ open: true, binding: null })}
-            disabled={busy || saving}
-            aria-label={t.newBinding}
-            title={t.newBinding}
-            className="size-8 shrink-0 rounded-md bg-primary text-primary-foreground shadow-sm transition-all hover:bg-primary/90"
-          >
-            <Plus className="size-4" />
-          </Button>
+
+          {detection?.managed_state === "drifted" && activeId ? (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
+              <div className="flex min-w-0 items-center gap-2">
+                <AlertTriangle className="size-4 shrink-0" />
+                <span className="font-semibold">{t.driftedBanner}</span>
+                {detection.drift_reason ? (
+                  <span className="truncate font-mono text-[11px] opacity-90">
+                    ({detection.drift_reason})
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy || saving}
+                  onClick={() => void onRewrite()}
+                >
+                  <RefreshCw className="size-3" />
+                  {t.reapply}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {detection?.warnings?.length ? (
+            <div className="mt-3 space-y-1">
+              {detection.warnings.map((warning) => (
+                <div
+                  key={warning}
+                  className="flex items-start gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-[11.5px] text-muted-foreground"
+                >
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                  <span>{warning}</span>
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
 
-        <div className="overflow-hidden rounded-xl">
-        {bindings.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 py-12 text-center">
-            <p className="text-xs text-muted-foreground">{t.noBindings}</p>
-            <Button size="sm" onClick={() => setDialog({ open: true, binding: null })}>
-              <Plus className="size-3.5" />
-              {t.newBinding}
-            </Button>
-          </div>
-        ) : visible.length === 0 ? (
-          <div className="py-12 text-center text-xs text-muted-foreground">
-            {t.emptySearch}
-          </div>
-        ) : (
-          visible.map((binding, index) => {
-            const isActive = binding.id === activeId;
-            const previousActive =
-              index > 0 && visible[index - 1].id === activeId;
-            return (
-              <div
+        <div className="space-y-2">
+          {bindings.length === 0 ? (
+            <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-card py-14 text-center">
+              <p className="text-sm text-muted-foreground">{t.noBindings}</p>
+              <Button size="sm" onClick={() => setDialog({ open: true, binding: null })}>
+                <Plus className="size-3.5" />
+                {t.newBinding}
+              </Button>
+            </div>
+          ) : visible.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-border bg-card py-12 text-center text-xs text-muted-foreground">
+              {t.emptySearch}
+            </div>
+          ) : (
+            visible.map((binding) => (
+              <BindingRow
                 key={binding.id}
-                className={
-                  index > 0 && !isActive && !previousActive
-                    ? "border-t border-border/30"
-                    : ""
-                }
-              >
-                <BindingRow
-                  binding={binding}
-                  supplier={config.suppliers.find(
-                    (item) => item.id === binding.supplier_id,
-                  )}
-                  agent={activeAgent}
-                  isActive={isActive}
-                  busy={busy || saving}
-                  testing={testingId === binding.id}
-                  t={t}
-                  onActivate={() => void onActivate(binding)}
-                  onEdit={() => setDialog({ open: true, binding })}
-                  onDelete={() => void onDelete(binding)}
-                  onTest={() => void test(binding)}
-                />
-              </div>
-            );
-          })
-        )}
+                binding={binding}
+                supplier={config.suppliers.find(
+                  (item) => item.id === binding.supplier_id,
+                )}
+                agent={activeAgent}
+                isActive={binding.id === activeId}
+                busy={busy || saving}
+                testing={testingId === binding.id}
+                t={t}
+                onActivate={() => void onActivate(binding)}
+                onPreview={() => void openPreview(binding)}
+                onEdit={() => setDialog({ open: true, binding })}
+                onDelete={() => void onDelete(binding)}
+                onTest={() => void test(binding)}
+              />
+            ))
+          )}
         </div>
       </div>
 
@@ -612,6 +848,94 @@ export function AgentPage({
         onTest={onTest}
         onRefreshModels={onRefreshModels}
       />
+
+      <Dialog
+        open={previewState.open}
+        onOpenChange={(open) =>
+          setPreviewState((current) => ({ ...current, open }))
+        }
+      >
+        <DialogContent className="flex max-h-[82vh] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-6 shadow-xl sm:max-w-xl">
+          <DialogHeader className="mb-4 shrink-0 border-b border-border pb-3">
+            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+              <FileCode2 className="size-4 text-primary" />
+              {t.previewWriteTitle}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              {t.previewWriteDesc}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
+            {previewState.loading ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                {t.loading}
+              </p>
+            ) : previewState.error ? (
+              <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300">
+                {previewState.error}
+              </p>
+            ) : previewState.data ? (
+              <>
+                {previewState.data.files.map((file) => (
+                  <div
+                    key={file.path}
+                    className="overflow-hidden rounded-lg border border-border"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-2">
+                      <span className="truncate font-mono text-[11px] font-medium text-foreground">
+                        {file.path}
+                      </span>
+                      <span className="shrink-0 rounded bg-card px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                        {file.exists ? t.fileExists : t.fileNew}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-border bg-card">
+                      {file.changes.map((change) => (
+                        <div
+                          key={change.key}
+                          className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-3 px-3 py-2 font-mono text-[11px]"
+                        >
+                          <span className="truncate text-muted-foreground">
+                            {change.key}
+                          </span>
+                          <span className="truncate text-foreground" title={change.value}>
+                            {change.value}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                {previewState.data.notes.length ? (
+                  <div className="space-y-1.5">
+                    {previewState.data.notes.map((note) => (
+                      <p
+                        key={note}
+                        className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200"
+                      >
+                        {note}
+                      </p>
+                    ))}
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+
+          <DialogFooter className="mt-4 shrink-0 border-t border-border pt-3">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                setPreviewState((current) => ({ ...current, open: false }))
+              }
+            >
+              {t.close}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -4,12 +4,13 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::agent::{AgentConfig, AgentKind, GrokWebSearch};
 use crate::config::Env;
+use crate::detect::ManagedState;
 use crate::protocol::Protocol;
 use crate::supplier::{Supplier, SupplierKey};
 
 use super::{
-    AgentAdapter, TargetError, backup, provider_key, read_to_string, resolve_config_dir,
-    write_secure_file,
+    AgentAdapter, ApplyPreview, PreviewChange, PreviewFile, TargetError, backup, mask_secret,
+    provider_key, read_to_string, resolve_config_dir, write_secure_file,
 };
 
 const MODELS_SECTION: &str = "models";
@@ -24,11 +25,14 @@ impl GrokAdapter {
         Self
     }
 
-    fn api_backend(protocol: Protocol) -> &'static str {
+    fn api_backend(protocol: Protocol) -> Result<&'static str, TargetError> {
         match protocol {
-            Protocol::ChatCompletions => "chat_completions",
-            Protocol::Responses => "responses",
-            Protocol::Messages => "messages",
+            Protocol::ChatCompletions => Ok("chat_completions"),
+            Protocol::Responses => Ok("responses"),
+            Protocol::Messages => Ok("messages"),
+            Protocol::Genai => Err(TargetError::ParseError(
+                "Grok CLI 不支持 Google Gemini (GenAI) 协议".to_string(),
+            )),
         }
     }
 }
@@ -82,7 +86,7 @@ impl AgentAdapter for GrokAdapter {
             &key,
             supplier.base_url.trim(),
             account.api_key.trim(),
-            Self::api_backend(config.protocol),
+            Self::api_backend(config.protocol)?,
         );
 
         let mut models = vec![config.model.trim().to_string()];
@@ -118,6 +122,189 @@ impl AgentAdapter for GrokAdapter {
             }
         })?;
         Ok(())
+    }
+
+    fn disconnect(&self, custom_dir: Option<&Path>, env: Env) -> Result<(), TargetError> {
+        let config_path = self.config_path(env, custom_dir)?;
+        if !config_path.exists() {
+            return Ok(());
+        }
+        backup(&config_path)?;
+        let toml_data = read_to_string(&config_path)?;
+        let mut doc: DocumentMut = toml_data
+            .parse()
+            .map_err(|error: toml_edit::TomlError| TargetError::ParseError(error.to_string()))?;
+
+        let mut removed_models = Vec::new();
+        if let Some(models) = doc
+            .get_mut(MODEL_SECTION)
+            .and_then(|item| item.as_table_mut())
+        {
+            let keys: Vec<String> = models
+                .iter()
+                .filter(|(_, item)| {
+                    item.get("model_provider")
+                        .and_then(|p| p.as_str())
+                        .is_some_and(|p| p.starts_with("cxc-"))
+                })
+                .map(|(k, _)| k.to_string())
+                .collect();
+            for k in keys {
+                models.remove(&k);
+                removed_models.push(k);
+            }
+            if models.is_empty() {
+                doc.as_table_mut().remove(MODEL_SECTION);
+            }
+        }
+        if let Some(providers) = doc
+            .get_mut(MODEL_PROVIDERS_SECTION)
+            .and_then(|item| item.as_table_mut())
+        {
+            let keys: Vec<String> = providers
+                .iter()
+                .map(|(k, _)| k.to_string())
+                .filter(|k| k.starts_with("cxc-"))
+                .collect();
+            for k in keys {
+                providers.remove(&k);
+            }
+            if providers.is_empty() {
+                doc.as_table_mut().remove(MODEL_PROVIDERS_SECTION);
+            }
+        }
+        if let Some(models_sec) = doc
+            .get_mut(MODELS_SECTION)
+            .and_then(|item| item.as_table_mut())
+            && let Some(default_model) = models_sec.get("default").and_then(|v| v.as_str())
+            && removed_models.iter().any(|m| m == default_model)
+        {
+            models_sec.remove("default");
+        }
+
+        let output = doc.to_string();
+        write_secure_file(&config_path, output.as_bytes()).map_err(|error| {
+            TargetError::WriteError {
+                path: config_path,
+                source: error,
+            }
+        })
+    }
+
+    fn inspect_state(
+        &self,
+        expected: Option<(&Supplier, &AgentConfig)>,
+        custom_dir: Option<&Path>,
+        env: Env,
+    ) -> (ManagedState, Option<String>, Vec<String>) {
+        let mut warnings = Vec::new();
+        for var in ["GROK_CONFIG", "GROK_CONFIG_PATH"] {
+            if std::env::var(var)
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty())
+            {
+                warnings.push(format!(
+                    "检测到环境变量 {var}，将作为高优先级覆盖层作用于 Grok 配置"
+                ));
+            }
+        }
+        let Some((supplier, config)) = expected else {
+            return (ManagedState::Disconnected, None, warnings);
+        };
+        let Ok(path) = self.config_path(env, custom_dir) else {
+            return (
+                ManagedState::Drifted,
+                Some("无法定位 Grok config.toml".to_string()),
+                warnings,
+            );
+        };
+        let Ok(raw) = fs::read_to_string(&path) else {
+            return (
+                ManagedState::Drifted,
+                Some("config.toml 不存在".to_string()),
+                warnings,
+            );
+        };
+        let Ok(doc) = raw.parse::<DocumentMut>() else {
+            return (
+                ManagedState::Drifted,
+                Some("config.toml 解析失败".to_string()),
+                warnings,
+            );
+        };
+        let actual_default = doc
+            .get(MODELS_SECTION)
+            .and_then(|s| s.get("default"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if actual_default != config.model.trim() {
+            return (
+                ManagedState::Drifted,
+                Some(format!("[models].default 已变更为 \"{actual_default}\"")),
+                warnings,
+            );
+        }
+        let expected_provider = provider_key(supplier);
+        let actual_provider = doc
+            .get(MODEL_SECTION)
+            .and_then(|s| s.get(config.model.trim()))
+            .and_then(|m| m.get("model_provider"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if actual_provider != expected_provider {
+            return (
+                ManagedState::Drifted,
+                Some(format!(
+                    "[model].model_provider 已变更为 \"{actual_provider}\""
+                )),
+                warnings,
+            );
+        }
+        (ManagedState::Active, None, warnings)
+    }
+
+    fn preview_apply(
+        &self,
+        supplier: &Supplier,
+        account: &SupplierKey,
+        config: &AgentConfig,
+        custom_dir: Option<&Path>,
+        env: Env,
+    ) -> Result<ApplyPreview, TargetError> {
+        let backend = Self::api_backend(config.protocol)?;
+        let path = self.config_path(env, custom_dir)?;
+        let key = provider_key(supplier);
+        let model = config.model.trim();
+        let changes = vec![
+            PreviewChange {
+                key: "models.default".to_string(),
+                value: model.to_string(),
+            },
+            PreviewChange {
+                key: format!("model_providers.{key}.base_url"),
+                value: supplier.base_url.trim().to_string(),
+            },
+            PreviewChange {
+                key: format!("model_providers.{key}.api_key"),
+                value: mask_secret(&account.api_key),
+            },
+            PreviewChange {
+                key: format!("model_providers.{key}.api_backend"),
+                value: backend.to_string(),
+            },
+            PreviewChange {
+                key: format!("model.\"{model}\".model_provider"),
+                value: key,
+            },
+        ];
+        Ok(ApplyPreview {
+            files: vec![PreviewFile {
+                path: path.to_string_lossy().to_string(),
+                exists: path.exists(),
+                changes,
+            }],
+            notes: Vec::new(),
+        })
     }
 }
 
@@ -281,7 +468,10 @@ mod tests {
             context_length: Some("200k".to_string()),
             compact_ratio: Some(80),
             claude_models: None,
+            claude_lock_effort_env: None,
+            claude_auth_mode: None,
             grok_web_search: None,
+            agy_mode: None,
         }
     }
 
@@ -348,5 +538,35 @@ mod tests {
             doc["model"]["grok-search"]["model_provider"].as_str(),
             Some("cxc-abcdef12")
         );
+    }
+
+    #[test]
+    fn handles_slash_model_names_and_disconnects_cleanly() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "[ui]\ntheme = \"dark\"\n[model_providers.other]\nbase_url = \"https://other\"\n",
+        )
+        .unwrap();
+        let mut cfg = config();
+        cfg.model = "vendor/gpt-6.3-astra".to_string();
+        let adapter = GrokAdapter::new();
+        adapter
+            .apply(&supplier(), &key(), &cfg, Some(dir.path()), Env::Wsl)
+            .unwrap();
+
+        let (state, _, _) =
+            adapter.inspect_state(Some((&supplier(), &cfg)), Some(dir.path()), Env::Wsl);
+        assert_eq!(state, ManagedState::Active);
+
+        adapter.disconnect(Some(dir.path()), Env::Wsl).unwrap();
+        let after: DocumentMut = fs::read_to_string(dir.path().join("config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(after["ui"]["theme"].as_str(), Some("dark"));
+        assert!(after["model_providers"].get("other").is_some());
+        assert!(after["model_providers"].get("cxc-abcdef12").is_none());
+        assert!(after["models"].get("default").is_none());
     }
 }

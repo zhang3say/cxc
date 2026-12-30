@@ -33,7 +33,7 @@ pub async fn test_model(
     client: &reqwest::Client,
 ) -> ModelTestResult {
     let started = Instant::now();
-    let url = protocol.endpoint(&supplier.base_url);
+    let url = protocol.endpoint_for_model(&supplier.base_url, model);
     let request = client
         .post(&url)
         .timeout(Duration::from_secs(20))
@@ -145,8 +145,30 @@ pub fn extract_text(protocol: Protocol, body: &str) -> Option<String> {
         Protocol::ChatCompletions => chat_text(&value),
         Protocol::Responses => responses_text(&value),
         Protocol::Messages => messages_text(&value),
+        Protocol::Genai => genai_text(&value),
     };
     text.filter(|text| !text.trim().is_empty())
+}
+
+fn genai_text(value: &Value) -> Option<String> {
+    let parts = value
+        .get("candidates")?
+        .as_array()?
+        .first()?
+        .get("content")?
+        .get("parts")?
+        .as_array()?;
+    let mut combined = String::new();
+    for part in parts {
+        if let Some(text) = part.get("text").and_then(Value::as_str) {
+            combined.push_str(text);
+        }
+    }
+    if combined.trim().is_empty() {
+        None
+    } else {
+        Some(combined)
+    }
 }
 
 fn chat_text(value: &Value) -> Option<String> {
@@ -379,6 +401,15 @@ mod tests {
         let body = r#"{"output":[{"content":[{"type":"output_text","text":"hello"}]}]}"#;
         assert_eq!(
             extract_text(Protocol::Responses, body).as_deref(),
+            Some("hello")
+        );
+    }
+
+    #[test]
+    fn extracts_genai_candidates_text() {
+        let body = r#"{"candidates":[{"content":{"parts":[{"text":"hel"},{"text":"lo"}]}}]}"#;
+        assert_eq!(
+            extract_text(Protocol::Genai, body).as_deref(),
             Some("hello")
         );
     }

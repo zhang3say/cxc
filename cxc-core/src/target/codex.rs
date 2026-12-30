@@ -5,12 +5,13 @@ use toml_edit::{DocumentMut, Item, Table, Value as TomlValue};
 
 use crate::agent::{AgentConfig, AgentKind};
 use crate::config::Env;
+use crate::detect::ManagedState;
 use crate::protocol::Protocol;
 use crate::supplier::{Supplier, SupplierKey};
 
 use super::{
-    AgentAdapter, TargetError, backup, provider_key, read_to_string, resolve_config_dir,
-    write_secure_file,
+    AgentAdapter, ApplyPreview, PreviewChange, PreviewFile, TargetError, backup, mask_secret,
+    provider_key, read_to_string, resolve_config_dir, write_secure_file,
 };
 
 pub struct CodexAdapter;
@@ -23,9 +24,12 @@ impl CodexAdapter {
     fn wire_api(protocol: Protocol) -> Result<&'static str, TargetError> {
         match protocol {
             Protocol::Responses => Ok("responses"),
-            Protocol::ChatCompletions => Ok("chat"),
-            Protocol::Messages => Err(TargetError::ParseError(
-                "Codex 不支持 Anthropic Messages 协议".to_string(),
+            Protocol::ChatCompletions => Err(TargetError::ParseError(
+                "新版 Codex CLI 仅支持 OpenAI Responses 协议，请在绑定中切换为 Responses"
+                    .to_string(),
+            )),
+            Protocol::Messages | Protocol::Genai => Err(TargetError::ParseError(
+                "Codex 仅支持 OpenAI Responses 协议".to_string(),
             )),
         }
     }
@@ -120,6 +124,7 @@ impl AgentAdapter for CodexAdapter {
         };
         let mut auth: Value = serde_json::from_str(&auth_data)
             .map_err(|error| TargetError::ParseError(error.to_string()))?;
+        auth["auth_mode"] = Value::String("apikey".to_string());
         auth["OPENAI_API_KEY"] = Value::String(account.api_key.clone());
         let auth_output = serde_json::to_string_pretty(&auth)
             .map_err(|error| TargetError::SerializeError(error.to_string()))?;
@@ -131,6 +136,213 @@ impl AgentAdapter for CodexAdapter {
         })?;
 
         Ok(())
+    }
+
+    fn disconnect(&self, custom_dir: Option<&Path>, env: Env) -> Result<(), TargetError> {
+        let dir = resolve_config_dir(AgentKind::Codex, env, custom_dir)?;
+        let config_path = dir.join("config.toml");
+        if config_path.exists() {
+            backup(&config_path)?;
+            let toml_data = read_to_string(&config_path)?;
+            let mut doc: DocumentMut =
+                toml_data.parse().map_err(|error: toml_edit::TomlError| {
+                    TargetError::ParseError(error.to_string())
+                })?;
+            if doc
+                .get("model_provider")
+                .and_then(|item| item.as_str())
+                .is_some_and(|val| val.starts_with("cxc-"))
+            {
+                doc.as_table_mut().remove("model_provider");
+            }
+            if let Some(providers) = doc
+                .get_mut("model_providers")
+                .and_then(|item| item.as_table_mut())
+            {
+                let keys: Vec<String> = providers
+                    .iter()
+                    .map(|(k, _)| k.to_string())
+                    .filter(|k| k.starts_with("cxc-"))
+                    .collect();
+                for k in keys {
+                    providers.remove(&k);
+                }
+                if providers.is_empty() {
+                    doc.as_table_mut().remove("model_providers");
+                }
+            }
+            let output = doc.to_string();
+            write_secure_file(&config_path, output.as_bytes()).map_err(|error| {
+                TargetError::WriteError {
+                    path: config_path,
+                    source: error,
+                }
+            })?;
+        }
+
+        let auth_path = dir.join("auth.json");
+        if auth_path.exists() {
+            backup(&auth_path)?;
+            let auth_data = read_to_string(&auth_path)?;
+            if let Ok(mut auth) = serde_json::from_str::<Value>(&auth_data)
+                && let Some(obj) = auth.as_object_mut()
+            {
+                obj.remove("OPENAI_API_KEY");
+                let auth_output = serde_json::to_string_pretty(&auth)
+                    .map_err(|error| TargetError::SerializeError(error.to_string()))?;
+                write_secure_file(&auth_path, auth_output.as_bytes()).map_err(|error| {
+                    TargetError::WriteError {
+                        path: auth_path,
+                        source: error,
+                    }
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn inspect_state(
+        &self,
+        expected: Option<(&Supplier, &AgentConfig)>,
+        custom_dir: Option<&Path>,
+        env: Env,
+    ) -> (ManagedState, Option<String>, Vec<String>) {
+        let mut warnings = Vec::new();
+        let Ok(config_path) = self.config_path(env, custom_dir) else {
+            return (
+                if expected.is_some() {
+                    ManagedState::Drifted
+                } else {
+                    ManagedState::Disconnected
+                },
+                expected.map(|_| "无法定位 config.toml".to_string()),
+                warnings,
+            );
+        };
+        let Ok(raw) = fs::read_to_string(&config_path) else {
+            return (
+                if expected.is_some() {
+                    ManagedState::Drifted
+                } else {
+                    ManagedState::Disconnected
+                },
+                expected.map(|_| "config.toml 不存在".to_string()),
+                warnings,
+            );
+        };
+        let Ok(doc) = raw.parse::<DocumentMut>() else {
+            return (
+                if expected.is_some() {
+                    ManagedState::Drifted
+                } else {
+                    ManagedState::Disconnected
+                },
+                expected.map(|_| "config.toml 解析失败".to_string()),
+                warnings,
+            );
+        };
+        if doc.get("openai_base_url").is_some() {
+            warnings
+                .push("检测到外部顶层 openai_base_url 字段，可能覆盖当前中转站配置".to_string());
+        }
+        let Some((supplier, config)) = expected else {
+            return (ManagedState::Disconnected, None, warnings);
+        };
+        let expected_provider = provider_key(supplier);
+        let actual_provider = doc
+            .get("model_provider")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        if actual_provider != expected_provider {
+            return (
+                ManagedState::Drifted,
+                Some(format!(
+                    "model_provider 已变更为 \"{actual_provider}\"（预期 {expected_provider}）"
+                )),
+                warnings,
+            );
+        }
+        let actual_model = doc
+            .get("model")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        if actual_model != config.model.trim() {
+            return (
+                ManagedState::Drifted,
+                Some(format!("model 已变更为 \"{actual_model}\"")),
+                warnings,
+            );
+        }
+        (ManagedState::Active, None, warnings)
+    }
+
+    fn preview_apply(
+        &self,
+        supplier: &Supplier,
+        account: &SupplierKey,
+        config: &AgentConfig,
+        custom_dir: Option<&Path>,
+        env: Env,
+    ) -> Result<ApplyPreview, TargetError> {
+        let wire = Self::wire_api(config.protocol)?;
+        let dir = resolve_config_dir(AgentKind::Codex, env, custom_dir)?;
+        let config_path = dir.join("config.toml");
+        let auth_path = dir.join("auth.json");
+        let key = provider_key(supplier);
+        let mut changes = vec![
+            PreviewChange {
+                key: "model".to_string(),
+                value: config.model.trim().to_string(),
+            },
+            PreviewChange {
+                key: "model_provider".to_string(),
+                value: key.clone(),
+            },
+            PreviewChange {
+                key: format!("model_providers.{key}.base_url"),
+                value: supplier.base_url.trim().to_string(),
+            },
+            PreviewChange {
+                key: format!("model_providers.{key}.wire_api"),
+                value: wire.to_string(),
+            },
+        ];
+        if let Some(level) = config.reasoning_effort_level() {
+            changes.push(PreviewChange {
+                key: "model_reasoning_effort".to_string(),
+                value: level.to_string(),
+            });
+        }
+        if let Some(tokens) = config.context_tokens() {
+            changes.push(PreviewChange {
+                key: "model_context_window".to_string(),
+                value: tokens.to_string(),
+            });
+        }
+        Ok(ApplyPreview {
+            files: vec![
+                PreviewFile {
+                    path: config_path.to_string_lossy().to_string(),
+                    exists: config_path.exists(),
+                    changes,
+                },
+                PreviewFile {
+                    path: auth_path.to_string_lossy().to_string(),
+                    exists: auth_path.exists(),
+                    changes: vec![
+                        PreviewChange {
+                            key: "auth_mode".to_string(),
+                            value: "apikey".to_string(),
+                        },
+                        PreviewChange {
+                            key: "OPENAI_API_KEY".to_string(),
+                            value: mask_secret(&account.api_key),
+                        },
+                    ],
+                },
+            ],
+            notes: Vec::new(),
+        })
     }
 }
 
@@ -221,7 +433,10 @@ mod tests {
             context_length: Some("200k".to_string()),
             compact_ratio: Some(80),
             claude_models: None,
+            claude_lock_effort_env: None,
+            claude_auth_mode: None,
             grok_web_search: None,
+            agy_mode: None,
         }
     }
 
@@ -252,7 +467,41 @@ mod tests {
         let auth: Value =
             serde_json::from_str(&fs::read_to_string(dir.path().join("auth.json")).unwrap())
                 .unwrap();
+        assert_eq!(auth["auth_mode"].as_str(), Some("apikey"));
         assert_eq!(auth["OPENAI_API_KEY"].as_str(), Some("sk-test"));
+    }
+
+    #[test]
+    fn disconnects_and_detects_drift_with_openai_base_url_warning() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "openai_base_url = \"http://127.0.0.1:3425\"\n[ui]\ntheme = \"dark\"\n",
+        )
+        .unwrap();
+        let adapter = CodexAdapter::new();
+        let sup = supplier();
+        let cfg = config();
+        adapter
+            .apply(&sup, &key(), &cfg, Some(dir.path()), Env::Wsl)
+            .unwrap();
+        let (state, _, warnings) =
+            adapter.inspect_state(Some((&sup, &cfg)), Some(dir.path()), Env::Wsl);
+        assert_eq!(state, ManagedState::Active);
+        assert!(warnings.iter().any(|w| w.contains("openai_base_url")));
+
+        adapter.disconnect(Some(dir.path()), Env::Wsl).unwrap();
+        let doc: DocumentMut = fs::read_to_string(dir.path().join("config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(doc.get("model_provider").is_none());
+        assert!(doc.get("model_providers").is_none());
+        assert_eq!(doc["ui"]["theme"].as_str(), Some("dark"));
+        let auth: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("auth.json")).unwrap())
+                .unwrap();
+        assert!(auth.get("OPENAI_API_KEY").is_none());
     }
 
     #[test]
@@ -282,10 +531,16 @@ mod tests {
     }
 
     #[test]
-    fn rejects_messages_protocol() {
+    fn rejects_messages_and_chat_protocols() {
         let dir = TempDir::new().unwrap();
         let mut config = config();
         config.protocol = Protocol::Messages;
+        assert!(
+            CodexAdapter::new()
+                .apply(&supplier(), &key(), &config, Some(dir.path()), Env::Wsl)
+                .is_err()
+        );
+        config.protocol = Protocol::ChatCompletions;
         assert!(
             CodexAdapter::new()
                 .apply(&supplier(), &key(), &config, Some(dir.path()), Env::Wsl)

@@ -2,13 +2,32 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::agent::{AgentConfig, AgentKind, ClaudeModels, claude_model_for_context};
+use crate::agent::{
+    AgentConfig, AgentKind, ClaudeAuthMode, ClaudeModels, claude_model_for_context,
+};
 use crate::config::Env;
+use crate::detect::ManagedState;
 use crate::supplier::{Supplier, SupplierKey};
 
 use super::{
-    AgentAdapter, TargetError, backup, read_to_string, resolve_config_dir, write_secure_file,
+    AgentAdapter, ApplyPreview, PreviewChange, PreviewFile, TargetError, backup, mask_secret,
+    read_to_string, resolve_config_dir, write_secure_file,
 };
+
+const CLAUDE_MANAGED_ENV_KEYS: [&str; 12] = [
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_EFFORT_LEVEL",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+];
 
 pub struct ClaudeAdapter;
 
@@ -73,11 +92,22 @@ impl AgentAdapter for ClaudeAdapter {
             "ANTHROPIC_BASE_URL".to_string(),
             json!(supplier.base_url.trim()),
         );
-        env_obj.insert(
-            "ANTHROPIC_AUTH_TOKEN".to_string(),
-            json!(account.api_key.trim()),
-        );
-        env_obj.remove("ANTHROPIC_API_KEY");
+        match config.claude_auth_mode.unwrap_or_default() {
+            ClaudeAuthMode::AuthToken => {
+                env_obj.insert(
+                    "ANTHROPIC_AUTH_TOKEN".to_string(),
+                    json!(account.api_key.trim()),
+                );
+                env_obj.remove("ANTHROPIC_API_KEY");
+            }
+            ClaudeAuthMode::ApiKey => {
+                env_obj.insert(
+                    "ANTHROPIC_API_KEY".to_string(),
+                    json!(account.api_key.trim()),
+                );
+                env_obj.remove("ANTHROPIC_AUTH_TOKEN");
+            }
+        }
 
         let context = config.context_tokens();
         let main = config.model.trim();
@@ -99,6 +129,12 @@ impl AgentAdapter for ClaudeAdapter {
             main,
             context,
         );
+        let fable = tier_model(
+            config.claude_models.as_ref(),
+            |models| models.fable.as_ref(),
+            main,
+            context,
+        );
         let subagent = tier_model(
             config.claude_models.as_ref(),
             |models| models.subagent.as_ref(),
@@ -113,10 +149,7 @@ impl AgentAdapter for ClaudeAdapter {
         env_obj.insert("ANTHROPIC_DEFAULT_OPUS_MODEL".to_string(), json!(opus));
         env_obj.insert("ANTHROPIC_DEFAULT_SONNET_MODEL".to_string(), json!(sonnet));
         env_obj.insert("ANTHROPIC_DEFAULT_HAIKU_MODEL".to_string(), json!(haiku));
-        env_obj.insert(
-            "ANTHROPIC_DEFAULT_FABLE_MODEL".to_string(),
-            json!(claude_model_for_context(main, context)),
-        );
+        env_obj.insert("ANTHROPIC_DEFAULT_FABLE_MODEL".to_string(), json!(fable));
         env_obj.insert("CLAUDE_CODE_SUBAGENT_MODEL".to_string(), json!(subagent));
 
         apply_reasoning_effort(&mut settings, config);
@@ -131,6 +164,156 @@ impl AgentAdapter for ClaudeAdapter {
             }
         })?;
         Ok(())
+    }
+
+    fn disconnect(&self, custom_dir: Option<&Path>, env: Env) -> Result<(), TargetError> {
+        let settings_path = self.config_path(env, custom_dir)?;
+        if !settings_path.exists() {
+            return Ok(());
+        }
+        backup(&settings_path)?;
+        let data = read_to_string(&settings_path)?;
+        let mut settings: Value = serde_json::from_str(&data)
+            .map_err(|error| TargetError::ParseError(format!("settings.json 解析失败: {error}")))?;
+        if let Some(obj) = settings.as_object_mut() {
+            obj.remove("effortLevel");
+        }
+        if let Some(env_obj) = settings.get_mut("env").and_then(Value::as_object_mut) {
+            for key in CLAUDE_MANAGED_ENV_KEYS {
+                env_obj.remove(key);
+            }
+            if env_obj.is_empty()
+                && let Some(obj) = settings.as_object_mut()
+            {
+                obj.remove("env");
+            }
+        }
+        let output = serde_json::to_string_pretty(&settings)
+            .map_err(|error| TargetError::SerializeError(error.to_string()))?;
+        write_secure_file(&settings_path, output.as_bytes()).map_err(|error| {
+            TargetError::WriteError {
+                path: settings_path,
+                source: error,
+            }
+        })
+    }
+
+    fn inspect_state(
+        &self,
+        expected: Option<(&Supplier, &AgentConfig)>,
+        custom_dir: Option<&Path>,
+        env: Env,
+    ) -> (ManagedState, Option<String>, Vec<String>) {
+        let warnings = Vec::new();
+        let Some((supplier, config)) = expected else {
+            return (ManagedState::Disconnected, None, warnings);
+        };
+        let Ok(path) = self.config_path(env, custom_dir) else {
+            return (
+                ManagedState::Drifted,
+                Some("无法定位 settings.json".to_string()),
+                warnings,
+            );
+        };
+        let Ok(data) = fs::read_to_string(&path) else {
+            return (
+                ManagedState::Drifted,
+                Some("settings.json 不存在".to_string()),
+                warnings,
+            );
+        };
+        let Ok(settings) = serde_json::from_str::<Value>(&data) else {
+            return (
+                ManagedState::Drifted,
+                Some("settings.json 解析失败".to_string()),
+                warnings,
+            );
+        };
+        let actual_url = settings
+            .pointer("/env/ANTHROPIC_BASE_URL")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if actual_url != supplier.base_url.trim() {
+            return (
+                ManagedState::Drifted,
+                Some(format!("ANTHROPIC_BASE_URL 已变更为 \"{actual_url}\"")),
+                warnings,
+            );
+        }
+        let expected_model = claude_model_for_context(config.model.trim(), config.context_tokens());
+        let actual_model = settings
+            .pointer("/env/ANTHROPIC_MODEL")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if actual_model != expected_model {
+            return (
+                ManagedState::Drifted,
+                Some(format!("ANTHROPIC_MODEL 已变更为 \"{actual_model}\"")),
+                warnings,
+            );
+        }
+        (ManagedState::Active, None, warnings)
+    }
+
+    fn preview_apply(
+        &self,
+        supplier: &Supplier,
+        account: &SupplierKey,
+        config: &AgentConfig,
+        custom_dir: Option<&Path>,
+        env: Env,
+    ) -> Result<ApplyPreview, TargetError> {
+        let path = self.config_path(env, custom_dir)?;
+        let context = config.context_tokens();
+        let main = claude_model_for_context(config.model.trim(), context);
+        let auth_key = match config.claude_auth_mode.unwrap_or_default() {
+            ClaudeAuthMode::AuthToken => "env.ANTHROPIC_AUTH_TOKEN",
+            ClaudeAuthMode::ApiKey => "env.ANTHROPIC_API_KEY",
+        };
+        let mut changes = vec![
+            PreviewChange {
+                key: "env.ANTHROPIC_BASE_URL".to_string(),
+                value: supplier.base_url.trim().to_string(),
+            },
+            PreviewChange {
+                key: auth_key.to_string(),
+                value: mask_secret(&account.api_key),
+            },
+            PreviewChange {
+                key: "env.ANTHROPIC_MODEL".to_string(),
+                value: main,
+            },
+        ];
+        if let Some(level) = config.reasoning_effort_level() {
+            let key = if config.claude_lock_effort_env == Some(true) {
+                "env.CLAUDE_CODE_EFFORT_LEVEL"
+            } else {
+                "effortLevel"
+            };
+            changes.push(PreviewChange {
+                key: key.to_string(),
+                value: level.to_string(),
+            });
+        }
+        if let Some(tokens) = config.compact_token_limit() {
+            changes.push(PreviewChange {
+                key: "env.CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+                value: tokens.to_string(),
+            });
+        } else if let Some(ratio) = config.compact_ratio_percent() {
+            changes.push(PreviewChange {
+                key: "env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
+                value: ratio.to_string(),
+            });
+        }
+        Ok(ApplyPreview {
+            files: vec![PreviewFile {
+                path: path.to_string_lossy().to_string(),
+                exists: path.exists(),
+                changes,
+            }],
+            notes: Vec::new(),
+        })
     }
 }
 
@@ -156,8 +339,16 @@ fn apply_compact_window(settings: &mut Value, config: &AgentConfig) {
             "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
             json!(tokens.to_string()),
         );
+        env_obj.remove("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE");
+    } else if let Some(ratio) = config.compact_ratio_percent() {
+        env_obj.insert(
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
+            json!(ratio.to_string()),
+        );
+        env_obj.remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
     } else {
         env_obj.remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+        env_obj.remove("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE");
     }
 }
 
@@ -172,20 +363,30 @@ fn apply_reasoning_effort(settings: &mut Value, config: &AgentConfig) {
         return;
     };
 
-    if let Some(object) = settings.as_object_mut() {
-        object.remove("effortLevel");
-    }
-    if let Some(env_obj) = settings.get_mut("env").and_then(Value::as_object_mut) {
-        env_obj.insert("CLAUDE_CODE_EFFORT_LEVEL".to_string(), json!(level));
-    }
-    if let Some(models) = settings
-        .get_mut("modelSettings")
-        .and_then(Value::as_object_mut)
-    {
-        for entry in models.values_mut() {
-            if let Some(object) = entry.as_object_mut() {
-                object.remove("effortLevel");
+    if config.claude_lock_effort_env == Some(true) {
+        if let Some(object) = settings.as_object_mut() {
+            object.remove("effortLevel");
+        }
+        if let Some(env_obj) = settings.get_mut("env").and_then(Value::as_object_mut) {
+            env_obj.insert("CLAUDE_CODE_EFFORT_LEVEL".to_string(), json!(level));
+        }
+        if let Some(models) = settings
+            .get_mut("modelSettings")
+            .and_then(Value::as_object_mut)
+        {
+            for entry in models.values_mut() {
+                if let Some(object) = entry.as_object_mut() {
+                    object.remove("effortLevel");
+                }
             }
+        }
+    } else {
+        // 默认写顶层 effortLevel，避免锁死用户在终端内通过 /effort 临时调整。
+        if let Some(object) = settings.as_object_mut() {
+            object.insert("effortLevel".to_string(), json!(level));
+        }
+        if let Some(env_obj) = settings.get_mut("env").and_then(Value::as_object_mut) {
+            env_obj.remove("CLAUDE_CODE_EFFORT_LEVEL");
         }
     }
 }
@@ -236,14 +437,18 @@ mod tests {
                 opus: Some("claude-opus".to_string()),
                 sonnet: None,
                 haiku: None,
+                fable: Some("claude-fable".to_string()),
                 subagent: Some("claude-sub".to_string()),
             }),
+            claude_lock_effort_env: None,
+            claude_auth_mode: None,
             grok_web_search: None,
+            agy_mode: None,
         }
     }
 
     #[test]
-    fn writes_env_and_preserves_other_keys() {
+    fn writes_top_level_effort_by_default_and_preserves_other_keys() {
         let dir = TempDir::new().unwrap();
         fs::write(
             dir.path().join("settings.json"),
@@ -270,6 +475,10 @@ mod tests {
             "claude-opus[1m]"
         );
         assert_eq!(
+            settings["env"]["ANTHROPIC_DEFAULT_FABLE_MODEL"],
+            "claude-fable[1m]"
+        );
+        assert_eq!(
             settings["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"],
             "claude-sonnet[1m]"
         );
@@ -277,11 +486,41 @@ mod tests {
             settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"],
             "claude-sub[1m]"
         );
-        assert_eq!(settings["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "high");
+        assert_eq!(settings["effortLevel"], "high");
+        assert!(settings["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
         assert_eq!(settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "800000");
+
+        ClaudeAdapter::new()
+            .disconnect(Some(dir.path()), Env::Wsl)
+            .unwrap();
+        let after: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(after["theme"], "dark");
+        assert_eq!(after["env"]["KEEP"], "1");
+        assert!(after.get("effortLevel").is_none());
+        assert!(after["env"].get("ANTHROPIC_BASE_URL").is_none());
+    }
+
+    #[test]
+    fn locks_effort_env_and_supports_pct_override_and_api_key_mode() {
+        let dir = TempDir::new().unwrap();
+        let mut cfg = config();
+        cfg.claude_lock_effort_env = Some(true);
+        cfg.claude_auth_mode = Some(ClaudeAuthMode::ApiKey);
+        cfg.context_length = None;
+        cfg.compact_ratio = Some(75);
+        ClaudeAdapter::new()
+            .apply(&supplier(), &key(), &cfg, Some(dir.path()), Env::Wsl)
+            .unwrap();
+        let settings: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(settings["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "high");
         assert!(settings.get("effortLevel").is_none());
-        assert!(settings["modelSettings"]["x"].get("effortLevel").is_none());
-        assert_eq!(settings["modelSettings"]["x"]["maxEffortLevel"], "high");
+        assert_eq!(settings["env"]["ANTHROPIC_API_KEY"], "sk-ant-test");
+        assert!(settings["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
+        assert_eq!(settings["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "75");
     }
 
     #[test]

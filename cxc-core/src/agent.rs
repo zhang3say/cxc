@@ -14,14 +14,18 @@ pub enum AgentKind {
     Claude,
     Grok,
     OpenCode,
+    Agy,
+    Antigravity,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 4] = [
+    pub const ALL: [AgentKind; 6] = [
         AgentKind::Codex,
         AgentKind::Claude,
         AgentKind::Grok,
         AgentKind::OpenCode,
+        AgentKind::Agy,
+        AgentKind::Antigravity,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -30,6 +34,8 @@ impl AgentKind {
             AgentKind::Claude => "claude",
             AgentKind::Grok => "grok",
             AgentKind::OpenCode => "opencode",
+            AgentKind::Agy => "agy",
+            AgentKind::Antigravity => "antigravity",
         }
     }
 
@@ -39,6 +45,8 @@ impl AgentKind {
             AgentKind::Claude => "Claude Code",
             AgentKind::Grok => "Grok CLI",
             AgentKind::OpenCode => "OpenCode",
+            AgentKind::Agy => "Antigravity CLI",
+            AgentKind::Antigravity => "Antigravity",
         }
     }
 
@@ -48,6 +56,8 @@ impl AgentKind {
             AgentKind::Claude => "claude",
             AgentKind::Grok => "grok",
             AgentKind::OpenCode => "opencode",
+            AgentKind::Agy => "agy",
+            AgentKind::Antigravity => "antigravity",
         }
     }
 
@@ -57,6 +67,8 @@ impl AgentKind {
             "claude" => Some(AgentKind::Claude),
             "grok" => Some(AgentKind::Grok),
             "opencode" => Some(AgentKind::OpenCode),
+            "agy" => Some(AgentKind::Agy),
+            "antigravity" => Some(AgentKind::Antigravity),
             _ => None,
         }
     }
@@ -64,13 +76,17 @@ impl AgentKind {
     pub fn capabilities(self) -> AgentCapabilities {
         match self {
             AgentKind::Codex => AgentCapabilities {
-                protocols: vec![Protocol::Responses, Protocol::ChatCompletions],
+                // 新版 Codex CLI 官方 Schema 仅支持 Responses 协议。
+                protocols: vec![Protocol::Responses],
                 reasoning_effort: true,
                 plan_reasoning_effort: true,
                 context_length: true,
                 compact_ratio: true,
                 claude_models: false,
+                claude_effort_lock: false,
+                claude_auth_mode: false,
                 grok_web_search: false,
+                agy_mode: false,
             },
             AgentKind::Claude => AgentCapabilities {
                 protocols: vec![Protocol::Messages],
@@ -79,7 +95,10 @@ impl AgentKind {
                 context_length: true,
                 compact_ratio: true,
                 claude_models: true,
+                claude_effort_lock: true,
+                claude_auth_mode: true,
                 grok_web_search: false,
+                agy_mode: false,
             },
             AgentKind::Grok => AgentCapabilities {
                 protocols: vec![
@@ -92,7 +111,10 @@ impl AgentKind {
                 context_length: true,
                 compact_ratio: true,
                 claude_models: false,
+                claude_effort_lock: false,
+                claude_auth_mode: false,
                 grok_web_search: true,
+                agy_mode: false,
             },
             AgentKind::OpenCode => AgentCapabilities {
                 protocols: vec![
@@ -105,7 +127,34 @@ impl AgentKind {
                 context_length: true,
                 compact_ratio: true,
                 claude_models: false,
+                claude_effort_lock: false,
+                claude_auth_mode: false,
                 grok_web_search: false,
+                agy_mode: false,
+            },
+            AgentKind::Agy => AgentCapabilities {
+                protocols: vec![Protocol::ChatCompletions, Protocol::Genai],
+                reasoning_effort: true,
+                plan_reasoning_effort: false,
+                context_length: true,
+                compact_ratio: false,
+                claude_models: false,
+                claude_effort_lock: false,
+                claude_auth_mode: false,
+                grok_web_search: false,
+                agy_mode: true,
+            },
+            AgentKind::Antigravity => AgentCapabilities {
+                protocols: vec![Protocol::ChatCompletions, Protocol::Genai],
+                reasoning_effort: false,
+                plan_reasoning_effort: false,
+                context_length: true,
+                compact_ratio: false,
+                claude_models: false,
+                claude_effort_lock: false,
+                claude_auth_mode: false,
+                grok_web_search: false,
+                agy_mode: false,
             },
         }
     }
@@ -116,16 +165,20 @@ impl AgentKind {
             AgentKind::Claude => vec!["low", "medium", "high", "xhigh", "max"],
             AgentKind::Grok => vec!["minimal", "low", "medium", "high", "xhigh", "max"],
             AgentKind::OpenCode => vec!["minimal", "low", "medium", "high", "xhigh"],
+            AgentKind::Agy => vec!["none", "low", "medium", "high", "xhigh", "max"],
+            AgentKind::Antigravity => Vec::new(),
         }
     }
 
-    /// 该 agent 需要的协议。Claude 固定 messages，Codex 优先 responses。
+    /// 该 agent 默认偏好协议。Claude 固定 messages，Codex 固定 responses。
     pub fn preferred_protocol(self) -> Protocol {
         match self {
             AgentKind::Codex => Protocol::Responses,
             AgentKind::Claude => Protocol::Messages,
             AgentKind::Grok => Protocol::ChatCompletions,
             AgentKind::OpenCode => Protocol::ChatCompletions,
+            AgentKind::Agy => Protocol::ChatCompletions,
+            AgentKind::Antigravity => Protocol::ChatCompletions,
         }
     }
 }
@@ -138,7 +191,26 @@ pub struct AgentCapabilities {
     pub context_length: bool,
     pub compact_ratio: bool,
     pub claude_models: bool,
+    pub claude_effort_lock: bool,
+    pub claude_auth_mode: bool,
     pub grok_web_search: bool,
+    pub agy_mode: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeAuthMode {
+    #[default]
+    AuthToken,
+    ApiKey,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgyMode {
+    #[default]
+    SharedGateway,
+    StandaloneGemini,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -150,6 +222,8 @@ pub struct ClaudeModels {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub haiku: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<String>,
 }
 
@@ -158,10 +232,12 @@ impl ClaudeModels {
         self.opus = normalize_optional(self.opus);
         self.sonnet = normalize_optional(self.sonnet);
         self.haiku = normalize_optional(self.haiku);
+        self.fable = normalize_optional(self.fable);
         self.subagent = normalize_optional(self.subagent);
         if self.opus.is_none()
             && self.sonnet.is_none()
             && self.haiku.is_none()
+            && self.fable.is_none()
             && self.subagent.is_none()
         {
             None
@@ -223,7 +299,13 @@ pub struct AgentConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_models: Option<ClaudeModels>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_lock_effort_env: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_auth_mode: Option<ClaudeAuthMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grok_web_search: Option<GrokWebSearch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_mode: Option<AgyMode>,
 }
 
 impl AgentConfig {
@@ -271,7 +353,13 @@ pub struct AgentConfigInput {
     #[serde(default)]
     pub claude_models: Option<ClaudeModels>,
     #[serde(default)]
+    pub claude_lock_effort_env: Option<bool>,
+    #[serde(default)]
+    pub claude_auth_mode: Option<ClaudeAuthMode>,
+    #[serde(default)]
     pub grok_web_search: Option<GrokWebSearch>,
+    #[serde(default)]
+    pub agy_mode: Option<AgyMode>,
 }
 
 impl Default for AgentConfigInput {
@@ -286,7 +374,10 @@ impl Default for AgentConfigInput {
             context_length: None,
             compact_ratio: None,
             claude_models: None,
+            claude_lock_effort_env: None,
+            claude_auth_mode: None,
             grok_web_search: None,
+            agy_mode: None,
         }
     }
 }
@@ -374,6 +465,10 @@ pub struct Agents {
     pub grok: AgentEnvs,
     #[serde(default)]
     pub opencode: AgentEnvs,
+    #[serde(default)]
+    pub agy: AgentEnvs,
+    #[serde(default)]
+    pub antigravity: AgentEnvs,
 }
 
 impl Agents {
@@ -383,6 +478,8 @@ impl Agents {
             AgentKind::Claude => &self.claude,
             AgentKind::Grok => &self.grok,
             AgentKind::OpenCode => &self.opencode,
+            AgentKind::Agy => &self.agy,
+            AgentKind::Antigravity => &self.antigravity,
         }
     }
 
@@ -392,6 +489,8 @@ impl Agents {
             AgentKind::Claude => &mut self.claude,
             AgentKind::Grok => &mut self.grok,
             AgentKind::OpenCode => &mut self.opencode,
+            AgentKind::Agy => &mut self.agy,
+            AgentKind::Antigravity => &mut self.antigravity,
         }
     }
 }
@@ -437,6 +536,10 @@ pub struct CustomDirs {
     pub grok: EnvDirs,
     #[serde(default)]
     pub opencode: EnvDirs,
+    #[serde(default)]
+    pub agy: EnvDirs,
+    #[serde(default)]
+    pub antigravity: EnvDirs,
 }
 
 impl CustomDirs {
@@ -446,6 +549,8 @@ impl CustomDirs {
             AgentKind::Claude => &self.claude,
             AgentKind::Grok => &self.grok,
             AgentKind::OpenCode => &self.opencode,
+            AgentKind::Agy => &self.agy,
+            AgentKind::Antigravity => &self.antigravity,
         }
     }
 
@@ -455,6 +560,8 @@ impl CustomDirs {
             AgentKind::Claude => &mut self.claude,
             AgentKind::Grok => &mut self.grok,
             AgentKind::OpenCode => &mut self.opencode,
+            AgentKind::Agy => &mut self.agy,
+            AgentKind::Antigravity => &mut self.antigravity,
         }
     }
 
@@ -623,6 +730,46 @@ pub fn rewrite(
     apply_binding(cfg, kind, env, binding, adapter)
 }
 
+/// 断开 CXC 对目标工具的接管：精准移除 CXC 注入的配置字段，并清空 `slot.active`。
+pub fn disconnect_agent(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    adapter: &dyn AgentAdapter,
+) -> Result<(), AgentError> {
+    adapter
+        .disconnect(cfg.custom_dirs.get(kind, env), env)
+        .map_err(|error| AgentError::Write(error.to_string()))?;
+    if let Some(slot) = cfg.agent_mut(kind).get_mut(env) {
+        slot.active = None;
+    }
+    Ok(())
+}
+
+/// 生成某条绑定写入目标文件后的脱敏预览。
+pub fn preview_binding(
+    cfg: &Config,
+    kind: AgentKind,
+    env: Env,
+    id: &str,
+    adapter: &dyn AgentAdapter,
+) -> Result<crate::target::ApplyPreview, AgentError> {
+    let binding = cfg
+        .agent(kind)
+        .get(env)
+        .and_then(|slot| slot.binding(id))
+        .ok_or_else(|| AgentError::BindingNotFound(id.to_string()))?;
+    let supplier = cfg
+        .supplier(&binding.supplier_id)
+        .ok_or_else(|| AgentError::SupplierNotFound(binding.supplier_id.clone()))?;
+    validate_protocol(kind, supplier, binding.protocol)?;
+    let key = crate::supplier::effective_key(supplier, binding.key_id.as_deref())
+        .ok_or(AgentError::NoKey)?;
+    adapter
+        .preview_apply(supplier, key, binding, cfg.custom_dirs.get(kind, env), env)
+        .map_err(|error| AgentError::Write(error.to_string()))
+}
+
 fn apply_binding(
     cfg: &Config,
     kind: AgentKind,
@@ -705,8 +852,23 @@ fn normalize_config(
     } else {
         None
     };
+    let claude_lock_effort_env = if capabilities.claude_effort_lock {
+        input.claude_lock_effort_env.filter(|locked| *locked)
+    } else {
+        None
+    };
+    let claude_auth_mode = if capabilities.claude_auth_mode {
+        input.claude_auth_mode
+    } else {
+        None
+    };
     let grok_web_search = if capabilities.grok_web_search {
         input.grok_web_search.and_then(GrokWebSearch::normalize)
+    } else {
+        None
+    };
+    let agy_mode = if capabilities.agy_mode {
+        input.agy_mode
     } else {
         None
     };
@@ -722,7 +884,10 @@ fn normalize_config(
         context_length,
         compact_ratio,
         claude_models,
+        claude_lock_effort_env,
+        claude_auth_mode,
         grok_web_search,
+        agy_mode,
     })
 }
 
@@ -881,6 +1046,42 @@ mod tests {
             } else {
                 Ok(())
             }
+        }
+
+        fn disconnect(
+            &self,
+            _custom_dir: Option<&Path>,
+            _env: Env,
+        ) -> Result<(), crate::target::TargetError> {
+            Ok(())
+        }
+
+        fn inspect_state(
+            &self,
+            expected: Option<(&Supplier, &AgentConfig)>,
+            _custom_dir: Option<&Path>,
+            _env: Env,
+        ) -> (crate::detect::ManagedState, Option<String>, Vec<String>) {
+            let state = if expected.is_some() {
+                crate::detect::ManagedState::Active
+            } else {
+                crate::detect::ManagedState::Disconnected
+            };
+            (state, None, Vec::new())
+        }
+
+        fn preview_apply(
+            &self,
+            _supplier: &Supplier,
+            _account: &crate::supplier::SupplierKey,
+            _config: &AgentConfig,
+            _custom_dir: Option<&Path>,
+            _env: Env,
+        ) -> Result<crate::target::ApplyPreview, crate::target::TargetError> {
+            Ok(crate::target::ApplyPreview {
+                files: Vec::new(),
+                notes: Vec::new(),
+            })
         }
     }
 

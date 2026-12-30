@@ -463,12 +463,13 @@ impl LegacyConfigV3 {
 }
 
 impl LegacyAgentsV3 {
-    fn get(&self, kind: AgentKind) -> &LegacyAgentV3 {
+    fn get(&self, kind: AgentKind) -> Option<&LegacyAgentV3> {
         match kind {
-            AgentKind::Codex => &self.codex,
-            AgentKind::Claude => &self.claude,
-            AgentKind::Grok => &self.grok,
-            AgentKind::OpenCode => &self.opencode,
+            AgentKind::Codex => Some(&self.codex),
+            AgentKind::Claude => Some(&self.claude),
+            AgentKind::Grok => Some(&self.grok),
+            AgentKind::OpenCode => Some(&self.opencode),
+            AgentKind::Agy | AgentKind::Antigravity => None,
         }
     }
 }
@@ -477,7 +478,9 @@ impl LegacyAgentsV3 {
 pub(crate) fn agents_from_v3(legacy: &LegacyAgentsV3) -> Agents {
     let mut agents = Agents::default();
     for kind in AgentKind::ALL {
-        let legacy = legacy.get(kind);
+        let Some(legacy) = legacy.get(kind) else {
+            continue;
+        };
         let mut envs = AgentEnvs::default();
         for (env, config) in [
             (Env::Wsl, legacy.wsl.clone()),
@@ -583,7 +586,9 @@ pub(crate) fn agents_from_v2(legacy: &LegacyAgentsV2, source: Option<&str>) -> A
     let primary = source.map(Env::parse).unwrap_or(Env::Wsl);
     let mut agents = Agents::default();
     for kind in AgentKind::ALL {
-        let legacy = legacy.get(kind);
+        let Some(legacy) = legacy.get(kind) else {
+            continue;
+        };
         let mut envs = AgentEnvs::default();
         for env in Env::ALL {
             let active = match env {
@@ -601,12 +606,13 @@ pub(crate) fn agents_from_v2(legacy: &LegacyAgentsV2, source: Option<&str>) -> A
 }
 
 impl LegacyAgentsV2 {
-    fn get(&self, kind: AgentKind) -> &LegacyAgentV2 {
+    fn get(&self, kind: AgentKind) -> Option<&LegacyAgentV2> {
         match kind {
-            AgentKind::Codex => &self.codex,
-            AgentKind::Claude => &self.claude,
-            AgentKind::Grok => &self.grok,
-            AgentKind::OpenCode => &self.opencode,
+            AgentKind::Codex => Some(&self.codex),
+            AgentKind::Claude => Some(&self.claude),
+            AgentKind::Grok => Some(&self.grok),
+            AgentKind::OpenCode => Some(&self.opencode),
+            AgentKind::Agy | AgentKind::Antigravity => None,
         }
     }
 }
@@ -618,6 +624,7 @@ impl LegacyCustomDirsV2 {
             AgentKind::Claude => &self.claude,
             AgentKind::Grok => &self.grok,
             AgentKind::OpenCode => &self.opencode,
+            AgentKind::Agy | AgentKind::Antigravity => "",
         }
     }
 }
@@ -672,7 +679,10 @@ mod tests {
             context_length: None,
             compact_ratio: None,
             claude_models: None,
+            claude_lock_effort_env: None,
+            claude_auth_mode: None,
             grok_web_search: None,
+            agy_mode: None,
         }
     }
 

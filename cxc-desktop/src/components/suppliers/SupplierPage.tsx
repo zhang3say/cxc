@@ -28,9 +28,14 @@ import { PROTOCOL_LABELS, effectiveKey } from "@/lib/types";
 import { CxcSelect } from "@/components/ui/select";
 
 export const PROTOCOL_BADGE_CLASSES: Record<Protocol, string> = {
-  chat_completions: "border-sky-200 bg-sky-50 text-sky-700",
-  responses: "border-purple-200 bg-purple-50 text-purple-700",
-  messages: "border-orange-200 bg-orange-50 text-orange-700",
+  chat_completions:
+    "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300",
+  responses:
+    "border-purple-200 bg-purple-50 text-purple-700 dark:border-purple-500/30 dark:bg-purple-500/15 dark:text-purple-300",
+  messages:
+    "border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-500/30 dark:bg-orange-500/15 dark:text-orange-300",
+  genai:
+    "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300",
 };
 
 export function ProtocolBadges({
@@ -42,7 +47,7 @@ export function ProtocolBadges({
 }) {
   if (protocols.length === 0) {
     return (
-      <span className="rounded border border-border/50 bg-muted/30 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-muted-foreground/60">
+      <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
         unknown
       </span>
     );
@@ -52,7 +57,7 @@ export function ProtocolBadges({
       {protocols.map((protocol) => (
         <span
           key={protocol}
-          className={`rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${PROTOCOL_BADGE_CLASSES[protocol]} ${compact ? "" : "px-2"}`}
+          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${PROTOCOL_BADGE_CLASSES[protocol]} ${compact ? "" : "px-2"}`}
         >
           {PROTOCOL_LABELS[protocol]}
         </span>
@@ -232,7 +237,7 @@ function SupplierCard({
 
   return (
     <div
-      className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-white/60 bg-card/30 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.08)] backdrop-blur-xl transition-all hover:border-white/80 hover:bg-card/40 dark:border-white/[0.06] dark:hover:border-white/10"
+      className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xs transition-colors hover:border-primary/40"
       onClick={onOpen}
     >
       <div className="flex items-start justify-between gap-3 p-4 pb-3">
@@ -315,7 +320,7 @@ function SupplierListRow({
 
   return (
     <tr
-      className="group cursor-pointer border-t border-border/25 transition-colors first:border-t-0 hover:bg-white/30 dark:hover:bg-white/[0.04]"
+      className="group cursor-pointer border-t border-border transition-colors first:border-t-0 hover:bg-muted/40"
       onClick={onOpen}
     >
       <td className="border-l-2 border-transparent px-4 py-2.5 transition-colors group-hover:border-primary/60">
@@ -403,13 +408,26 @@ export function SupplierPage({
   const [detailId, setDetailId] = useState<string | null>(null);
   const [testKeyId, setTestKeyId] = useState<string | undefined>(undefined);
   const [view, setView] = useState<ViewMode>(initialView);
+  const [modelQuery, setModelQuery] = useState("");
+  const [modelFilter, setModelFilter] = useState<"all" | "ok" | "fail">("all");
   const detail = config.suppliers.find((supplier) => supplier.id === detailId) ?? null;
   const testAccount = effectiveKey(detail ?? undefined, testKeyId);
+
+  const filteredModels = useMemo(() => {
+    if (!detail) return [];
+    const q = modelQuery.trim().toLowerCase();
+    return detail.models.filter((item) => {
+      if (modelFilter === "ok" && item.last_ok !== true) return false;
+      if (modelFilter === "fail" && item.last_ok !== false) return false;
+      if (q && !item.model.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [detail, modelQuery, modelFilter]);
 
   const protocolsFor = (model: SupplierModel): Protocol[] => {
     if (model.protocols.length) return model.protocols;
     if (detail?.protocols.length) return detail.protocols;
-    return ["chat_completions", "responses", "messages"];
+    return ["chat_completions", "responses", "messages", "genai"];
   };
 
   const changeView = (next: ViewMode) => {
@@ -504,9 +522,9 @@ export function SupplierPage({
           ))}
         </div>
       ) : (
-        <div className="overflow-hidden rounded-xl">
+        <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
           <table className="w-full text-left">
-            <thead className="border-b border-border/30 bg-transparent text-[9px] uppercase tracking-wider text-muted-foreground">
+            <thead className="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
               <tr>
                 <th className="px-4 py-2 font-bold">{t.supplierName}</th>
                 <th className="px-3 py-2 font-bold">{t.protocols}</th>
@@ -618,19 +636,49 @@ export function SupplierPage({
                 </div>
               ) : (
                 <>
-                  <div className="overflow-hidden rounded-xl border border-border/60">
-                    <table className="w-full table-fixed text-left text-[11px]">
-                      <thead className="bg-muted/30 text-[9px] uppercase tracking-wider text-muted-foreground">
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <input
+                      value={modelQuery}
+                      onChange={(event) => setModelQuery(event.target.value)}
+                      placeholder={t.searchModelsPlaceholder}
+                      className="h-8 w-52 rounded-md border border-border bg-input px-2.5 text-xs outline-none placeholder:text-muted-foreground/65 focus:border-primary"
+                    />
+                    <div className="flex items-center gap-1 rounded-lg border border-border bg-muted/60 p-0.5">
+                      {(
+                        [
+                          { id: "all" as const, label: t.filterAll },
+                          { id: "ok" as const, label: t.filterSuccess },
+                          { id: "fail" as const, label: t.filterFailed },
+                        ]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setModelFilter(opt.id)}
+                          className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                            modelFilter === opt.id
+                              ? "bg-card text-foreground shadow-xs"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="overflow-hidden rounded-xl border border-border">
+                    <table className="w-full table-fixed text-left text-xs">
+                      <thead className="bg-muted/50 text-[11px] uppercase tracking-wider text-muted-foreground">
                         <tr>
-                          <th className="px-3 py-2 font-bold">{t.model}</th>
-                          <th className="w-[152px] px-3 py-2 font-bold">{t.status}</th>
-                          <th className="w-11 px-2 py-2 text-right font-bold">
+                          <th className="px-3 py-2 font-semibold">{t.model}</th>
+                          <th className="w-[152px] px-3 py-2 font-semibold">{t.status}</th>
+                          <th className="w-11 px-2 py-2 text-right font-semibold">
                             <span className="sr-only">{t.test}</span>
                           </th>
                         </tr>
                       </thead>
                       <tbody>
-                        {detail.models.map((model) => (
+                        {filteredModels.map((model) => (
                           <ModelRow
                             key={model.model}
                             model={model}
