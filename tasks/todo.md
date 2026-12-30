@@ -65,14 +65,14 @@
 **Description:** 实现 `forward.rs` 与 `catalog.rs` 并在 `proxy/mod.rs` 注册全部按 `(agent, env)` 隔离的路由：Codex 原生 `ModelsResponse`（必填 `base_instructions`、`supported_reasoning_levels` 等）与 `/v1/responses` 子路径；Claude Code `/v1/models`、`HEAD /api/hello`、`/v1/messages`（兼容 `?beta=true` 与 `[1m]` 后缀）与 `count_tokens`；通用 OpenAI Chat / Responses / Anthropic Messages 端点；Google GenAI `/v1beta/models`（及 `/v1/models`）与 `models/{*rest}` 通配符解码及末冒号拆分。严格遵循无损透传铁律并编写 `wiremock` 端到端测试。
 
 **Acceptance criteria:**
-- [ ] 挂载 `DefaultBodyLimit::disable()`；上游 `reqwest::Client` 显式调用 `.no_gzip().no_brotli().no_deflate().no_zstd()`，禁设总 `timeout`，配置 `connect_timeout(15s)` + `read_timeout(600s)` + `tcp_keepalive(30s)` + `tcp_nodelay(true)`。
-- [ ] 黑名单剔除 RFC 9110 hop-by-hop、`host`、改写 Body 时的 `content-length` 与本地鉴权头/本地 `?key=`；其余头部（含 `anthropic-beta` 单头逗号分隔）与未知 JSON 字段原样保留；仅对顶层 JSON `"model"` 就地替换并还原真实模型名。
-- [ ] 上游非 2xx 响应原样透传；未知/禁用别名返回协议格式 `404`；上游建连失败返回协议格式 `502`；`wiremock` 端到端测试覆盖 4 协议、同名跨站路由、>2MB 大包、SSE 逐块流式、本地 Token 不泄露至上游、路由热更新不中断在途响应。
+- [x] 挂载 `DefaultBodyLimit::disable()`；上游 `reqwest::Client` 显式调用 `.no_gzip().no_brotli().no_deflate().no_zstd()`，禁设总 `timeout`，配置 `connect_timeout(15s)` + `read_timeout(600s)` + `tcp_keepalive(30s)` + `tcp_nodelay(true)`。
+- [x] 黑名单剔除 RFC 9110 hop-by-hop、`host`、改写 Body 时的 `content-length` 与本地鉴权头/本地 `?key=`；其余头部（含 `anthropic-beta` 单头逗号分隔）与未知 JSON 字段原样保留；仅对顶层 JSON `"model"` 就地替换并还原真实模型名。
+- [x] 上游非 2xx 响应原样透传；未知/禁用别名返回协议格式 `404`；上游建连失败返回协议格式 `502`；`wiremock` 端到端测试覆盖 4 协议、同名跨站路由、>2MB 大包、SSE 逐块流式、本地 Token 不泄露至上游、路由热更新不中断在途响应。
 
 **Verification:**
-- [ ] Tests pass: `cargo test -p cxc-core proxy`
-- [ ] Build succeeds: `cargo check -p cxc-core`
-- [ ] Manual check: 检查 `catalog.rs` 输出符合 Codex `openai_models.rs` 必填字段与 Claude `/v1/models` 格式。
+- [x] Tests pass: `cargo test -p cxc-core proxy`
+- [x] Build succeeds: `cargo check -p cxc-core`
+- [x] Manual check: 检查 `catalog.rs` 输出符合 Codex `openai_models.rs` 必填字段与 Claude `/v1/models` 格式。
 
 **Dependencies:** Task 2
 
@@ -86,9 +86,9 @@
 ---
 
 ### Checkpoint 1: Foundation
-- [ ] `cargo fmt --all -- --check` 通过
-- [ ] `cargo clippy -p cxc-core --all-targets -- -D warnings` 零警告通过
-- [ ] `cargo test -p cxc-core` 全部通过
+- [x] `cargo fmt --all -- --check` 通过
+- [x] `cargo clippy -p cxc-core --all-targets -- -D warnings` 零警告通过
+- [x] `cargo test -p cxc-core` 全部通过
 
 ---
 
