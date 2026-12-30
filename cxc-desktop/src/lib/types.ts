@@ -9,7 +9,6 @@ export type AgentKind =
   | "antigravity";
 
 export type ClaudeAuthMode = "auth_token" | "api_key";
-export type AgyMode = "shared_gateway" | "standalone_gemini";
 export type AgentDetectStatus =
   | "ready"
   | "installed_unconfigured"
@@ -17,6 +16,35 @@ export type AgentDetectStatus =
   | "not_found";
 export type ConfigSource = "env_var" | "default";
 export type ManagedState = "active" | "disconnected" | "drifted";
+
+export const DEFAULT_PROXY_PORT = 52033;
+
+/** 本机代理配置（严禁上传至 Gist）。 */
+export interface ProxyConfig {
+  port: number;
+  token: string;
+  auto_start_wsl_bridge: boolean;
+}
+
+export type WslBridgeStatus =
+  | { kind: "not_applicable" }
+  | { kind: "direct_mirrored" }
+  | { kind: "bridged"; distro: string }
+  | { kind: "unavailable"; reason: string };
+
+export interface ProxyStatusSnapshot {
+  running: boolean;
+  port: number;
+  instance_id: string;
+  error?: string;
+  wsl_bridge: WslBridgeStatus;
+  auto_start_wsl_bridge: boolean;
+}
+
+export interface ConfigActionResponse {
+  config: Config;
+  warnings: string[];
+}
 
 export interface SupplierModel {
   model: string;
@@ -61,7 +89,7 @@ export type GrokWebSearch =
   | { mode: "model"; model: string }
   | { mode: "unset" };
 
-/** 某个 Agent（工具 + 环境）下的一条绑定。 */
+/** 某个 Agent（工具 + 环境）下的一条模型路由绑定。 */
 export interface AgentConfig {
   id: string;
   supplier_id: string;
@@ -69,6 +97,10 @@ export interface AgentConfig {
   key_id?: string;
   protocol: Protocol;
   model: string;
+  /** 暴露给 Agent `/model` 的唯一别名（如 `relay-a/gpt-5`）。 */
+  alias: string;
+  /** 是否启用该模型路由。 */
+  enabled: boolean;
   reasoning_effort?: string;
   plan_reasoning_effort?: string;
   context_length?: string;
@@ -76,13 +108,18 @@ export interface AgentConfig {
   claude_models?: ClaudeModels;
   claude_lock_effort_env?: boolean;
   claude_auth_mode?: ClaudeAuthMode;
+  claude_behaves_as?: string;
   grok_web_search?: GrokWebSearch;
-  agy_mode?: AgyMode;
 }
 
-/** 一个 (工具, 环境) 下保存的绑定与当前使用中的那条。 */
+/** 一个 (工具, 环境) 下保存的路由集合与本机接入状态。 */
 export interface AgentSlot {
-  active?: string | null;
+  /** 本机是否已接入 CXC 本地代理（不参与 Gist 同步）。 */
+  connected: boolean;
+  /** 默认选中的绑定 id。 */
+  default_binding_id?: string | null;
+  /** 仅 Antigravity / agy 槽位使用：限制为 `chat_completions` 或 `genai`。 */
+  antigravity_wire_protocol?: Protocol | null;
   bindings: AgentConfig[];
 }
 
@@ -111,6 +148,7 @@ export interface Config {
   version: number;
   suppliers: Supplier[];
   agents: Agents;
+  proxy: ProxyConfig;
   sync?: SyncConfig;
   migrated_from_v1: boolean;
 }
@@ -166,7 +204,6 @@ export interface AgentCapabilities {
   claude_effort_lock: boolean;
   claude_auth_mode: boolean;
   grok_web_search: boolean;
-  agy_mode: boolean;
 }
 
 export interface ProtocolProbeResult {
@@ -200,6 +237,12 @@ export interface MergeReport {
   suppliers_updated: number;
   bindings_added: number;
   bindings_updated: number;
+}
+
+export interface SyncResponse {
+  config: Config;
+  report: MergeReport;
+  warnings: string[];
 }
 
 export interface UpdateAsset {
@@ -246,6 +289,8 @@ export interface AgentConfigInput {
   key_id?: string;
   protocol: Protocol;
   model: string;
+  alias?: string;
+  enabled?: boolean;
   reasoning_effort?: string;
   plan_reasoning_effort?: string;
   context_length?: string;
@@ -253,8 +298,8 @@ export interface AgentConfigInput {
   claude_models?: ClaudeModels;
   claude_lock_effort_env?: boolean;
   claude_auth_mode?: ClaudeAuthMode;
+  claude_behaves_as?: string;
   grok_web_search?: GrokWebSearch;
-  agy_mode?: AgyMode;
 }
 
 export const AGENT_KINDS: AgentKind[] = [
@@ -306,7 +351,6 @@ export const CAPABILITIES: Record<AgentKind, AgentCapabilities> = {
     claude_effort_lock: false,
     claude_auth_mode: false,
     grok_web_search: false,
-    agy_mode: false,
   },
   claude: {
     protocols: ["messages"],
@@ -318,7 +362,6 @@ export const CAPABILITIES: Record<AgentKind, AgentCapabilities> = {
     claude_effort_lock: true,
     claude_auth_mode: true,
     grok_web_search: false,
-    agy_mode: false,
   },
   grok: {
     protocols: ["chat_completions", "responses", "messages"],
@@ -330,10 +373,9 @@ export const CAPABILITIES: Record<AgentKind, AgentCapabilities> = {
     claude_effort_lock: false,
     claude_auth_mode: false,
     grok_web_search: true,
-    agy_mode: false,
   },
   opencode: {
-    protocols: ["chat_completions", "messages", "responses"],
+    protocols: ["chat_completions", "messages", "responses", "genai"],
     reasoning_effort: true,
     plan_reasoning_effort: false,
     context_length: true,
@@ -342,11 +384,10 @@ export const CAPABILITIES: Record<AgentKind, AgentCapabilities> = {
     claude_effort_lock: false,
     claude_auth_mode: false,
     grok_web_search: false,
-    agy_mode: false,
   },
   agy: {
     protocols: ["chat_completions", "genai"],
-    reasoning_effort: true,
+    reasoning_effort: false,
     plan_reasoning_effort: false,
     context_length: true,
     compact_ratio: false,
@@ -354,7 +395,6 @@ export const CAPABILITIES: Record<AgentKind, AgentCapabilities> = {
     claude_effort_lock: false,
     claude_auth_mode: false,
     grok_web_search: false,
-    agy_mode: true,
   },
   antigravity: {
     protocols: ["chat_completions", "genai"],
@@ -366,7 +406,6 @@ export const CAPABILITIES: Record<AgentKind, AgentCapabilities> = {
     claude_effort_lock: false,
     claude_auth_mode: false,
     grok_web_search: false,
-    agy_mode: false,
   },
 };
 
@@ -375,7 +414,7 @@ export const REASONING_OPTIONS: Record<AgentKind, string[]> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
   grok: ["minimal", "low", "medium", "high", "xhigh", "max"],
   opencode: ["minimal", "low", "medium", "high", "xhigh"],
-  agy: ["none", "low", "medium", "high", "xhigh", "max"],
+  agy: [],
   antigravity: [],
 };
 
@@ -401,15 +440,92 @@ export function slotOf(
   return config.agents[kind]?.[env] ?? undefined;
 }
 
-/** 当前使用中的绑定。`active` 指向不存在的 id 时视为没有。 */
-export function activeBinding(
+/** 槽位当前默认的启用绑定。 */
+export function defaultBinding(
   config: Config,
   kind: AgentKind,
   env: Env,
 ): AgentConfig | undefined {
   const slot = slotOf(config, kind, env);
-  if (!slot?.active) return undefined;
-  return slot.bindings.find((binding) => binding.id === slot.active);
+  if (!slot) return undefined;
+  if (slot.default_binding_id) {
+    const matched = slot.bindings.find(
+      (binding) => binding.id === slot.default_binding_id && binding.enabled,
+    );
+    if (matched) return matched;
+  }
+  return slot.bindings.find((binding) => binding.enabled);
+}
+
+/** 生成供应商短标识（与 Rust `supplier_slug` 规则一致）。 */
+export function supplierSlug(name: string, supplierId: string): string {
+  let slug = "";
+  let prevDash = false;
+  for (const ch of name.trim()) {
+    if (/[a-zA-Z0-9]/.test(ch)) {
+      slug += ch.toLowerCase();
+      prevDash = false;
+    } else if ((ch === "-" || ch === "_" || /\s/.test(ch)) && slug && !prevDash) {
+      slug += "-";
+      prevDash = true;
+    }
+  }
+  slug = slug.replace(/^-+|-+$/g, "");
+  if (!slug) {
+    return `s-${supplierId.slice(0, 6)}`;
+  }
+  return slug;
+}
+
+/** 默认模型别名：`<supplier_slug>/<model>`。 */
+export function defaultAlias(supplier: Supplier | undefined, model: string): string {
+  const trimmed = model.trim();
+  if (!supplier || !trimmed) return trimmed;
+  return `${supplierSlug(supplier.name, supplier.id)}/${trimmed}`;
+}
+
+/** 前端实时校验模型别名（返回错误文案；合法时返回 `null`）。 */
+export function validateAlias(raw: string): string | null {
+  const alias = raw.trim();
+  if (!alias) return "别名不能为空";
+  if ([...alias].length > 128) return "别名长度不能超过 128 个字符";
+  if (/\s/.test(alias)) return "别名不能包含空白字符";
+  if (alias.includes("#") || alias.includes(":")) return "别名不能包含 # 或 :";
+  if (alias.startsWith("/") || alias.endsWith("/")) return "别名不能以 / 开头或结尾";
+  if ((alias.match(/\//g)?.length ?? 0) > 1) return "别名最多允许包含一个 /";
+  return null;
+}
+
+/** 掩码展示本地 Token，避免界面直出完整敏感凭据。 */
+export function maskToken(token: string): string {
+  const trimmed = token.trim();
+  if (!trimmed) return "—";
+  if (trimmed.length <= 16) return "••••••••";
+  return `${trimmed.slice(0, 12)}••••${trimmed.slice(-4)}`;
+}
+
+/** 生成对应 Agent 槽位接入的本地代理 URL。 */
+export function agentProxyUrl(
+  kind: AgentKind,
+  env: Env,
+  port: number,
+  wireProtocol?: Protocol | null,
+): string {
+  const base = `http://127.0.0.1:${port}`;
+  switch (kind) {
+    case "codex":
+      return `${base}/a/codex/${env}/v1`;
+    case "claude":
+      return `${base}/a/claude/${env}`;
+    case "antigravity":
+    case "agy":
+      return wireProtocol === "genai"
+        ? `${base}/a/antigravity/${env}/genai`
+        : `${base}/a/antigravity/${env}/openai/v1`;
+    case "opencode":
+    case "grok":
+      return `${base}/a/${kind}/${env}/chat/v1`;
+  }
 }
 
 export function emptyAgents(): Agents {

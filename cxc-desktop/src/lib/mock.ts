@@ -12,13 +12,23 @@ import type {
   ModelTestOutcome,
   ProbeReport,
   Protocol,
+  ProxyStatusSnapshot,
   Supplier,
   SupplierInput,
   SupplierKey,
   SupplierKeyInput,
   SyncConfig,
 } from "./types";
-import { AGENT_KINDS, ENVS, effectiveKey } from "./types";
+import {
+  AGENT_KINDS,
+  DEFAULT_PROXY_PORT,
+  ENVS,
+  agentProxyUrl,
+  defaultAlias,
+  effectiveKey,
+  maskToken,
+  validateAlias,
+} from "./types";
 
 function mockDefaultDir(kind: AgentKind, env: Env): string {
   if (env === "windows") {
@@ -45,11 +55,28 @@ function mockDefaultDir(kind: AgentKind, env: Env): string {
   }
 }
 
-const STORAGE_KEY = "cxc-mock-config";
+const STORAGE_KEY = "cxc-mock-config-v6";
+const AUTOSTART_KEY = "cxc-mock-autostart";
+
+function generateMockToken(): string {
+  return (
+    "cxc_local_" +
+    Array.from({ length: 32 }, () =>
+      Math.floor(Math.random() * 256)
+        .toString(16)
+        .padStart(2, "0"),
+    ).join("")
+  );
+}
 
 function seed(): Config {
   return {
-    version: 5,
+    version: 6,
+    proxy: {
+      port: DEFAULT_PROXY_PORT,
+      token: generateMockToken(),
+      auto_start_wsl_bridge: true,
+    },
     suppliers: [
       {
         id: "a1b2c3d4e5f60718",
@@ -69,7 +96,7 @@ function seed(): Config {
           },
         ],
         default_key_id: "key-or-1",
-        protocols: ["chat_completions", "messages", "genai"],
+        protocols: ["chat_completions", "responses", "messages", "genai"],
         remark: "主力中转，覆盖 Claude 与通用模型",
         last_probe: new Date().toISOString(),
         models: [
@@ -82,7 +109,7 @@ function seed(): Config {
           },
           {
             model: "openai/gpt-5",
-            protocols: ["chat_completions"],
+            protocols: ["chat_completions", "responses"],
             last_test: new Date().toISOString(),
             latency_ms: 640,
             last_ok: true,
@@ -92,6 +119,13 @@ function seed(): Config {
             protocols: ["chat_completions"],
             last_test: new Date().toISOString(),
             latency_ms: 520,
+            last_ok: true,
+          },
+          {
+            model: "gemini-4-neon",
+            protocols: ["chat_completions", "genai"],
+            last_test: new Date().toISOString(),
+            latency_ms: 480,
             last_ok: true,
           },
           {
@@ -158,13 +192,16 @@ function seed(): Config {
     agents: {
       codex: {
         wsl: {
-          active: "bind-codex-1",
+          connected: true,
+          default_binding_id: "bind-codex-1",
           bindings: [
             {
               id: "bind-codex-1",
               supplier_id: "b2c3d4e5f6071829",
               protocol: "responses",
               model: "gpt-5",
+              alias: "codex-relay/gpt-5",
+              enabled: true,
               reasoning_effort: "high",
               plan_reasoning_effort: "xhigh",
               context_length: "200k",
@@ -173,20 +210,25 @@ function seed(): Config {
             {
               id: "bind-codex-2",
               supplier_id: "a1b2c3d4e5f60718",
-              protocol: "chat_completions",
+              protocol: "responses",
               model: "openai/gpt-5",
+              alias: "openrouter/gpt-5",
+              enabled: true,
               reasoning_effort: "medium",
             },
           ],
         },
         windows: {
-          active: "bind-codex-3",
+          connected: false,
+          default_binding_id: "bind-codex-3",
           bindings: [
             {
               id: "bind-codex-3",
               supplier_id: "b2c3d4e5f6071829",
               protocol: "responses",
               model: "gpt-5-mini",
+              alias: "codex-relay/gpt-5-mini",
+              enabled: true,
               reasoning_effort: "medium",
               context_length: "200k",
               compact_ratio: 80,
@@ -196,52 +238,48 @@ function seed(): Config {
       },
       claude: {
         wsl: {
-          active: "bind-claude-1",
+          connected: true,
+          default_binding_id: "bind-claude-1",
           bindings: [
             {
               id: "bind-claude-1",
               supplier_id: "c3d4e5f60718293a",
               protocol: "messages",
               model: "claude-sonnet-4-5",
+              alias: "anthropic/sonnet-4-5",
+              enabled: true,
               reasoning_effort: "high",
               context_length: "1m",
               compact_ratio: 85,
-              claude_models: {
-                opus: "claude-opus-4-5",
-                haiku: "claude-haiku-4-5",
-              },
+              claude_behaves_as: "claude-sonnet-4-6",
             },
           ],
         },
       },
       grok: {
         wsl: {
-          active: "bind-grok-1",
+          connected: false,
+          default_binding_id: "bind-grok-1",
           bindings: [
             {
               id: "bind-grok-1",
               supplier_id: "a1b2c3d4e5f60718",
               protocol: "chat_completions",
               model: "x-ai/grok-4.5",
+              alias: "openrouter/grok-4.5",
+              enabled: true,
               reasoning_effort: "high",
               context_length: "500k",
               compact_ratio: 75,
               grok_web_search: { mode: "follow" },
-            },
-            {
-              id: "bind-grok-2",
-              supplier_id: "a1b2c3d4e5f60718",
-              protocol: "chat_completions",
-              model: "openai/gpt-5",
-              reasoning_effort: "minimal",
-              context_length: "200k",
             },
           ],
         },
       },
       opencode: {
         wsl: {
-          active: "bind-opencode-1",
+          connected: false,
+          default_binding_id: "bind-opencode-1",
           bindings: [
             {
               id: "bind-opencode-1",
@@ -249,6 +287,8 @@ function seed(): Config {
               key_id: "key-or-2",
               protocol: "chat_completions",
               model: "openai/gpt-5",
+              alias: "openrouter/gpt-5",
+              enabled: true,
               reasoning_effort: "medium",
               context_length: "200k",
               compact_ratio: 80,
@@ -258,29 +298,35 @@ function seed(): Config {
       },
       agy: {
         wsl: {
-          active: "bind-agy-1",
+          connected: false,
+          default_binding_id: "bind-agy-1",
+          antigravity_wire_protocol: "chat_completions",
           bindings: [
             {
               id: "bind-agy-1",
               supplier_id: "a1b2c3d4e5f60718",
-              protocol: "genai",
+              protocol: "chat_completions",
               model: "gemini-4-neon",
-              reasoning_effort: "high",
+              alias: "openrouter/gemini-4-neon",
+              enabled: true,
               context_length: "1m",
-              agy_mode: "shared_gateway",
             },
           ],
         },
       },
       antigravity: {
         windows: {
-          active: "bind-ag-app-1",
+          connected: false,
+          default_binding_id: "bind-ag-app-1",
+          antigravity_wire_protocol: "chat_completions",
           bindings: [
             {
               id: "bind-ag-app-1",
               supplier_id: "a1b2c3d4e5f60718",
               protocol: "chat_completions",
               model: "gemini-4-neon",
+              alias: "openrouter/gemini-4-neon",
+              enabled: true,
               context_length: "1m",
             },
           ],
@@ -296,7 +342,7 @@ function load(): Config {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Config;
-      if (parsed.version === 5) return parsed;
+      if (parsed.version === 6 && parsed.proxy) return parsed;
     }
   } catch {
     // ignore
@@ -322,7 +368,7 @@ function id(): string {
   ).join("");
 }
 
-function delay(ms = 450) {
+function delay(ms = 350) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
@@ -347,7 +393,7 @@ function references(config: Config, supplierId: string): string[] {
         (binding) => binding.supplier_id === supplierId,
       ),
     ),
-  ).map((kind) => kind);
+  );
 }
 
 function probeReport(supplier: Supplier): ProbeReport {
@@ -378,16 +424,41 @@ function normalizeClaudeModels(models?: ClaudeModels): ClaudeModels | undefined 
 
 const mockDriftedKeys = new Set<string>(["codex:wsl"]);
 
+function mockProxyStatus(config: Config): ProxyStatusSnapshot {
+  return {
+    running: true,
+    port: config.proxy.port,
+    instance_id: "mock-instance-id",
+    wsl_bridge: config.proxy.auto_start_wsl_bridge
+      ? { kind: "direct_mirrored" }
+      : { kind: "unavailable", reason: "已关闭自动桥接" },
+    auto_start_wsl_bridge: config.proxy.auto_start_wsl_bridge,
+  };
+}
+
 function normalizeWebSearch(policy?: GrokWebSearch): GrokWebSearch | undefined {
   if (!policy) return undefined;
   if (policy.mode === "model" && !policy.model.trim()) return undefined;
   return policy;
 }
 
+function reconcileDefault(slot: {
+  default_binding_id?: string | null;
+  bindings: AgentConfig[];
+}) {
+  const valid =
+    slot.default_binding_id &&
+    slot.bindings.some((b) => b.id === slot.default_binding_id && b.enabled);
+  if (!valid) {
+    slot.default_binding_id = slot.bindings.find((b) => b.enabled)?.id ?? null;
+  }
+}
+
 function buildConfig(
   config: Config,
   input: AgentConfigInput,
-  id: string,
+  bindingId: string,
+  existingAliases: string[],
 ): AgentConfig {
   const supplier = supplierOf(config, input.supplier_id);
   if (!supplier.protocols.includes(input.protocol)) {
@@ -395,12 +466,28 @@ function buildConfig(
   }
   const model = input.model.trim();
   if (!model) throw new Error("模型不能为空");
+
+  let alias = input.alias?.trim() || defaultAlias(supplier, model);
+  const aliasError = validateAlias(alias);
+  if (aliasError) throw new Error(aliasError);
+  if (input.alias?.trim()) {
+    if (existingAliases.includes(alias)) {
+      throw new Error(`模型别名已存在：${alias}`);
+    }
+  } else if (existingAliases.includes(alias)) {
+    let n = 2;
+    while (existingAliases.includes(`${alias}-${n}`)) n += 1;
+    alias = `${alias}-${n}`;
+  }
+
   return {
-    id,
+    id: bindingId,
     supplier_id: input.supplier_id,
     key_id: input.key_id,
     protocol: input.protocol,
     model,
+    alias,
+    enabled: input.enabled ?? true,
     reasoning_effort: input.reasoning_effort || undefined,
     plan_reasoning_effort: input.plan_reasoning_effort || undefined,
     context_length: input.context_length?.trim() || undefined,
@@ -408,8 +495,8 @@ function buildConfig(
     claude_models: normalizeClaudeModels(input.claude_models),
     claude_lock_effort_env: input.claude_lock_effort_env || undefined,
     claude_auth_mode: input.claude_auth_mode || undefined,
+    claude_behaves_as: input.claude_behaves_as?.trim() || undefined,
     grok_web_search: normalizeWebSearch(input.grok_web_search),
-    agy_mode: input.agy_mode || undefined,
   };
 }
 
@@ -444,12 +531,19 @@ function resolveDefaultKeyId(
   keys: SupplierKey[],
   requested?: string,
 ): string | undefined {
-  return (
-    keys.find((key) => key.id === requested)?.id ?? keys[0]?.id
-  );
+  return keys.find((key) => key.id === requested)?.id ?? keys[0]?.id;
 }
 
-const VENDORS = ["openai", "anthropic", "google", "meta-llama", "mistralai", "x-ai", "qwen", "deepseek"];
+const VENDORS = [
+  "openai",
+  "anthropic",
+  "google",
+  "meta-llama",
+  "mistralai",
+  "x-ai",
+  "qwen",
+  "deepseek",
+];
 const FAMILIES = [
   "gpt-5",
   "gpt-5-mini",
@@ -466,7 +560,6 @@ const FAMILIES = [
   "deepseek-v4",
 ];
 
-/** 演示用的模型目录：openrouter 这类中转站有上百个模型。 */
 function modelCatalog(supplier: Supplier): string[] {
   if (supplier.name === "openrouter") {
     const list: string[] = [];
@@ -506,6 +599,44 @@ export async function mockInvoke<T>(
     case "get_path_env":
       return "/home/leezi/.local/bin:/home/leezi/.grok/bin:/usr/local/bin:/usr/bin:/bin" as T;
 
+    case "get_proxy_status":
+      return mockProxyStatus(config) as T;
+
+    case "save_proxy_port": {
+      const port = Number(payload.port);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+        throw new Error("代理端口必须为 1024–65535 之间的整数");
+      }
+      config.proxy.port = port;
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "reset_proxy_token": {
+      config.proxy.token = generateMockToken();
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "set_wsl_bridge_enabled": {
+      config.proxy.auto_start_wsl_bridge = Boolean(payload.enabled);
+      save(config);
+      return mockProxyStatus(config) as T;
+    }
+
+    case "reprobe_wsl_bridge":
+      await delay(300);
+      return mockProxyStatus(config) as T;
+
+    case "get_autostart_enabled":
+      return (localStorage.getItem(AUTOSTART_KEY) === "1") as T;
+
+    case "set_autostart_enabled": {
+      const enabled = Boolean(payload.enabled);
+      localStorage.setItem(AUTOSTART_KEY, enabled ? "1" : "0");
+      return enabled as T;
+    }
+
     case "detect_agents": {
       const detected: DetectedAgent[] = [];
       for (const env of ENVS) {
@@ -523,11 +654,13 @@ export async function mockInvoke<T>(
                   ? "config.json"
                   : "settings.json";
           const slot = config.agents[kind]?.[env];
-          const hasActive = Boolean(slot?.active);
-          const isDrifted = mockDriftedKeys.has(`${kind}:${env}`) && hasActive;
+          const isConnected = Boolean(slot?.connected);
+          const isDrifted = mockDriftedKeys.has(`${kind}:${env}`) && isConnected;
           const warnings: string[] = [];
-          if (kind === "codex" && env === "wsl") {
-            warnings.push("检测到外部顶层 openai_base_url 字段，可能覆盖当前中转站配置");
+          if (kind === "claude") {
+            warnings.push(
+              "Claude Desktop 会忽略 CLI modelPicker，请使用下方快捷复制按钮粘贴本地代理 URL 与 Token。",
+            );
           }
           if (kind === "agy" || kind === "antigravity") {
             warnings.push(
@@ -566,11 +699,11 @@ export async function mockInvoke<T>(
             configured: !isUninstalled,
             managed_state: isDrifted
               ? "drifted"
-              : hasActive
+              : isConnected
                 ? "active"
                 : "disconnected",
             drift_reason: isDrifted
-              ? "model_provider 已变更为 \"magpie\"（预期 cxc-b2c3d4e5）"
+              ? "model_provider 已变更为 \"other\"（预期 \"cxc\"）"
               : undefined,
             warnings,
           });
@@ -579,48 +712,66 @@ export async function mockInvoke<T>(
       return detected as T;
     }
 
-    case "disconnect_agent": {
+    case "connect_agent": {
       await delay(200);
       const kind = agentKey(payload.agent as string);
       const env = envKey(payload.env as string);
       const slot = config.agents[kind]?.[env];
-      if (slot) slot.active = null;
+      if (!slot || !slot.bindings.some((b) => b.enabled)) {
+        throw new Error("没有已启用的模型绑定，请先添加并启用至少一条模型");
+      }
+      slot.connected = true;
+      reconcileDefault(slot);
       mockDriftedKeys.delete(`${kind}:${env}`);
       save(config);
       return clone(config) as T;
     }
 
-    case "preview_binding_apply": {
+    case "disconnect_agent": {
+      await delay(200);
       const kind = agentKey(payload.agent as string);
       const env = envKey(payload.env as string);
-      const bindingId = payload.id as string;
-      const binding = config.agents[kind]?.[env]?.bindings.find(
-        (b) => b.id === bindingId,
-      );
-      if (!binding) throw new Error("绑定不存在");
-      const supplier = supplierOf(config, binding.supplier_id);
-      const key = effectiveKey(supplier, binding.key_id);
-      const masked = key?.api_key
-        ? `${key.api_key.slice(0, 4)}…${key.api_key.slice(-4)}`
-        : "";
+      const slot = config.agents[kind]?.[env];
+      if (slot) slot.connected = false;
+      mockDriftedKeys.delete(`${kind}:${env}`);
+      save(config);
+      return clone(config) as T;
+    }
+
+    case "preview_agent_apply": {
+      const kind = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const slot = config.agents[kind]?.[env];
+      if (!slot || !slot.bindings.some((b) => b.enabled)) {
+        throw new Error("没有已启用的模型绑定，请先添加并启用至少一条模型");
+      }
+      const enabled = slot.bindings.filter((b) => b.enabled);
+      const def =
+        enabled.find((b) => b.id === slot.default_binding_id) ?? enabled[0];
       const sep = env === "windows" ? "\\" : "/";
+      const proxyUrl = agentProxyUrl(
+        kind,
+        env,
+        config.proxy.port,
+        slot.antigravity_wire_protocol,
+      );
       const preview: ApplyPreview = {
         files: [
           {
             path: `${mockDefaultDir(kind, env)}${sep}${kind === "codex" || kind === "grok" ? "config.toml" : kind === "opencode" ? "opencode.jsonc" : kind === "antigravity" ? "config.json" : "settings.json"}`,
             exists: true,
             changes: [
-              { key: "model", value: binding.model },
-              { key: "base_url", value: supplier.base_url },
-              { key: "protocol", value: binding.protocol },
-              { key: "api_key", value: masked },
+              { key: "proxy_url", value: proxyUrl },
+              { key: "default_model", value: def.alias },
+              { key: "models", value: enabled.map((b) => b.alias).join(", ") },
+              { key: "local_token", value: maskToken(config.proxy.token) },
             ],
           },
         ],
         notes:
           kind === "agy" || kind === "antigravity"
             ? ["此配置为 Antigravity 桌面端与 agy CLI 共享 ~/.gemini/config/config.json"]
-            : [],
+            : ["仅写入 CXC 本机代理地址与脱敏本地 Token，绝不含真实上游 API Key。"],
       };
       return preview as T;
     }
@@ -650,24 +801,6 @@ export async function mockInvoke<T>(
       const supplier = supplierOf(config, payload.id as string);
       const input = payload.input as SupplierInput;
       const keys = resolveKeys(supplier.keys, input.keys);
-      const removed = supplier.keys.filter(
-        (key) => !keys.some((next) => next.id === key.id),
-      );
-      for (const key of removed) {
-        const users = AGENT_KINDS.filter((kind) =>
-          ENVS.some((env) =>
-            (config.agents[kind]?.[env]?.bindings ?? []).some(
-              (binding) =>
-                binding.supplier_id === supplier.id && binding.key_id === key.id,
-            ),
-          ),
-        );
-        if (users.length) {
-          throw new Error(
-            `账号「${key.name}」仍被以下 Agent 的绑定引用：${users.join("、")}`,
-          );
-        }
-      }
       supplier.name = input.name.trim();
       supplier.base_url = input.base_url.trim();
       supplier.keys = keys;
@@ -675,7 +808,7 @@ export async function mockInvoke<T>(
       supplier.remark = input.remark?.trim() || undefined;
       if (input.protocols) supplier.protocols = input.protocols;
       save(config);
-      return clone(config) as T;
+      return { config: clone(config), warnings: [] } as T;
     }
 
     case "delete_supplier": {
@@ -684,13 +817,15 @@ export async function mockInvoke<T>(
       if (refs.length) {
         throw new Error(`供应商仍被以下 Agent 引用：${refs.join("、")}`);
       }
-      config.suppliers = config.suppliers.filter((supplier) => supplier.id !== supplierId);
+      config.suppliers = config.suppliers.filter(
+        (supplier) => supplier.id !== supplierId,
+      );
       save(config);
-      return clone(config) as T;
+      return { config: clone(config), warnings: [] } as T;
     }
 
     case "probe_supplier": {
-      await delay(900);
+      await delay(700);
       const supplier = supplierOf(config, payload.id as string);
       const report = probeReport(supplier);
       supplier.protocols = report.protocols;
@@ -700,20 +835,23 @@ export async function mockInvoke<T>(
     }
 
     case "fetch_supplier_models": {
-      await delay(700);
+      await delay(500);
       const supplier = supplierOf(config, payload.id as string);
       const models = modelCatalog(supplier);
       const previous = supplier.models;
       supplier.models = models.map(
         (model) =>
-          previous.find((entry) => entry.model === model) ?? { model, protocols: [] },
+          previous.find((entry) => entry.model === model) ?? {
+            model,
+            protocols: [],
+          },
       );
       save(config);
       return { config: clone(config), models } as T;
     }
 
     case "test_supplier_model": {
-      await delay(800);
+      await delay(600);
       const supplier = supplierOf(config, payload.id as string);
       const model = payload.model as string;
       const protocol = payload.protocol as Protocol;
@@ -742,13 +880,15 @@ export async function mockInvoke<T>(
     }
 
     case "test_supplier_models": {
-      await delay(1400);
+      await delay(1000);
       const supplier = supplierOf(config, payload.id as string);
       const account = effectiveKey(supplier, payload.keyId as string | undefined);
       if (!account) throw new Error("中转站没有可用账号");
       const outcomes: ModelTestOutcome[] = [];
       for (const entry of supplier.models) {
-        const protocols = entry.protocols.length ? entry.protocols : supplier.protocols;
+        const protocols = entry.protocols.length
+          ? entry.protocols
+          : supplier.protocols;
         for (const protocol of protocols) {
           const ok = !entry.model.toLowerCase().includes("bad");
           const result = {
@@ -773,14 +913,25 @@ export async function mockInvoke<T>(
       const agent = agentKey(payload.agent as string);
       const env = envKey(payload.env as string);
       const input = payload.input as AgentConfigInput;
-      const activate = Boolean(payload.activate);
-      const built = buildConfig(config, input, `bind-${id().slice(0, 8)}`);
-      const slot = config.agents[agent]?.[env] ?? { bindings: [] };
-      slot.bindings = [...(slot.bindings ?? []), built];
-      if (activate) slot.active = built.id;
+      const setDefault = Boolean(payload.setDefault);
+      const slot = config.agents[agent]?.[env] ?? {
+        connected: false,
+        bindings: [],
+      };
+      const existingAliases = slot.bindings.map((b) => b.alias);
+      const built = buildConfig(
+        config,
+        input,
+        `bind-${id().slice(0, 8)}`,
+        existingAliases,
+      );
+      slot.bindings = [...slot.bindings, built];
+      if (built.enabled && (setDefault || !slot.default_binding_id)) {
+        slot.default_binding_id = built.id;
+      }
       config.agents[agent] = { ...config.agents[agent], [env]: slot };
       save(config);
-      return clone(config) as T;
+      return { config: clone(config), warnings: [] } as T;
     }
 
     case "edit_binding": {
@@ -792,10 +943,13 @@ export async function mockInvoke<T>(
       if (!slot) throw new Error("绑定不存在");
       const index = slot.bindings.findIndex((item) => item.id === bindingId);
       if (index < 0) throw new Error("绑定不存在");
-      const built = buildConfig(config, input, bindingId);
-      slot.bindings[index] = built;
+      const existingAliases = slot.bindings
+        .filter((b) => b.id !== bindingId)
+        .map((b) => b.alias);
+      slot.bindings[index] = buildConfig(config, input, bindingId, existingAliases);
+      reconcileDefault(slot);
       save(config);
-      return clone(config) as T;
+      return { config: clone(config), warnings: [] } as T;
     }
 
     case "delete_binding": {
@@ -804,44 +958,71 @@ export async function mockInvoke<T>(
       const bindingId = payload.id as string;
       const slot = config.agents[agent]?.[env];
       if (!slot) throw new Error("绑定不存在");
-      if (slot.active === bindingId) {
-        throw new Error("这条绑定正在使用中，请先启用别的绑定再删除");
-      }
       slot.bindings = slot.bindings.filter((item) => item.id !== bindingId);
+      reconcileDefault(slot);
       save(config);
-      return clone(config) as T;
+      return { config: clone(config), warnings: [] } as T;
     }
 
-    case "activate_binding": {
+    case "set_default_binding": {
       const agent = agentKey(payload.agent as string);
       const env = envKey(payload.env as string);
       const bindingId = payload.id as string;
       const slot = config.agents[agent]?.[env];
-      if (!slot?.bindings.some((item) => item.id === bindingId)) {
-        throw new Error("绑定不存在");
-      }
-      slot.active = bindingId;
-      mockDriftedKeys.delete(`${agent}:${env}`);
+      const target = slot?.bindings.find((item) => item.id === bindingId);
+      if (!slot || !target) throw new Error("绑定不存在");
+      if (!target.enabled) throw new Error("该绑定已禁用，无法设为默认模型");
+      slot.default_binding_id = bindingId;
       save(config);
-      return clone(config) as T;
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "set_binding_enabled": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const bindingId = payload.id as string;
+      const enabled = Boolean(payload.enabled);
+      const slot = config.agents[agent]?.[env];
+      const target = slot?.bindings.find((item) => item.id === bindingId);
+      if (!slot || !target) throw new Error("绑定不存在");
+      target.enabled = enabled;
+      reconcileDefault(slot);
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "set_antigravity_wire_protocol": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const protocol = payload.protocol as Protocol;
+      const slot = config.agents[agent]?.[env] ?? {
+        connected: false,
+        bindings: [],
+      };
+      slot.antigravity_wire_protocol = protocol;
+      config.agents[agent] = { ...config.agents[agent], [env]: slot };
+      const partner: AgentKind = agent === "antigravity" ? "agy" : "antigravity";
+      const partnerSlot = config.agents[partner]?.[env];
+      if (partnerSlot) partnerSlot.antigravity_wire_protocol = protocol;
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
     }
 
     case "rewrite_agent": {
-      await delay(300);
+      await delay(250);
       const agent = agentKey(payload.agent as string);
       const env = envKey(payload.env as string);
       mockDriftedKeys.delete(`${agent}:${env}`);
       return clone(config) as T;
     }
 
-    case "get_sync_config": {
+    case "get_sync_config":
       return (config.sync ?? {
         gist_token: "",
         gist_id: "",
         secret_key: undefined,
         last_synced_at: undefined,
       }) as T;
-    }
 
     case "save_sync_config": {
       config.sync = payload.sync as SyncConfig;
@@ -850,13 +1031,13 @@ export async function mockInvoke<T>(
     }
 
     case "test_gist_connection":
-      await delay(600);
+      await delay(500);
       return "demo-user" as T;
 
     case "sync_push":
     case "sync_pull":
     case "sync_merge": {
-      await delay(800);
+      await delay(600);
       const report: MergeReport = {
         suppliers_added: 0,
         suppliers_updated: config.suppliers.length,
@@ -865,37 +1046,22 @@ export async function mockInvoke<T>(
       };
       if (config.sync) config.sync.last_synced_at = new Date().toISOString();
       save(config);
-      return { config: clone(config), report } as T;
+      return { config: clone(config), report, warnings: [] } as T;
     }
 
     case "get_app_version":
-      return "0.1.0" as T;
+      return "1.0.0" as T;
 
     case "check_update": {
-      await delay(700);
-      const notes = [
-        "## CXC 1.0.2",
-        "",
-        "### 新增",
-        "",
-        "- 中转站编辑时支持一键复制 Key。",
-        "- 设置页新增更新说明弹窗，可直接下载对应平台的安装包。",
-        "",
-        "### 修复",
-        "",
-        "- 修复设置页滚动条没有贴住弹窗右边缘。",
-        "- 修复检查更新在发布标签带 `cxc-desktop-v` 前缀时始终判定为最新版本。",
-      ].join("\n");
+      await delay(500);
       return {
-        current_version: "0.1.0",
-        latest_version: "1.0.2",
-        has_update: true,
-        release_name: "CXC 1.0.2",
-        release_url: "https://github.com/zhang3say/cxc/releases/tag/cxc-desktop-v1.0.2",
-        release_notes: notes,
-        published_at: "2026-11-05T02:30:00Z",
-        download_url:
-          "https://github.com/zhang3say/cxc/releases/download/cxc-desktop-v1.0.2/CXC_1.0.2_x64-setup.exe",
+        current_version: "1.0.0",
+        latest_version: "1.0.0",
+        has_update: false,
+        release_name: "CXC 1.0.0",
+        release_url: "https://github.com/zhang3say/cxc/releases/latest",
+        release_notes: "",
+        published_at: "2026-12-30T00:00:00Z",
         assets: [],
       } as T;
     }
