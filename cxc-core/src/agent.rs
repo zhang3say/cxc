@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 use thiserror::Error;
 
 use crate::config::{Config, Env};
@@ -495,85 +494,6 @@ impl Agents {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-pub struct EnvDirs {
-    #[serde(default)]
-    pub wsl: String,
-    #[serde(default)]
-    pub windows: String,
-}
-
-impl EnvDirs {
-    pub fn get(&self, env: Env) -> Option<&Path> {
-        let value = match env {
-            Env::Wsl => &self.wsl,
-            Env::Windows => &self.windows,
-        };
-        let value = value.trim();
-        if value.is_empty() {
-            None
-        } else {
-            Some(Path::new(value))
-        }
-    }
-
-    pub fn set(&mut self, env: Env, value: String) {
-        let value = value.trim().to_string();
-        match env {
-            Env::Wsl => self.wsl = value,
-            Env::Windows => self.windows = value,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-pub struct CustomDirs {
-    #[serde(default)]
-    pub codex: EnvDirs,
-    #[serde(default)]
-    pub claude: EnvDirs,
-    #[serde(default)]
-    pub grok: EnvDirs,
-    #[serde(default)]
-    pub opencode: EnvDirs,
-    #[serde(default)]
-    pub agy: EnvDirs,
-    #[serde(default)]
-    pub antigravity: EnvDirs,
-}
-
-impl CustomDirs {
-    pub fn dirs(&self, kind: AgentKind) -> &EnvDirs {
-        match kind {
-            AgentKind::Codex => &self.codex,
-            AgentKind::Claude => &self.claude,
-            AgentKind::Grok => &self.grok,
-            AgentKind::OpenCode => &self.opencode,
-            AgentKind::Agy => &self.agy,
-            AgentKind::Antigravity => &self.antigravity,
-        }
-    }
-
-    pub fn dirs_mut(&mut self, kind: AgentKind) -> &mut EnvDirs {
-        match kind {
-            AgentKind::Codex => &mut self.codex,
-            AgentKind::Claude => &mut self.claude,
-            AgentKind::Grok => &mut self.grok,
-            AgentKind::OpenCode => &mut self.opencode,
-            AgentKind::Agy => &mut self.agy,
-            AgentKind::Antigravity => &mut self.antigravity,
-        }
-    }
-
-    pub fn get(&self, kind: AgentKind, env: Env) -> Option<&Path> {
-        self.dirs(kind).get(env)
-    }
-
-    pub fn set(&mut self, kind: AgentKind, env: Env, value: String) {
-        self.dirs_mut(kind).set(env, value);
-    }
-}
-
 #[derive(Error, Debug)]
 pub enum AgentError {
     #[error("Agent 不存在：{0}")]
@@ -738,7 +658,7 @@ pub fn disconnect_agent(
     adapter: &dyn AgentAdapter,
 ) -> Result<(), AgentError> {
     adapter
-        .disconnect(cfg.custom_dirs.get(kind, env), env)
+        .disconnect(None, env)
         .map_err(|error| AgentError::Write(error.to_string()))?;
     if let Some(slot) = cfg.agent_mut(kind).get_mut(env) {
         slot.active = None;
@@ -766,7 +686,7 @@ pub fn preview_binding(
     let key = crate::supplier::effective_key(supplier, binding.key_id.as_deref())
         .ok_or(AgentError::NoKey)?;
     adapter
-        .preview_apply(supplier, key, binding, cfg.custom_dirs.get(kind, env), env)
+        .preview_apply(supplier, key, binding, None, env)
         .map_err(|error| AgentError::Write(error.to_string()))
 }
 
@@ -784,7 +704,7 @@ fn apply_binding(
     let key = crate::supplier::effective_key(supplier, binding.key_id.as_deref())
         .ok_or(AgentError::NoKey)?;
     adapter
-        .apply(supplier, key, binding, cfg.custom_dirs.get(kind, env), env)
+        .apply(supplier, key, binding, None, env)
         .map_err(|error| AgentError::Write(error.to_string()))
 }
 
@@ -989,7 +909,7 @@ pub fn connectivity_model(model: &str, is_claude: bool) -> String {
 mod tests {
     use super::*;
     use crate::supplier::{SupplierInput, add_supplier};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn supplier(cfg: &mut Config, protocols: Vec<Protocol>) -> Supplier {
         add_supplier(

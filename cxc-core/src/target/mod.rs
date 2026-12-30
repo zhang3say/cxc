@@ -36,7 +36,7 @@ pub enum TargetError {
     },
     #[error("找不到用户家目录")]
     NoHomeDir,
-    #[error("找不到 {agent} 在 {env} 环境下的配置目录：{path}\n\n建议：在设置里填写自定义目录")]
+    #[error("找不到 {agent} 在 {env} 环境下的配置目录：{path}")]
     ConfigDirNotFound {
         agent: &'static str,
         env: &'static str,
@@ -103,22 +103,22 @@ pub fn adapter_for(kind: AgentKind) -> Box<dyn AgentAdapter> {
 }
 
 /// 解析 agent 在指定环境下的配置目录。
-/// 优先级：自定义目录 > 官方环境变量（宿主环境） > 平台默认目录。
+/// 优先级：官方环境变量（宿主环境） > 平台默认目录；`dir_override` 仅用于内部测试与共享目录定位。
 pub fn resolve_config_dir(
     kind: AgentKind,
     env: Env,
-    custom_dir: Option<&Path>,
+    dir_override: Option<&Path>,
 ) -> Result<PathBuf, TargetError> {
-    resolve_config_dir_with_source(kind, env, custom_dir).map(|(path, _, _)| path)
+    resolve_config_dir_with_source(kind, env, dir_override).map(|(path, _, _)| path)
 }
 
 pub fn resolve_config_dir_with_source(
     kind: AgentKind,
     env: Env,
-    custom_dir: Option<&Path>,
+    dir_override: Option<&Path>,
 ) -> Result<(PathBuf, ConfigSource, Option<String>), TargetError> {
-    if let Some(dir) = custom_dir {
-        return Ok((dir.to_path_buf(), ConfigSource::Custom, None));
+    if let Some(dir) = dir_override {
+        return Ok((dir.to_path_buf(), ConfigSource::Default, None));
     }
 
     if crate::detect::is_host_env(env)

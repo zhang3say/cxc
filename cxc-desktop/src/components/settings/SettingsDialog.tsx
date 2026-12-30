@@ -7,7 +7,6 @@ import {
   Cloud,
   Download,
   ExternalLink,
-  FolderCog,
   Loader2,
   Moon,
   RefreshCw,
@@ -30,16 +29,7 @@ import { CxcSelect } from "@/components/ui/select";
 import { errorText } from "@/lib/utils";
 import { isTauri } from "@/lib/api";
 import type { Lang, Messages } from "@/lib/i18n";
-import type {
-  Config,
-  CustomDirs,
-  DetectedAgent,
-  Env,
-  SyncConfig,
-  UpdateInfo,
-  UpdateStatus,
-} from "@/lib/types";
-import { AGENT_KINDS, AGENT_LABELS, ENV_LABELS, defaultDirHint, emptyDirs } from "@/lib/types";
+import type { Config, SyncConfig, UpdateInfo, UpdateStatus } from "@/lib/types";
 
 const GITHUB_TOKEN_URL =
   "https://github.com/settings/tokens/new?scopes=gist&description=CXC%20Config%20Sync";
@@ -52,20 +42,17 @@ function openExternal(url: string) {
   }
 }
 
-type SettingsTab = "envs" | "sync" | "general";
+type SettingsTab = "general" | "sync";
 
 interface SettingsDialogProps {
   open: boolean;
   config: Config;
-  detected: DetectedAgent[];
-  envs: Env[];
   t: Messages;
   lang: Lang;
   onLang: (lang: Lang) => void;
   theme: "light" | "dark";
   onTheme: (theme: "light" | "dark") => void;
   onClose: () => void;
-  onSave: (customDirs: CustomDirs) => Promise<void>;
   onSyncSave: (sync: SyncConfig) => Promise<void>;
   onTestGist: (token: string, gistId: string) => Promise<string>;
   onSyncAction: (action: "push" | "pull" | "merge") => Promise<void>;
@@ -82,15 +69,12 @@ interface SettingsDialogProps {
 export function SettingsDialog({
   open,
   config,
-  detected,
-  envs,
   t,
   lang,
   onLang,
   theme,
   onTheme,
   onClose,
-  onSave,
   onSyncSave,
   onTestGist,
   onSyncAction,
@@ -103,8 +87,7 @@ export function SettingsDialog({
   pathEnv,
   onRedetect,
 }: SettingsDialogProps) {
-  const [tab, setTab] = useState<SettingsTab>("envs");
-  const [dirs, setDirs] = useState<CustomDirs>(config.custom_dirs ?? emptyDirs());
+  const [tab, setTab] = useState<SettingsTab>("general");
   const [sync, setSync] = useState<SyncConfig>(
     config.sync ?? { gist_token: "", gist_id: "" },
   );
@@ -112,8 +95,6 @@ export function SettingsDialog({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [syncing, setSyncing] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<{
     kind: "success" | "error";
     text: string;
@@ -121,10 +102,7 @@ export function SettingsDialog({
 
   useEffect(() => {
     if (!open) return;
-    setDirs(config.custom_dirs ?? emptyDirs());
     setSync(config.sync ?? { gist_token: "", gist_id: "" });
-    setMessage(null);
-    setError(null);
     setSyncNotice(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -134,17 +112,14 @@ export function SettingsDialog({
     setSyncNotice(null);
   };
 
-  const visibleEnvs = envs.length ? envs : (["wsl"] as Env[]);
-
-  const save = async () => {
+  const saveSync = async () => {
     setSaving(true);
-    setError(null);
+    setSyncNotice(null);
     try {
-      await onSave(dirs);
       await onSyncSave(sync);
-      setMessage(t.settingsSaved);
+      setSyncNotice({ kind: "success", text: t.settingsSaved });
     } catch (saveError) {
-      setError(errorText(saveError));
+      setSyncNotice({ kind: "error", text: errorText(saveError) });
     } finally {
       setSaving(false);
     }
@@ -186,26 +161,25 @@ export function SettingsDialog({
     ? gistId
     : `https://gist.github.com/${gistId}`;
 
-  const tabs: { id: SettingsTab; icon: typeof FolderCog; label: string }[] = [
-    { id: "envs", icon: FolderCog, label: t.tabEnvsAndDirs },
-    { id: "sync", icon: Cloud, label: t.tabSync },
+  const tabs: { id: SettingsTab; icon: typeof Cloud; label: string }[] = [
     { id: "general", icon: SlidersHorizontal, label: t.tabGeneral },
+    { id: "sync", icon: Cloud, label: t.tabSync },
   ];
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="flex max-h-[88vh] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-0 shadow-2xl sm:max-w-2xl">
+      <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-0 shadow-2xl sm:max-w-xl">
         <DialogHeader className="shrink-0 border-b border-border px-6 py-4">
           <DialogTitle className="text-base font-bold tracking-tight">
             {t.settingsTitle}
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            {t.customDirsDesc}
+            {t.settingsDesc}
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-          <nav className="flex shrink-0 gap-1 border-b border-border bg-muted/30 p-2 sm:w-44 sm:flex-col sm:border-b-0 sm:border-r">
+          <nav className="flex shrink-0 gap-1 border-b border-border bg-muted/30 p-2 sm:w-40 sm:flex-col sm:border-b-0 sm:border-r">
             {tabs.map(({ id, icon: Icon, label }) => (
               <button
                 key={id}
@@ -224,88 +198,146 @@ export function SettingsDialog({
           </nav>
 
           <div className="min-h-0 flex-1 overflow-y-auto p-5">
-            {tab === "envs" ? (
+            {tab === "general" ? (
               <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <Label className="text-xs font-bold text-foreground">
-                    {t.customDirs}
-                  </Label>
-                  <Button size="xs" variant="outline" onClick={() => void onRedetect()}>
-                    <RefreshCw className="size-3" />
-                    {t.redetect}
-                  </Button>
+                <div className="flex items-center justify-between rounded-lg border border-border bg-muted/25 px-3.5 py-3">
+                  <span className="text-xs font-semibold text-foreground">
+                    {t.language}
+                  </span>
+                  <div className="w-36">
+                    <CxcSelect
+                      value={lang}
+                      onValueChange={(value) => onLang(value as Lang)}
+                      options={[
+                        { value: "zh", label: "简体中文" },
+                        { value: "en", label: "English" },
+                      ]}
+                      size="xs"
+                    />
+                  </div>
                 </div>
 
-                <div className="space-y-3">
-                  {AGENT_KINDS.map((kind) => (
-                    <div
-                      key={kind}
-                      className="space-y-2 rounded-lg border border-border bg-muted/25 p-3"
+                <div className="flex items-center justify-between rounded-lg border border-border bg-muted/25 px-3.5 py-3">
+                  <span className="text-xs font-semibold text-foreground">
+                    {t.theme}
+                  </span>
+                  <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onTheme("light")}
+                      className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
+                        theme === "light"
+                          ? "bg-muted text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
                     >
-                      <span className="text-xs font-semibold text-foreground">
-                        {AGENT_LABELS[kind]}
-                      </span>
-                      <div className="space-y-2">
-                        {visibleEnvs.map((env) => {
-                          const det = detected.find(
-                            (item) => item.kind === kind && item.env === env,
-                          );
-                          return (
-                            <div key={env} className="space-y-1">
-                              <div className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className="font-semibold uppercase tracking-wide text-muted-foreground">
-                                  {ENV_LABELS[env]}
-                                </span>
-                                {det ? (
-                                  <span className="truncate font-mono text-[10px] text-muted-foreground">
-                                    {det.config_source === "custom"
-                                      ? t.sourceCustom
-                                      : det.config_source === "env_var"
-                                        ? det.config_source_detail ?? t.sourceEnvVar
-                                        : t.sourceDefault}
-                                    {det.version ? ` · ${det.version}` : ""}
-                                  </span>
-                                ) : null}
-                              </div>
-                              <Input
-                                value={dirs[kind]?.[env] ?? ""}
-                                onChange={(event) =>
-                                  setDirs((current) => ({
-                                    ...current,
-                                    [kind]: {
-                                      ...current[kind],
-                                      [env]: event.target.value,
-                                    },
-                                  }))
-                                }
-                                placeholder={defaultDirHint(kind, env)}
-                                className="h-8 rounded-md border-border bg-card font-mono text-[11px]"
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
+                      <Sun className="size-3.5" />
+                      {t.themeLight}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onTheme("dark")}
+                      className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
+                        theme === "dark"
+                          ? "bg-muted text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <Moon className="size-3.5" />
+                      {t.themeDark}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 rounded-lg border border-border bg-muted/25 px-3.5 py-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-xs font-semibold text-foreground">{t.about}</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {t.version} {version}
+                      </p>
                     </div>
-                  ))}
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void onCheckUpdate()}
+                      disabled={updateStatus === "checking"}
+                    >
+                      {updateStatus === "checking" ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : (
+                        <Download className="size-3" />
+                      )}
+                      {updateStatus === "checking" ? t.checkingUpdate : t.update}
+                    </Button>
+                  </div>
+                  {updateStatus === "latest" ? (
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      className="text-xs text-muted-foreground"
+                    >
+                      {t.upToDate} · {version}
+                    </p>
+                  ) : null}
+                  {updateStatus === "available" && updateInfo ? (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-2"
+                    >
+                      <span className="text-xs font-semibold text-primary">
+                        {t.newVersion(updateInfo.latest_version)}
+                      </span>
+                      <Button size="xs" variant="outline" onClick={onViewUpdate}>
+                        {t.viewUpdate}
+                      </Button>
+                    </div>
+                  ) : null}
+                  {updateStatus === "error" ? (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="flex items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 dark:border-red-500/30 dark:bg-red-500/15"
+                    >
+                      <span className="text-xs text-red-700 dark:text-red-300">
+                        {t.updateFailed}：{updateError}
+                      </span>
+                      <Button size="xs" variant="outline" onClick={() => void onCheckUpdate()}>
+                        {t.retry}
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="rounded-lg border border-border">
-                  <button
-                    type="button"
-                    onClick={() => setShowPath((v) => !v)}
-                    className="flex w-full items-center justify-between px-3 py-2 text-xs font-semibold text-muted-foreground hover:text-foreground"
-                  >
-                    <span>{t.pathEnv}</span>
-                    {showPath ? (
-                      <ChevronDown className="size-3.5" />
-                    ) : (
-                      <ChevronRight className="size-3.5" />
-                    )}
-                  </button>
+                  <div className="flex items-center justify-between px-3 py-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowPath((v) => !v)}
+                      className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground"
+                    >
+                      {showPath ? (
+                        <ChevronDown className="size-3.5" />
+                      ) : (
+                        <ChevronRight className="size-3.5" />
+                      )}
+                      <span>{t.envDiagnostics}</span>
+                    </button>
+                    <Button size="xs" variant="outline" onClick={() => void onRedetect()}>
+                      <RefreshCw className="size-3" />
+                      {t.redetect}
+                    </Button>
+                  </div>
                   {showPath ? (
-                    <pre className="max-h-24 overflow-auto border-t border-border bg-muted/40 p-2.5 font-mono text-[11px] leading-relaxed text-muted-foreground">
-                      {pathEnv || "—"}
-                    </pre>
+                    <div className="space-y-1.5 border-t border-border bg-muted/40 p-3">
+                      <p className="text-[11px] font-medium text-muted-foreground">
+                        {t.pathEnv}
+                      </p>
+                      <pre className="max-h-24 overflow-auto rounded bg-card p-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
+                        {pathEnv || "—"}
+                      </pre>
+                    </div>
                   ) : null}
                 </div>
               </div>
@@ -455,144 +487,20 @@ export function SettingsDialog({
                 ) : null}
               </div>
             ) : null}
-
-            {tab === "general" ? (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between rounded-lg border border-border bg-muted/25 px-3.5 py-3">
-                  <span className="text-xs font-semibold text-foreground">
-                    {t.language}
-                  </span>
-                  <div className="w-36">
-                    <CxcSelect
-                      value={lang}
-                      onValueChange={(value) => onLang(value as Lang)}
-                      options={[
-                        { value: "zh", label: "简体中文" },
-                        { value: "en", label: "English" },
-                      ]}
-                      size="xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border border-border bg-muted/25 px-3.5 py-3">
-                  <span className="text-xs font-semibold text-foreground">
-                    {t.theme}
-                  </span>
-                  <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => onTheme("light")}
-                      className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
-                        theme === "light"
-                          ? "bg-muted text-foreground"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      <Sun className="size-3.5" />
-                      {t.themeLight}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onTheme("dark")}
-                      className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
-                        theme === "dark"
-                          ? "bg-muted text-foreground"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      <Moon className="size-3.5" />
-                      {t.themeDark}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-2.5 rounded-lg border border-border bg-muted/25 px-3.5 py-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-xs font-semibold text-foreground">{t.about}</p>
-                      <p className="text-[11px] text-muted-foreground">
-                        {t.version} {version}
-                      </p>
-                    </div>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => void onCheckUpdate()}
-                      disabled={updateStatus === "checking"}
-                    >
-                      {updateStatus === "checking" ? (
-                        <Loader2 className="size-3 animate-spin" />
-                      ) : (
-                        <Download className="size-3" />
-                      )}
-                      {updateStatus === "checking" ? t.checkingUpdate : t.update}
-                    </Button>
-                  </div>
-                  {updateStatus === "latest" ? (
-                    <p
-                      role="status"
-                      aria-live="polite"
-                      className="text-xs text-muted-foreground"
-                    >
-                      {t.upToDate} · {version}
-                    </p>
-                  ) : null}
-                  {updateStatus === "available" && updateInfo ? (
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      className="flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-2"
-                    >
-                      <span className="text-xs font-semibold text-primary">
-                        {t.newVersion(updateInfo.latest_version)}
-                      </span>
-                      <Button size="xs" variant="outline" onClick={onViewUpdate}>
-                        {t.viewUpdate}
-                      </Button>
-                    </div>
-                  ) : null}
-                  {updateStatus === "error" ? (
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      className="flex items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 dark:border-red-500/30 dark:bg-red-500/15"
-                    >
-                      <span className="text-xs text-red-700 dark:text-red-300">
-                        {t.updateFailed}：{updateError}
-                      </span>
-                      <Button size="xs" variant="outline" onClick={() => void onCheckUpdate()}>
-                        {t.retry}
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
           </div>
         </div>
 
-        <div className="shrink-0 space-y-2 border-t border-border px-6 py-3.5">
-          {message ? (
-            <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
-              {message}
-            </p>
-          ) : null}
-          {error ? (
-            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300">
-              {error}
-            </p>
-          ) : null}
-          <DialogFooter className="mt-0 gap-2">
-            <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
-              {t.close}
-            </Button>
-            <Button size="sm" onClick={() => void save()} disabled={saving}>
+        <DialogFooter className="mt-0 shrink-0 gap-2 border-t border-border px-6 py-3.5">
+          <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
+            {t.close}
+          </Button>
+          {tab === "sync" ? (
+            <Button size="sm" onClick={() => void saveSync()} disabled={saving}>
               {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
               {saving ? t.saving : t.save}
             </Button>
-          </DialogFooter>
-        </div>
+          ) : null}
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

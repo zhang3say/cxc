@@ -23,7 +23,6 @@ import type {
   AgentConfigInput,
   AgentKind,
   Config,
-  CustomDirs,
   DetectedAgent,
   Env,
   EnvInfo,
@@ -35,7 +34,7 @@ import type {
   UpdateInfo,
   UpdateStatus,
 } from "@/lib/types";
-import { AGENT_LABELS, PROTOCOL_LABELS, emptyDirs } from "@/lib/types";
+import { AGENT_LABELS, PROTOCOL_LABELS } from "@/lib/types";
 import { errorText } from "@/lib/utils";
 
 type ToastKind = "success" | "error" | "info";
@@ -90,7 +89,6 @@ export default function App() {
   });
 
   const t = messages[lang];
-  const envs = useMemo(() => envInfos.map((info) => info.env), [envInfos]);
 
   const showToast = useCallback((message: string, kind: ToastKind = "info") => {
     const id = Date.now() + Math.random();
@@ -488,14 +486,6 @@ export default function App() {
     });
   };
 
-  const saveSettings = async (customDirs: CustomDirs) => {
-    const updated = await api.saveSettings(customDirs);
-    setConfig(updated);
-    const nextDetected = await api.detectAgents();
-    setDetected(nextDetected);
-    showToast(t.settingsSaved, "success");
-  };
-
   const saveSync = async (sync: SyncConfig) => {
     const updated = await api.saveSyncConfig(sync);
     setConfig(updated);
@@ -587,7 +577,6 @@ export default function App() {
           onRewrite={rewriteCurrentAgent}
           onDisconnect={disconnectCurrentAgent}
           onPreview={previewBinding}
-          onOpenSettings={() => setSettingsOpen(true)}
           onTest={testModel}
           onRefreshModels={refreshModels}
         />
@@ -668,19 +657,15 @@ export default function App() {
               agy: {},
               antigravity: {},
             },
-            custom_dirs: emptyDirs(),
             migrated_from_v1: false,
           }
         }
-        detected={detected}
-        envs={envs}
         t={t}
         lang={lang}
         onLang={setLang}
         theme={theme}
         onTheme={setTheme}
         onClose={closeSettings}
-        onSave={saveSettings}
         onSyncSave={saveSync}
         onTestGist={(token, gistId) => api.testGistConnection(token, gistId || undefined)}
         onSyncAction={syncAction}

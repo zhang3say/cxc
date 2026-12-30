@@ -1,4 +1,4 @@
-use cxc_core::agent::{self, AgentConfigInput, AgentKind, CustomDirs};
+use cxc_core::agent::{self, AgentConfigInput, AgentKind};
 use cxc_core::config::{self, Config, Env};
 use cxc_core::connectivity::{self, ModelTestOutcome, ModelTestResult};
 use cxc_core::detect::{self, DetectedAgent};
@@ -510,15 +510,6 @@ fn preview_binding_apply(
 }
 
 #[tauri::command]
-fn save_settings(app: tauri::AppHandle, custom_dirs: CustomDirs) -> Result<Config, String> {
-    let mut cfg = load_config()?;
-    cfg.custom_dirs = custom_dirs;
-    save_config(&cfg)?;
-    let _ = update_tray_menu_with_config(&app, &cfg);
-    Ok(cfg)
-}
-
-#[tauri::command]
 fn get_sync_config() -> Result<SyncConfig, String> {
     Ok(config::get_sync_config(&load_config()?))
 }
@@ -841,7 +832,6 @@ pub fn run() {
             rewrite_agent,
             disconnect_agent,
             preview_binding_apply,
-            save_settings,
             get_sync_config,
             save_sync_config,
             test_gist_connection,

@@ -15,7 +15,7 @@ export type AgentDetectStatus =
   | "installed_unconfigured"
   | "config_only"
   | "not_found";
-export type ConfigSource = "custom" | "env_var" | "default";
+export type ConfigSource = "env_var" | "default";
 export type ManagedState = "active" | "disconnected" | "drifted";
 
 export interface SupplierModel {
@@ -100,20 +100,6 @@ export interface Agents {
   antigravity: AgentEnvs;
 }
 
-export interface EnvDirs {
-  wsl: string;
-  windows: string;
-}
-
-export interface CustomDirs {
-  codex: EnvDirs;
-  claude: EnvDirs;
-  grok: EnvDirs;
-  opencode: EnvDirs;
-  agy: EnvDirs;
-  antigravity: EnvDirs;
-}
-
 export interface SyncConfig {
   gist_token: string;
   gist_id: string;
@@ -125,7 +111,6 @@ export interface Config {
   version: number;
   suppliers: Supplier[];
   agents: Agents;
-  custom_dirs: CustomDirs;
   sync?: SyncConfig;
   migrated_from_v1: boolean;
 }
@@ -427,17 +412,6 @@ export function activeBinding(
   return slot.bindings.find((binding) => binding.id === slot.active);
 }
 
-export function emptyDirs(): CustomDirs {
-  return {
-    codex: { wsl: "", windows: "" },
-    claude: { wsl: "", windows: "" },
-    grok: { wsl: "", windows: "" },
-    opencode: { wsl: "", windows: "" },
-    agy: { wsl: "", windows: "" },
-    antigravity: { wsl: "", windows: "" },
-  };
-}
-
 export function emptyAgents(): Agents {
   return {
     codex: {},
@@ -447,29 +421,4 @@ export function emptyAgents(): Agents {
     agy: {},
     antigravity: {},
   };
-}
-
-export function defaultDirHint(kind: AgentKind, env: Env): string {
-  if (env === "windows") {
-    switch (kind) {
-      case "opencode":
-        return "C:\\Users\\user\\.config\\opencode";
-      case "agy":
-        return "C:\\Users\\user\\.gemini\\antigravity-cli";
-      case "antigravity":
-        return "C:\\Users\\user\\.gemini\\config";
-      default:
-        return `C:\\Users\\user\\.${kind}`;
-    }
-  }
-  switch (kind) {
-    case "opencode":
-      return "~/.config/opencode";
-    case "agy":
-      return "~/.gemini/antigravity-cli";
-    case "antigravity":
-      return "~/.gemini/config";
-    default:
-      return `~/.${kind}`;
-  }
 }

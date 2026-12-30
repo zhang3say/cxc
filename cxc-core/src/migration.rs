@@ -37,8 +37,6 @@ struct LegacyConfig {
     codex_active_wsl: String,
     #[serde(default)]
     codex_providers: Vec<LegacyProvider>,
-    #[serde(default)]
-    codex_custom_dir: String,
 
     #[serde(default)]
     claude_active_app: String,
@@ -46,8 +44,6 @@ struct LegacyConfig {
     claude_active_wsl: String,
     #[serde(default)]
     claude_providers: Vec<LegacyProvider>,
-    #[serde(default)]
-    claude_custom_dir: String,
 
     #[serde(default)]
     grok_active_app: String,
@@ -55,8 +51,6 @@ struct LegacyConfig {
     grok_active_wsl: String,
     #[serde(default)]
     grok_providers: Vec<LegacyProvider>,
-    #[serde(default)]
-    grok_custom_dir: String,
 
     #[serde(default)]
     sync: Option<SyncConfig>,
@@ -158,15 +152,6 @@ pub fn import_into_config(
         }
     }
 
-    if cfg.custom_dirs.codex.wsl.is_empty() {
-        cfg.custom_dirs.codex.wsl = legacy.codex_custom_dir.trim().to_string();
-    }
-    if cfg.custom_dirs.claude.wsl.is_empty() {
-        cfg.custom_dirs.claude.wsl = legacy.claude_custom_dir.trim().to_string();
-    }
-    if cfg.custom_dirs.grok.wsl.is_empty() {
-        cfg.custom_dirs.grok.wsl = legacy.grok_custom_dir.trim().to_string();
-    }
     if cfg.sync.is_none() {
         cfg.sync = legacy.sync.clone();
     }

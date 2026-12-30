@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Copy,
   FileCode2,
-  FolderCog,
   GripVertical,
   PanelLeftClose,
   PanelLeftOpen,
@@ -65,7 +64,6 @@ interface AgentPageProps {
   onRewrite: () => Promise<void>;
   onDisconnect: () => Promise<void>;
   onPreview: (binding: AgentConfig) => Promise<ApplyPreview>;
-  onOpenSettings: () => void;
   onTest: (
     supplierId: string,
     model: string,
@@ -103,7 +101,6 @@ function stateDotClass(state?: DetectedAgent["managed_state"], installed?: boole
 
 function sourceLabel(detection: DetectedAgent | undefined, t: Messages): string {
   if (!detection) return t.sourceDefault;
-  if (detection.config_source === "custom") return t.sourceCustom;
   if (detection.config_source === "env_var") {
     return detection.config_source_detail
       ? `${t.sourceEnvVar}: ${detection.config_source_detail}`
@@ -129,7 +126,6 @@ export function AgentPage({
   onRewrite,
   onDisconnect,
   onPreview,
-  onOpenSettings,
   onTest,
   onRefreshModels,
 }: AgentPageProps) {
@@ -726,12 +722,6 @@ export function AgentPage({
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {detection?.status === "not_found" ? (
-                <Button size="sm" variant="outline" onClick={onOpenSettings}>
-                  <FolderCog className="size-3.5" />
-                  {t.configureDir}
-                </Button>
-              ) : null}
               {activeId ? (
                 <Button
                   size="sm"

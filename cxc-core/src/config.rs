@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-use crate::agent::{AgentConfig, AgentEnvs, AgentKind, AgentSlot, Agents, CustomDirs};
+use crate::agent::{AgentConfig, AgentEnvs, AgentKind, AgentSlot, Agents};
 use crate::supplier::Supplier;
 use crate::sync::SyncConfig;
 
@@ -85,8 +85,6 @@ pub struct Config {
     pub suppliers: Vec<Supplier>,
     #[serde(default)]
     pub agents: Agents,
-    #[serde(default)]
-    pub custom_dirs: CustomDirs,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<SyncConfig>,
     #[serde(default)]
@@ -103,7 +101,6 @@ impl Default for Config {
             version: CONFIG_VERSION,
             suppliers: Vec::new(),
             agents: Agents::default(),
-            custom_dirs: CustomDirs::default(),
             sync: None,
             migrated_from_v1: false,
         }
@@ -387,8 +384,6 @@ struct LegacyConfigV4 {
     #[serde(default)]
     agents: Agents,
     #[serde(default)]
-    custom_dirs: CustomDirs,
-    #[serde(default)]
     sync: Option<SyncConfig>,
     #[serde(default)]
     migrated_from_v1: bool,
@@ -404,7 +399,6 @@ impl LegacyConfigV4 {
                 .map(crate::supplier::LegacySupplier::into_supplier)
                 .collect(),
             agents: self.agents,
-            custom_dirs: self.custom_dirs,
             sync: self.sync,
             migrated_from_v1: self.migrated_from_v1,
         }
@@ -417,8 +411,6 @@ struct LegacyConfigV3 {
     suppliers: Vec<crate::supplier::LegacySupplier>,
     #[serde(default)]
     agents: LegacyAgentsV3,
-    #[serde(default)]
-    custom_dirs: CustomDirs,
     #[serde(default)]
     sync: Option<SyncConfig>,
     #[serde(default)]
@@ -455,7 +447,6 @@ impl LegacyConfigV3 {
                 .map(crate::supplier::LegacySupplier::into_supplier)
                 .collect(),
             agents: agents_from_v3(&self.agents),
-            custom_dirs: self.custom_dirs,
             sync: self.sync,
             migrated_from_v1: self.migrated_from_v1,
         }
@@ -510,8 +501,6 @@ struct LegacyConfigV2 {
     #[serde(default)]
     agents: LegacyAgentsV2,
     #[serde(default)]
-    custom_dirs: LegacyCustomDirsV2,
-    #[serde(default)]
     sync: Option<SyncConfig>,
     #[serde(default)]
     migrated_from_v1: bool,
@@ -541,30 +530,9 @@ pub(crate) struct LegacyAgentV2 {
     bindings: Vec<AgentConfig>,
 }
 
-#[derive(Deserialize, Default)]
-struct LegacyCustomDirsV2 {
-    #[serde(default)]
-    codex: String,
-    #[serde(default)]
-    claude: String,
-    #[serde(default)]
-    grok: String,
-    #[serde(default)]
-    opencode: String,
-}
-
 impl LegacyConfigV2 {
     fn into_config(self) -> Config {
         let agents = agents_from_v2(&self.agents, self.source.as_deref());
-
-        let env = self.source.as_deref().map(Env::parse).unwrap_or(Env::Wsl);
-        let mut custom_dirs = CustomDirs::default();
-        for kind in AgentKind::ALL {
-            let value = self.custom_dirs.get(kind).trim().to_string();
-            if !value.is_empty() {
-                custom_dirs.set(kind, env, value);
-            }
-        }
 
         Config {
             version: CONFIG_VERSION,
@@ -574,7 +542,6 @@ impl LegacyConfigV2 {
                 .map(crate::supplier::LegacySupplier::into_supplier)
                 .collect(),
             agents,
-            custom_dirs,
             sync: self.sync,
             migrated_from_v1: self.migrated_from_v1,
         }
@@ -613,18 +580,6 @@ impl LegacyAgentsV2 {
             AgentKind::Grok => Some(&self.grok),
             AgentKind::OpenCode => Some(&self.opencode),
             AgentKind::Agy | AgentKind::Antigravity => None,
-        }
-    }
-}
-
-impl LegacyCustomDirsV2 {
-    fn get(&self, kind: AgentKind) -> &str {
-        match kind {
-            AgentKind::Codex => &self.codex,
-            AgentKind::Claude => &self.claude,
-            AgentKind::Grok => &self.grok,
-            AgentKind::OpenCode => &self.opencode,
-            AgentKind::Agy | AgentKind::Antigravity => "",
         }
     }
 }
@@ -924,10 +879,6 @@ migrated_from_v1: true
         assert_eq!(binding.reasoning_effort.as_deref(), Some("high"));
         assert!(!binding.id.is_empty());
         assert!(cfg.agent(AgentKind::Codex).get(Env::Windows).is_none());
-        assert_eq!(
-            cfg.custom_dirs.get(AgentKind::Codex, Env::Wsl),
-            Some(std::path::Path::new("/tmp/codex"))
-        );
     }
 
     #[test]
@@ -991,10 +942,6 @@ migrated_from_v1: true
         let claude = cfg.agent(AgentKind::Claude).get(Env::Wsl).unwrap();
         assert_eq!(claude.active_binding().unwrap().model, "claude-sonnet");
         assert!(cfg.agent(AgentKind::Claude).get(Env::Windows).is_none());
-        assert_eq!(
-            cfg.custom_dirs.get(AgentKind::Codex, Env::Wsl),
-            Some(std::path::Path::new("/tmp/codex"))
-        );
         assert!(cfg.migrated_from_v1);
     }
 

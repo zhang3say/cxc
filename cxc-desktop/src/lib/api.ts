@@ -5,7 +5,6 @@ import type {
   AgentKind,
   ApplyPreview,
   Config,
-  CustomDirs,
   DetectedAgent,
   Env,
   EnvInfo,
@@ -74,9 +73,6 @@ export const api = {
     call<Config>("disconnect_agent", { agent, env }),
   previewBindingApply: (agent: AgentKind, env: Env, id: string) =>
     call<ApplyPreview>("preview_binding_apply", { agent, env, id }),
-
-  saveSettings: (customDirs: CustomDirs) =>
-    call<Config>("save_settings", { customDirs }),
 
   getSyncConfig: () => call<SyncConfig>("get_sync_config"),
   saveSyncConfig: (sync: SyncConfig) => call<Config>("save_sync_config", { sync }),

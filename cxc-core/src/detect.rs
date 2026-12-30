@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::agent::{AgentKind, CustomDirs};
+use crate::agent::AgentKind;
 use crate::config::{Config, Env};
 use crate::target;
 
@@ -19,7 +19,6 @@ pub enum AgentDetectStatus {
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfigSource {
-    Custom,
     EnvVar,
     #[default]
     Default,
@@ -194,11 +193,8 @@ pub fn detect_all(config: &Config) -> Vec<DetectedAgent> {
     detected
 }
 
-pub fn detect_one(kind: AgentKind, env: Env, custom_dirs: &CustomDirs) -> DetectedAgent {
-    let cfg = Config {
-        custom_dirs: custom_dirs.clone(),
-        ..Config::default()
-    };
+pub fn detect_one(kind: AgentKind, env: Env) -> DetectedAgent {
+    let cfg = Config::default();
     detect_one_with_snapshot(kind, env, &cfg, None)
 }
 
@@ -208,7 +204,6 @@ fn detect_one_with_snapshot(
     config: &Config,
     wsl_snap: Option<&WslProbeSnapshot>,
 ) -> DetectedAgent {
-    let custom_dir = config.custom_dirs.get(kind, env);
     let (binary_path, version_hint) = find_binary_and_version(kind, env, wsl_snap);
     let install_source = binary_path.as_deref().map(infer_install_source);
     let version = version_hint.or_else(|| {
@@ -218,14 +213,14 @@ fn detect_one_with_snapshot(
     });
 
     let (config_dir, config_source, config_source_detail) =
-        match resolve_dir_with_snapshot(kind, env, custom_dir, wsl_snap) {
+        match resolve_dir_with_snapshot(kind, env, wsl_snap) {
             Some((dir, source, detail)) => (Some(dir), source, detail),
             None => (None, ConfigSource::Default, None),
         };
 
     let adapter = target::adapter_for(kind);
     let config_path = adapter
-        .config_path(env, custom_dir)
+        .config_path(env, None)
         .ok()
         .map(|path| path.to_string_lossy().to_string());
     let configured = config_dir.as_ref().map(|dir| dir.exists()).unwrap_or(false);
@@ -248,7 +243,7 @@ fn detect_one_with_snapshot(
                 .map(|supplier| (supplier, binding))
         });
 
-    let (managed_state, drift_reason, warnings) = adapter.inspect_state(expected, custom_dir, env);
+    let (managed_state, drift_reason, warnings) = adapter.inspect_state(expected, None, env);
 
     DetectedAgent {
         kind,
@@ -272,12 +267,8 @@ fn detect_one_with_snapshot(
 fn resolve_dir_with_snapshot(
     kind: AgentKind,
     env: Env,
-    custom_dir: Option<&Path>,
     wsl_snap: Option<&WslProbeSnapshot>,
 ) -> Option<(PathBuf, ConfigSource, Option<String>)> {
-    if custom_dir.is_some() {
-        return target::resolve_config_dir_with_source(kind, env, custom_dir).ok();
-    }
     #[cfg(target_os = "windows")]
     if env == Env::Wsl
         && let Some(snap) = wsl_snap
@@ -314,7 +305,7 @@ fn resolve_dir_with_snapshot(
         }
     }
     let _ = wsl_snap;
-    target::resolve_config_dir_with_source(kind, env, custom_dir).ok()
+    target::resolve_config_dir_with_source(kind, env, None).ok()
 }
 
 fn find_binary_and_version(

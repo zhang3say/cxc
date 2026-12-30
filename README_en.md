@@ -22,7 +22,7 @@ CXC is a desktop app for managing API relay endpoints used by AI coding tools. R
 - **Connectivity tests** — Sends a real inference request per model and records latency, per relay or per model, attributed to the account used.
 - **Card / list views** — The relay page switches between cards and a table; list is the default.
 - **Safe writes** — A `.bak` backup is created before touching any target config; a failed write leaves CXC's own config unchanged.
-- **Also included** — System tray, optional Gist sync (AES-256-GCM), light/dark themes, Chinese/English UI, custom config directories.
+- **Also included** — System tray, optional Gist sync (AES-256-GCM), light/dark themes, Chinese/English UI.
 
 ## Screenshots
 

@@ -416,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn payload_excludes_test_results_and_custom_dirs() {
+    fn payload_excludes_test_results() {
         let mut cfg = sample_config();
         cfg.suppliers[0].models.push(SupplierModel {
             model: "gpt-5".to_string(),
@@ -424,11 +424,8 @@ mod tests {
             latency_ms: Some(100),
             ..SupplierModel::default()
         });
-        cfg.custom_dirs.codex.wsl = "/tmp/codex".to_string();
         let payload = build_payload(&cfg);
         assert!(payload.suppliers[0].models[0].last_ok.is_none());
-        let raw = serde_json::to_string(&payload).unwrap();
-        assert!(!raw.contains("/tmp/codex"));
     }
 
     #[test]

@@ -5,7 +5,6 @@ import type {
   ApplyPreview,
   ClaudeModels,
   Config,
-  CustomDirs,
   DetectedAgent,
   Env,
   GrokWebSearch,
@@ -19,7 +18,32 @@ import type {
   SupplierKeyInput,
   SyncConfig,
 } from "./types";
-import { AGENT_KINDS, ENVS, defaultDirHint, effectiveKey, emptyDirs } from "./types";
+import { AGENT_KINDS, ENVS, effectiveKey } from "./types";
+
+function mockDefaultDir(kind: AgentKind, env: Env): string {
+  if (env === "windows") {
+    switch (kind) {
+      case "opencode":
+        return "C:\\Users\\leezi\\.config\\opencode";
+      case "agy":
+        return "C:\\Users\\leezi\\.gemini\\antigravity-cli";
+      case "antigravity":
+        return "C:\\Users\\leezi\\.gemini\\config";
+      default:
+        return `C:\\Users\\leezi\\.${kind}`;
+    }
+  }
+  switch (kind) {
+    case "opencode":
+      return "/home/leezi/.config/opencode";
+    case "agy":
+      return "/home/leezi/.gemini/antigravity-cli";
+    case "antigravity":
+      return "/home/leezi/.gemini/config";
+    default:
+      return `/home/leezi/.${kind}`;
+  }
+}
 
 const STORAGE_KEY = "cxc-mock-config";
 
@@ -263,7 +287,6 @@ function seed(): Config {
         },
       },
     },
-    custom_dirs: emptyDirs(),
     migrated_from_v1: true,
   };
 }
@@ -488,7 +511,7 @@ export async function mockInvoke<T>(
           const isUninstalled =
             (kind === "claude" && env === "windows") ||
             (kind === "opencode" && env === "windows");
-          const dir = defaultDirHint(kind, env);
+          const dir = mockDefaultDir(kind, env);
           const fileName =
             kind === "codex" || kind === "grok"
               ? "config.toml"
@@ -580,7 +603,7 @@ export async function mockInvoke<T>(
       const preview: ApplyPreview = {
         files: [
           {
-            path: `${defaultDirHint(kind, env)}/${kind === "codex" || kind === "grok" ? "config.toml" : kind === "opencode" ? "opencode.jsonc" : kind === "antigravity" ? "config.json" : "settings.json"}`,
+            path: `${mockDefaultDir(kind, env)}/${kind === "codex" || kind === "grok" ? "config.toml" : kind === "opencode" ? "opencode.jsonc" : kind === "antigravity" ? "config.json" : "settings.json"}`,
             exists: true,
             changes: [
               { key: "model", value: binding.model },
@@ -801,13 +824,6 @@ export async function mockInvoke<T>(
     case "rewrite_agent":
       await delay(300);
       return clone(config) as T;
-
-    case "save_settings": {
-      const dirs = (payload.customDirs ?? payload.custom_dirs) as CustomDirs | undefined;
-      if (dirs) config.custom_dirs = dirs;
-      save(config);
-      return clone(config) as T;
-    }
 
     case "get_sync_config": {
       return (config.sync ?? {
