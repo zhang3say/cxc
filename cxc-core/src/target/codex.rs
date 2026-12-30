@@ -208,6 +208,9 @@ impl AgentAdapter for CodexAdapter {
         env: Env,
     ) -> (ManagedState, Option<String>, Vec<String>) {
         let mut warnings = Vec::new();
+        if let Some(notice) = format_codex_wsl_notice(env, &super::windows_codex_wsl_distros()) {
+            warnings.push(notice);
+        }
         let Ok(config_path) = self.config_path(env, custom_dir) else {
             return (
                 if expected.is_some() {
@@ -319,6 +322,10 @@ impl AgentAdapter for CodexAdapter {
                 value: tokens.to_string(),
             });
         }
+        let mut notes = Vec::new();
+        if let Some(notice) = format_codex_wsl_notice(env, &super::windows_codex_wsl_distros()) {
+            notes.push(notice);
+        }
         Ok(ApplyPreview {
             files: vec![
                 PreviewFile {
@@ -341,9 +348,25 @@ impl AgentAdapter for CodexAdapter {
                     ],
                 },
             ],
-            notes: Vec::new(),
+            notes,
         })
     }
+}
+
+fn format_codex_wsl_notice(env: Env, distros: &[String]) -> Option<String> {
+    if distros.is_empty() {
+        return None;
+    }
+    let joined = distros.join("、");
+    let msg = match env {
+        Env::Windows => format!(
+            "检测到 Windows 版 Codex 桌面端已连接 WSL（{joined}）：本地 Windows 项目读取此处 config.toml，WSL 项目读取 WSL 侧 ~/.codex/config.toml，两者独立生效"
+        ),
+        Env::Wsl => format!(
+            "检测到 Windows 版 Codex 桌面端已连接 WSL（{joined}）：WSL 项目与 WSL CLI 共同读取此处 ~/.codex/config.toml，与 Windows 本地项目相互独立"
+        ),
+    };
+    Some(msg)
 }
 
 fn apply_optional_key(doc: &mut DocumentMut, key: &str, value: Option<&str>) {
@@ -546,6 +569,17 @@ mod tests {
                 .apply(&supplier(), &key(), &config, Some(dir.path()), Env::Wsl)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn formats_codex_wsl_notice() {
+        assert_eq!(format_codex_wsl_notice(Env::Windows, &[]), None);
+        let distros = vec!["Ubuntu".to_string(), "Debian".to_string()];
+        let win = format_codex_wsl_notice(Env::Windows, &distros).unwrap();
+        assert!(win.contains("Ubuntu、Debian"));
+        assert!(win.contains("两者独立生效"));
+        let wsl = format_codex_wsl_notice(Env::Wsl, &distros).unwrap();
+        assert!(wsl.contains("WSL 项目与 WSL CLI"));
     }
 
     #[test]

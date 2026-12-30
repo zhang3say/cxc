@@ -361,6 +361,21 @@ fn find_binary_and_version(
         {
             return (Some(path.clone()), version.clone());
         }
+        if let Some(home) = wsl_snap.and_then(|s| s.home.as_deref()) {
+            match kind {
+                AgentKind::Codex => {
+                    if let Some((path, version)) = find_wsl_codex_package_bin(home) {
+                        return (Some(path), version);
+                    }
+                }
+                AgentKind::Claude => {
+                    if let Some((path, version)) = find_claude_wsl_ccd_cli(home) {
+                        return (Some(path), version);
+                    }
+                }
+                _ => {}
+            }
+        }
         return (None, None);
     }
     let _ = (env, wsl_snap);
@@ -384,7 +399,215 @@ fn find_binary_and_version(
         let home = dirs::home_dir()?;
         find_in_candidates(name, &home)
     });
-    (path, None)
+    if let Some(path) = path {
+        return (Some(path), None);
+    }
+    if let Some(home) = dirs::home_dir() {
+        #[cfg(target_os = "windows")]
+        if env == Env::Windows {
+            match kind {
+                AgentKind::Codex => return (find_windows_codex_desktop_bin(&home), None),
+                AgentKind::Claude => return (find_windows_claude_desktop(&home), None),
+                _ => {}
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if env == Env::Wsl {
+            match kind {
+                AgentKind::Codex => {
+                    if let Some((p, v)) = find_wsl_codex_package_bin(&home) {
+                        return (Some(p), v);
+                    }
+                }
+                AgentKind::Claude => {
+                    if let Some((p, v)) = find_claude_wsl_ccd_cli(&home) {
+                        return (Some(p), v);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (None, None)
+}
+
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+fn find_windows_codex_desktop_bin(win_home: &Path) -> Option<PathBuf> {
+    let bin_root = win_home.join("AppData/Local/OpenAI/Codex/bin");
+    let entries = std::fs::read_dir(bin_root).ok()?;
+    let mut best: Option<(Option<std::time::SystemTime>, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let exe = dir.join("codex.exe");
+        if !exe.is_file() {
+            continue;
+        }
+        let mtime = std::fs::metadata(&exe).ok().and_then(|m| m.modified().ok());
+        let replace = match &best {
+            None => true,
+            Some((best_mtime, best_path)) => match (&mtime, best_mtime) {
+                (Some(a), Some(b)) => (a, &exe) > (b, best_path),
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => exe > *best_path,
+            },
+        };
+        if replace {
+            best = Some((mtime, exe));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+fn find_wsl_codex_package_bin(home: &Path) -> Option<(PathBuf, Option<String>)> {
+    let standalone = home.join(".codex/packages/standalone/current/bin/codex");
+    if is_executable(&standalone) {
+        return Some((standalone, None));
+    }
+    let releases = home.join(".codex/packages/app-server-daemon/releases");
+    let entries = std::fs::read_dir(releases).ok()?;
+    let mut best: Option<(Vec<u64>, String, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let bin = dir.join("bin/codex");
+        if !is_executable(&bin) {
+            continue;
+        }
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let ver = name.split('-').next().unwrap_or(name).trim();
+        if ver.is_empty() {
+            continue;
+        }
+        let key = parse_version_key(ver);
+        let replace = match &best {
+            None => true,
+            Some((best_key, best_ver, _)) => (&key, ver) > (best_key, best_ver.as_str()),
+        };
+        if replace {
+            best = Some((key, ver.to_string(), bin));
+        }
+    }
+    best.map(|(_, ver, path)| (path, Some(ver)))
+}
+
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+fn find_claude_wsl_ccd_cli(home: &Path) -> Option<(PathBuf, Option<String>)> {
+    let ccd_dir = home.join(".claude/remote/ccd-cli");
+    let entries = std::fs::read_dir(ccd_dir).ok()?;
+    let mut best: Option<(Vec<u64>, String, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_executable(&path) {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let ver = name.split('-').next().unwrap_or(name).trim();
+        if ver.is_empty() {
+            continue;
+        }
+        let key = parse_version_key(ver);
+        let replace = match &best {
+            None => true,
+            Some((best_key, best_ver, _)) => (&key, ver) > (best_key, best_ver.as_str()),
+        };
+        if replace {
+            best = Some((key, ver.to_string(), path));
+        }
+    }
+    best.map(|(_, ver, path)| (path, Some(ver)))
+}
+
+pub(crate) fn find_windows_claude_desktop(win_home: &Path) -> Option<PathBuf> {
+    let exe = win_home.join("AppData/Local/AnthropicClaude/claude.exe");
+    if exe.is_file() {
+        return Some(exe);
+    }
+    let packages_dir = win_home.join("AppData/Local/Packages");
+    if let Ok(entries) = std::fs::read_dir(packages_dir) {
+        let mut matches: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                let name = entry.file_name();
+                let name_str = name.to_str()?;
+                (path.is_dir() && name_str.starts_with("AnthropicPBC.Claude_")).then_some(path)
+            })
+            .collect();
+        matches.sort();
+        if let Some(pkg) = matches.into_iter().next() {
+            return Some(pkg);
+        }
+    }
+    for rel in [
+        "AppData/Local/Claude/claude_desktop_config.json",
+        "AppData/Roaming/Claude/claude_desktop_config.json",
+    ] {
+        let cfg = win_home.join(rel);
+        if cfg.is_file() {
+            return Some(cfg);
+        }
+    }
+    None
+}
+
+pub(crate) fn has_claude_desktop_in_env(env: Env) -> bool {
+    match env {
+        Env::Windows => {
+            #[cfg(target_os = "linux")]
+            {
+                target::windows_home_from_wsl()
+                    .and_then(|h| find_windows_claude_desktop(&h))
+                    .is_some()
+            }
+            #[cfg(target_os = "windows")]
+            {
+                dirs::home_dir()
+                    .and_then(|h| find_windows_claude_desktop(&h))
+                    .is_some()
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+            {
+                false
+            }
+        }
+        Env::Wsl => {
+            #[cfg(target_os = "linux")]
+            {
+                dirs::home_dir().is_some_and(|home| {
+                    home.join(".claude/remote/ccd-cli").exists()
+                        || home.join(".claude/remote/srv").exists()
+                })
+            }
+            #[cfg(target_os = "macos")]
+            {
+                Path::new("/Applications/Claude.app").exists()
+                    || dirs::home_dir()
+                        .is_some_and(|home| home.join("Applications/Claude.app").exists())
+            }
+            #[cfg(target_os = "windows")]
+            {
+                target::wsl_home_from_windows().is_some_and(|home| {
+                    home.join(".claude/remote/ccd-cli").exists()
+                        || home.join(".claude/remote/srv").exists()
+                })
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            {
+                false
+            }
+        }
+    }
 }
 
 fn parse_version_key(raw: &str) -> Vec<u64> {
@@ -600,11 +823,19 @@ pub fn infer_install_source(path: &Path) -> String {
         .to_string_lossy()
         .to_ascii_lowercase()
         .replace('\\', "/");
-    if raw.contains("/.antigravity-server/") {
+    if raw.contains("/.antigravity-server/")
+        || raw.contains("/.codex/packages/app-server-daemon/")
+        || raw.contains("/.claude/remote/ccd-cli/")
+    {
         "wsl_remote".to_string()
     } else if raw.ends_with(".app")
         || raw.contains("programs/antigravity")
         || raw.contains("antigravity.desktop")
+        || raw.contains("/appdata/local/openai/codex/")
+        || raw.contains("/anthropicclaude/")
+        || raw.contains("anthropicpbc.claude_")
+        || raw.contains("/appdata/local/claude/")
+        || raw.contains("/appdata/roaming/claude/")
     {
         "app_bundle".to_string()
     } else if raw.contains("/homebrew/") || raw.contains("/cellar/") {
@@ -626,6 +857,7 @@ pub fn infer_install_source(path: &Path) -> String {
     } else if raw.contains("\\npm\\") || raw.contains("/npm/") {
         "npm".to_string()
     } else if raw.contains("/.codex/bin")
+        || raw.contains("/.codex/packages/standalone/")
         || raw.contains("/.claude/local")
         || raw.contains("/.grok/bin")
         || raw.contains("/.opencode/bin")
@@ -641,6 +873,13 @@ pub fn infer_install_source(path: &Path) -> String {
 fn probe_version(kind: AgentKind, path: &Path, env: Env) -> Option<String> {
     if kind == AgentKind::Antigravity {
         return read_antigravity_desktop_version(path);
+    }
+    if path.is_dir()
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
+        return None;
     }
     if !is_host_env(env) {
         return None;
@@ -763,6 +1002,19 @@ fn find_windows_binary_from_wsl(kind: AgentKind) -> Option<PathBuf> {
         }
         if let Some(found) = candidates.into_iter().find(|p| p.exists()) {
             return Some(found);
+        }
+        match kind {
+            AgentKind::Codex => {
+                if let Some(found) = find_windows_codex_desktop_bin(&home) {
+                    return Some(found);
+                }
+            }
+            AgentKind::Claude => {
+                if let Some(found) = find_windows_claude_desktop(&home) {
+                    return Some(found);
+                }
+            }
+            _ => {}
         }
     }
     None
@@ -977,6 +1229,128 @@ mod tests {
             infer_install_source(Path::new("/home/u/.grok/bin/grok")),
             "native"
         );
+        assert_eq!(
+            infer_install_source(Path::new(
+                r"C:\Users\u\AppData\Local\OpenAI\Codex\bin\abc123\codex.exe"
+            )),
+            "app_bundle"
+        );
+        assert_eq!(
+            infer_install_source(Path::new(
+                "/home/u/.codex/packages/app-server-daemon/releases/0.171.0-x86_64/bin/codex"
+            )),
+            "wsl_remote"
+        );
+        assert_eq!(
+            infer_install_source(Path::new(
+                "/home/u/.codex/packages/standalone/current/bin/codex"
+            )),
+            "native"
+        );
+        assert_eq!(
+            infer_install_source(Path::new("/home/u/.claude/remote/ccd-cli/2.1.352-deadbeef")),
+            "wsl_remote"
+        );
+        assert_eq!(
+            infer_install_source(Path::new(
+                r"C:\Users\u\AppData\Local\Packages\AnthropicPBC.Claude_fnn82j28hfe8t"
+            )),
+            "app_bundle"
+        );
+    }
+
+    #[test]
+    fn finds_windows_codex_desktop_and_wsl_packages() {
+        let win_temp = tempfile::tempdir().unwrap();
+        let older_dir = win_temp.path().join("AppData/Local/OpenAI/Codex/bin/aaa");
+        let newer_dir = win_temp.path().join("AppData/Local/OpenAI/Codex/bin/bbb");
+        std::fs::create_dir_all(&older_dir).unwrap();
+        std::fs::create_dir_all(&newer_dir).unwrap();
+        std::fs::write(older_dir.join("codex.exe"), b"old").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let newer_exe = newer_dir.join("codex.exe");
+        std::fs::write(&newer_exe, b"new").unwrap();
+        assert_eq!(
+            find_windows_codex_desktop_bin(win_temp.path()),
+            Some(newer_exe)
+        );
+
+        let wsl_temp = tempfile::tempdir().unwrap();
+        for ver in ["0.99.0-x86_64", "0.171.0-x86_64"] {
+            let bin_dir = wsl_temp
+                .path()
+                .join(".codex/packages/app-server-daemon/releases")
+                .join(ver)
+                .join("bin");
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            let bin = bin_dir.join("codex");
+            std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let (found_daemon, daemon_ver) = find_wsl_codex_package_bin(wsl_temp.path()).unwrap();
+        assert_eq!(daemon_ver.as_deref(), Some("0.171.0"));
+        assert!(found_daemon.to_string_lossy().contains("0.171.0-x86_64"));
+
+        let standalone_dir = wsl_temp
+            .path()
+            .join(".codex/packages/standalone/current/bin");
+        std::fs::create_dir_all(&standalone_dir).unwrap();
+        let standalone = standalone_dir.join("codex");
+        std::fs::write(&standalone, b"#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&standalone, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(
+            find_wsl_codex_package_bin(wsl_temp.path()),
+            Some((standalone, None))
+        );
+    }
+
+    #[test]
+    fn finds_claude_wsl_ccd_cli_and_windows_desktop() {
+        let wsl_temp = tempfile::tempdir().unwrap();
+        let ccd_dir = wsl_temp.path().join(".claude/remote/ccd-cli");
+        std::fs::create_dir_all(&ccd_dir).unwrap();
+        for name in ["2.1.99-aaa", "2.1.352-bbb"] {
+            let bin = ccd_dir.join(name);
+            std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let (found, ver) = find_claude_wsl_ccd_cli(wsl_temp.path()).unwrap();
+        assert_eq!(ver.as_deref(), Some("2.1.352"));
+        assert_eq!(found, ccd_dir.join("2.1.352-bbb"));
+
+        let win_temp = tempfile::tempdir().unwrap();
+        assert_eq!(find_windows_claude_desktop(win_temp.path()), None);
+        let cfg = win_temp
+            .path()
+            .join("AppData/Local/Claude/claude_desktop_config.json");
+        std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        std::fs::write(&cfg, b"{}").unwrap();
+        assert_eq!(find_windows_claude_desktop(win_temp.path()), Some(cfg));
+
+        let msix = win_temp
+            .path()
+            .join("AppData/Local/Packages/AnthropicPBC.Claude_abc123");
+        std::fs::create_dir_all(&msix).unwrap();
+        assert_eq!(find_windows_claude_desktop(win_temp.path()), Some(msix));
+
+        let exe = win_temp
+            .path()
+            .join("AppData/Local/AnthropicClaude/claude.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"bin").unwrap();
+        assert_eq!(find_windows_claude_desktop(win_temp.path()), Some(exe));
     }
 
     #[test]

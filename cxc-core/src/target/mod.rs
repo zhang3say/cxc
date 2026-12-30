@@ -332,6 +332,71 @@ pub(crate) fn windows_antigravity_wsl_distro() -> Option<String> {
     }
 }
 
+/// 解析 Windows Codex `.codex-global-state.json` 中已连接的 `remote-wsl:<distro>` 发行版列表。
+pub(crate) fn parse_codex_wsl_distros(content: &str) -> Vec<String> {
+    let Ok(doc) = serde_json::from_str::<Value>(content) else {
+        return Vec::new();
+    };
+    let Some(root) = doc.as_object() else {
+        return Vec::new();
+    };
+    let mut distros = std::collections::BTreeSet::new();
+    let mut push_host = |host_id: &str| {
+        if let Some(name) = host_id.strip_prefix("remote-wsl:") {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                distros.insert(trimmed.to_string());
+            }
+        }
+    };
+
+    if let Some(projects) = root.get("remote-projects").and_then(Value::as_array) {
+        for item in projects {
+            if let Some(host_id) = item.get("hostId").and_then(Value::as_str) {
+                push_host(host_id);
+            }
+        }
+    }
+    if let Some(analytics) = root
+        .get("remote-connection-analytics-id-by-host-id")
+        .and_then(Value::as_object)
+    {
+        for host_id in analytics.keys() {
+            push_host(host_id);
+        }
+    }
+    for (key, value) in root {
+        if key.contains("remote-connection-auto-connect-by-host-id")
+            && let Some(map) = value.as_object()
+        {
+            for (host_id, enabled) in map {
+                if enabled.as_bool() == Some(true) {
+                    push_host(host_id);
+                }
+            }
+        }
+    }
+    distros.into_iter().collect()
+}
+
+/// 读取 Windows 侧 `%USERPROFILE%\.codex\.codex-global-state.json` 中记录的 WSL 发行版。
+pub(crate) fn windows_codex_wsl_distros() -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    let path = dirs::home_dir().map(|home| home.join(".codex/.codex-global-state.json"));
+    #[cfg(target_os = "linux")]
+    let path = windows_home_from_wsl().map(|home| home.join(".codex/.codex-global-state.json"));
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    let path: Option<PathBuf> = None;
+
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    let Ok(content) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    parse_codex_wsl_distros(&content)
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn wsl_home_for_distro(distro: Option<&str>) -> Option<PathBuf> {
     let mut cmd = crate::process::command("wsl");
@@ -639,6 +704,36 @@ mod tests {
         let latest = fs::read_to_string(temp.path().join("config.json.bak")).unwrap();
         assert_eq!(origin, r#"{"origin":true}"#);
         assert_eq!(latest, r#"{"changed":true}"#);
+    }
+
+    #[test]
+    fn parses_codex_wsl_distros() {
+        let sample = r#"{
+            "remote-projects": [
+                {"hostId": "remote-wsl:Ubuntu", "remotePath": "/home/u/a"},
+                {"hostId": "remote-ssh-discovered:dev-38", "remotePath": "/srv/b"},
+                {"hostId": "remote-wsl:Ubuntu", "remotePath": "/home/u/c"}
+            ],
+            "remote-connection-analytics-id-by-host-id": {
+                "remote-wsl:Debian": "id-1",
+                "remote-ssh-discovered:prod": "id-2"
+            },
+            "electron-account-remote-preference:remote-connection-auto-connect-by-host-id:signed-out": {
+                "remote-wsl:Ubuntu": true,
+                "remote-wsl:Alpine": false,
+                "remote-wsl:Fedora": true
+            }
+        }"#;
+        assert_eq!(
+            parse_codex_wsl_distros(sample),
+            vec![
+                "Debian".to_string(),
+                "Fedora".to_string(),
+                "Ubuntu".to_string()
+            ]
+        );
+        assert!(parse_codex_wsl_distros(r#"{"remote-projects":[]}"#).is_empty());
+        assert!(parse_codex_wsl_distros(r#"{invalid json"#).is_empty());
     }
 
     #[test]
