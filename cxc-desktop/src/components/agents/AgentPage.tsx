@@ -6,10 +6,12 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Eye,
   FileCode2,
   GripVertical,
   PanelLeftClose,
   PanelLeftOpen,
+  Plug,
   Plus,
   RefreshCw,
   Unplug,
@@ -42,7 +44,14 @@ import type {
   ModelTestResult,
   Protocol,
 } from "@/lib/types";
-import { AGENT_KINDS, AGENT_LABELS, activeBinding, slotOf } from "@/lib/types";
+import {
+  AGENT_KINDS,
+  AGENT_LABELS,
+  agentProxyUrl,
+  defaultBinding,
+  maskToken,
+  slotOf,
+} from "@/lib/types";
 import { AgentMark } from "./AgentMark";
 import { BindingRow } from "./BindingRow";
 import { BindingDialog } from "./BindingDialog";
@@ -57,13 +66,16 @@ interface AgentPageProps {
   onSelect: (agent: AgentKind, env: Env) => void;
   t: Messages;
   busy: boolean;
-  onAdd: (input: AgentConfigInput, activate: boolean) => Promise<void>;
+  onAdd: (input: AgentConfigInput, setDefault: boolean) => Promise<void>;
   onEdit: (id: string, input: AgentConfigInput) => Promise<void>;
   onDelete: (binding: AgentConfig) => Promise<void>;
-  onActivate: (binding: AgentConfig) => Promise<void>;
+  onSetDefault: (binding: AgentConfig) => Promise<void>;
+  onToggleEnabled: (binding: AgentConfig) => Promise<void>;
+  onSetWireProtocol: (protocol: Protocol) => Promise<void>;
+  onConnect: () => Promise<void>;
   onRewrite: () => Promise<void>;
   onDisconnect: () => Promise<void>;
-  onPreview: (binding: AgentConfig) => Promise<ApplyPreview>;
+  onPreview: () => Promise<ApplyPreview>;
   onTest: (
     supplierId: string,
     model: string,
@@ -92,10 +104,14 @@ function readOrder(): string[] {
   }
 }
 
-function stateDotClass(state?: DetectedAgent["managed_state"], installed?: boolean) {
+function stateDotClass(
+  state?: DetectedAgent["managed_state"],
+  connected?: boolean,
+  installed?: boolean,
+) {
   if (!installed) return "bg-muted-foreground/30";
   if (state === "drifted") return "bg-amber-500";
-  if (state === "active") return "bg-emerald-500";
+  if (connected || state === "active") return "bg-emerald-500";
   return "bg-muted-foreground/40";
 }
 
@@ -122,7 +138,10 @@ export function AgentPage({
   onAdd,
   onEdit,
   onDelete,
-  onActivate,
+  onSetDefault,
+  onToggleEnabled,
+  onSetWireProtocol,
+  onConnect,
   onRewrite,
   onDisconnect,
   onPreview,
@@ -141,6 +160,8 @@ export function AgentPage({
   }>({ open: false, loading: false, data: null, error: null });
   const previewReqIdRef = useRef(0);
   const [copiedPath, setCopiedPath] = useState(false);
+  const [copiedProxyUrl, setCopiedProxyUrl] = useState(false);
+  const [copiedToken, setCopiedToken] = useState(false);
   const [showUndetected, setShowUndetected] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -185,8 +206,9 @@ export function AgentPage({
       kind: AgentKind;
       info: EnvInfo;
       count: number;
+      connected: boolean;
       detection: DetectedAgent | undefined;
-      activeModel?: string;
+      defaultAlias?: string;
     }[] = [];
     const missingList: typeof installedList = [];
 
@@ -196,14 +218,15 @@ export function AgentPage({
           (item) => item.kind === kind && item.env === info.env,
         );
         const slot = slotOf(config, kind, info.env);
-        const active = activeBinding(config, kind, info.env);
+        const def = defaultBinding(config, kind, info.env);
         const entry = {
           key: `${kind}:${info.env}`,
           kind,
           info,
           count: slot?.bindings.length ?? 0,
+          connected: Boolean(slot?.connected),
           detection,
-          activeModel: active?.model,
+          defaultAlias: def?.alias || def?.model,
         };
         if (detection?.installed || detection?.configured) {
           installedList.push(entry);
@@ -248,7 +271,9 @@ export function AgentPage({
 
   const slot = slotOf(config, activeAgent, activeEnv);
   const bindings = slot?.bindings ?? [];
-  const activeId = slot?.active ?? null;
+  const connected = Boolean(slot?.connected);
+  const defaultId = defaultBinding(config, activeAgent, activeEnv)?.id ?? null;
+  const hasEnabled = bindings.some((b) => b.enabled);
   const detection = detected.find(
     (item) => item.kind === activeAgent && item.env === activeEnv,
   );
@@ -258,13 +283,42 @@ export function AgentPage({
     : AGENT_LABELS[activeAgent];
   const displayPath = detection?.config_path ?? detection?.config_dir ?? "";
 
+  const isAntigravityShared =
+    activeAgent === "antigravity" || activeAgent === "agy";
+  const sharedWireProtocol: Protocol =
+    slot?.antigravity_wire_protocol ??
+    slotOf(
+      config,
+      activeAgent === "antigravity" ? "agy" : "antigravity",
+      activeEnv,
+    )?.antigravity_wire_protocol ??
+    "chat_completions";
+
+  const sharedEnabledCount = useMemo(() => {
+    if (!isAntigravityShared) return 0;
+    const ag = slotOf(config, "antigravity", activeEnv)?.bindings ?? [];
+    const agy = slotOf(config, "agy", activeEnv)?.bindings ?? [];
+    const aliases = new Set<string>();
+    for (const b of [...ag, ...agy]) {
+      if (b.enabled) aliases.add(b.alias || b.model);
+    }
+    return aliases.size;
+  }, [isAntigravityShared, config, activeEnv]);
+
+  const localProxyUrl = agentProxyUrl(
+    activeAgent,
+    activeEnv,
+    config.proxy.port,
+    isAntigravityShared ? sharedWireProtocol : undefined,
+  );
+
   const visible = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return bindings;
     const agentTerms = `${AGENT_LABELS[activeAgent]} ${selectedInfo?.label ?? ""}`;
     return bindings.filter((binding) => {
       const supplier = config.suppliers.find((item) => item.id === binding.supplier_id);
-      return [binding.model, supplier?.name ?? "", agentTerms]
+      return [binding.alias, binding.model, supplier?.name ?? "", agentTerms]
         .join(" ")
         .toLowerCase()
         .includes(query);
@@ -378,13 +432,13 @@ export function AgentPage({
     resetPointerDrag();
   };
 
-  const submit = async (input: AgentConfigInput, activate: boolean) => {
+  const submit = async (input: AgentConfigInput, setDefault: boolean) => {
     setSaving(true);
     try {
       if (dialog.binding) {
         await onEdit(dialog.binding.id, input);
       } else {
-        await onAdd(input, activate);
+        await onAdd(input, setDefault);
       }
       setDialog({ open: false, binding: null });
     } finally {
@@ -406,11 +460,11 @@ export function AgentPage({
     }
   };
 
-  const openPreview = async (binding: AgentConfig) => {
+  const openPreview = async () => {
     const reqId = ++previewReqIdRef.current;
     setPreviewState({ open: true, loading: true, data: null, error: null });
     try {
-      const data = await onPreview(binding);
+      const data = await onPreview();
       if (reqId !== previewReqIdRef.current) return;
       setPreviewState({ open: true, loading: false, data, error: null });
     } catch (error) {
@@ -429,14 +483,17 @@ export function AgentPage({
     setPreviewState((current) => ({ ...current, open: false }));
   };
 
-  const copyDisplayPath = async () => {
-    if (!displayPath || !navigator.clipboard) return;
+  const copyText = async (
+    text: string,
+    setter: (value: boolean) => void,
+  ) => {
+    if (!text || !navigator.clipboard) return;
     try {
-      await navigator.clipboard.writeText(displayPath);
-      setCopiedPath(true);
-      window.setTimeout(() => setCopiedPath(false), 1600);
+      await navigator.clipboard.writeText(text);
+      setter(true);
+      window.setTimeout(() => setter(false), 1600);
     } catch {
-      // 剪贴板写入失败时不误报已复制
+      // 剪贴板不可用时不误报
     }
   };
 
@@ -448,6 +505,8 @@ export function AgentPage({
       </div>
     );
   }
+
+  const isDrifted = detection?.managed_state === "drifted";
 
   return (
     <div className="flex flex-col gap-5 md:flex-row md:items-start">
@@ -497,11 +556,9 @@ export function AgentPage({
                 const subtitle =
                   item.detection?.managed_state === "drifted"
                     ? t.statusDrifted
-                    : item.activeModel
-                      ? item.activeModel
-                      : item.info.host
-                        ? t.statusDisconnected
-                        : item.info.label;
+                    : item.connected
+                      ? (item.defaultAlias ?? t.statusActive)
+                      : t.statusDisconnected;
                 return (
                   <Tooltip key={item.key}>
                     <TooltipTrigger asChild>
@@ -567,12 +624,13 @@ export function AgentPage({
                         <span
                           className={`size-2 shrink-0 rounded-full ${stateDotClass(
                             item.detection?.managed_state,
+                            item.connected,
                             item.detection?.installed,
                           )} ${collapsed ? "md:hidden" : ""}`}
                           title={
                             item.detection?.managed_state === "drifted"
                               ? t.statusDrifted
-                              : item.detection?.managed_state === "active"
+                              : item.connected
                                 ? t.statusActive
                                 : t.statusDisconnected
                           }
@@ -687,23 +745,19 @@ export function AgentPage({
                   <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                     {t.bindings} {bindings.length}
                   </span>
-                  {detection?.status === "ready" ? (
+                  {isDrifted ? (
+                    <span className="rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300">
+                      {t.statusDrifted}
+                    </span>
+                  ) : connected ? (
                     <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
-                      {t.readyStatus}
+                      {t.statusActive}
                     </span>
-                  ) : detection?.status === "installed_unconfigured" ? (
-                    <span className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300">
-                      {t.unconfiguredStatus}
-                    </span>
-                  ) : detection?.status === "config_only" ? (
-                    <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
-                      {t.configOnlyStatus}
-                    </span>
-                  ) : detection?.status === "not_found" ? (
+                  ) : (
                     <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                      {t.notFoundStatus}
+                      {t.statusDisconnected}
                     </span>
-                  ) : null}
+                  )}
                 </div>
 
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -723,7 +777,7 @@ export function AgentPage({
                 {displayPath ? (
                   <button
                     type="button"
-                    onClick={copyDisplayPath}
+                    onClick={() => void copyText(displayPath, setCopiedPath)}
                     className="mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
                     title={t.copyPath}
                   >
@@ -739,18 +793,52 @@ export function AgentPage({
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {activeId ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || saving || !hasEnabled}
+                onClick={() => void openPreview()}
+              >
+                <Eye className="size-3.5" />
+                {t.previewWrite}
+              </Button>
+
+              {connected ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || saving || !hasEnabled}
+                    onClick={() => void onRewrite()}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    {t.rewrite}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || saving}
+                    onClick={() => void onDisconnect()}
+                    className="border-amber-300/70 text-amber-700 hover:bg-amber-50 dark:border-amber-500/40 dark:text-amber-300 dark:hover:bg-amber-500/15"
+                  >
+                    <Unplug className="size-3.5" />
+                    {t.disconnect}
+                  </Button>
+                </>
+              ) : (
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={busy || saving}
-                  onClick={() => void onDisconnect()}
-                  className="border-amber-300/70 text-amber-700 hover:bg-amber-50 dark:border-amber-500/40 dark:text-amber-300 dark:hover:bg-amber-500/15"
+                  disabled={busy || saving || !hasEnabled}
+                  onClick={() => void onConnect()}
+                  className="border-emerald-300/80 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-500/40 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
+                  title={!hasEnabled ? t.noEnabledRoutesHint : undefined}
                 >
-                  <Unplug className="size-3.5" />
-                  {t.disconnect}
+                  <Plug className="size-3.5" />
+                  {t.connectProxy}
                 </Button>
-              ) : null}
+              )}
+
               <Button
                 size="sm"
                 onClick={() => setDialog({ open: true, binding: null })}
@@ -763,12 +851,117 @@ export function AgentPage({
             </div>
           </div>
 
-          {detection?.managed_state === "drifted" && activeId ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 text-[11px] font-semibold text-muted-foreground">
+                {t.proxyLocalUrlLabel}
+              </span>
+              <code className="truncate font-mono text-[11px] text-foreground">
+                {localProxyUrl}
+              </code>
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => void copyText(localProxyUrl, setCopiedProxyUrl)}
+            >
+              {copiedProxyUrl ? (
+                <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Copy className="size-3" />
+              )}
+              {copiedProxyUrl ? t.copied : t.copyUrl}
+            </Button>
+          </div>
+
+          {isAntigravityShared ? (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-[11px] font-semibold text-foreground">
+                  {t.antigravityWireLabel}
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  {t.antigravitySharedHint}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1 rounded-lg border border-border bg-card p-0.5">
+                {(
+                  [
+                    { value: "chat_completions" as Protocol, label: t.antigravityWireOpenai },
+                    { value: "genai" as Protocol, label: t.antigravityWireGenai },
+                  ] as const
+                ).map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    disabled={busy || saving}
+                    onClick={() => void onSetWireProtocol(option.value)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      sharedWireProtocol === option.value
+                        ? "bg-primary text-primary-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              {sharedEnabledCount > 32 ? (
+                <p className="w-full rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
+                  {t.antigravityLimitWarn(sharedEnabledCount)}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {activeAgent === "claude" ? (
+            <div className="mt-3 space-y-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2.5 dark:border-sky-500/30 dark:bg-sky-500/10">
+              <div className="space-y-0.5">
+                <p className="text-xs font-semibold text-sky-900 dark:text-sky-200">
+                  {t.claudeDesktopTitle}
+                </p>
+                <p className="text-[11px] text-sky-800/85 dark:text-sky-300/85">
+                  {t.claudeDesktopHint}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="rounded bg-card px-2 py-1 font-mono text-[11px] text-foreground">
+                  {maskToken(config.proxy.token)}
+                </code>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => void copyText(localProxyUrl, setCopiedProxyUrl)}
+                >
+                  {copiedProxyUrl ? (
+                    <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <Copy className="size-3" />
+                  )}
+                  {copiedProxyUrl ? t.copied : t.copyUrl}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => void copyText(config.proxy.token, setCopiedToken)}
+                >
+                  {copiedToken ? (
+                    <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <Copy className="size-3" />
+                  )}
+                  {copiedToken ? t.copied : t.copyToken}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {isDrifted && connected ? (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
               <div className="flex min-w-0 items-center gap-2">
                 <AlertTriangle className="size-4 shrink-0" />
                 <span className="font-semibold">{t.driftedBanner}</span>
-                {detection.drift_reason ? (
+                {detection?.drift_reason ? (
                   <span className="truncate font-mono text-[11px] opacity-90">
                     ({detection.drift_reason})
                   </span>
@@ -824,12 +1017,12 @@ export function AgentPage({
                 supplier={config.suppliers.find(
                   (item) => item.id === binding.supplier_id,
                 )}
-                isActive={binding.id === activeId}
+                isDefault={binding.id === defaultId}
                 busy={busy || saving}
                 testing={testingId === binding.id}
                 t={t}
-                onActivate={() => void onActivate(binding)}
-                onPreview={() => void openPreview(binding)}
+                onSetDefault={() => void onSetDefault(binding)}
+                onToggleEnabled={() => void onToggleEnabled(binding)}
                 onEdit={() => setDialog({ open: true, binding })}
                 onDelete={() => void onDelete(binding)}
                 onTest={() => void test(binding)}
@@ -845,8 +1038,9 @@ export function AgentPage({
         env={activeEnv}
         envLabel={selectedInfo?.label}
         binding={dialog.binding}
+        existingAliases={bindings.map((b) => b.alias)}
         suppliers={config.suppliers}
-        isActive={dialog.binding?.id === activeId}
+        isDefault={dialog.binding?.id === defaultId}
         t={t}
         saving={saving}
         onClose={() => setDialog({ open: false, binding: null })}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Check, Copy, Eye, EyeOff, Loader2 } from "lucide-react";
+import { Activity, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -19,7 +19,6 @@ import type {
   AgentConfig,
   AgentConfigInput,
   AgentKind,
-  AgyMode,
   ClaudeAuthMode,
   Config,
   Env,
@@ -33,7 +32,9 @@ import {
   ENV_LABELS,
   PROTOCOL_FULL_LABELS,
   REASONING_OPTIONS,
+  defaultAlias,
   effectiveKey,
+  validateAlias,
 } from "@/lib/types";
 
 interface BindingDialogProps {
@@ -42,12 +43,13 @@ interface BindingDialogProps {
   env: Env;
   envLabel?: string;
   binding: AgentConfig | null;
+  existingAliases: string[];
   suppliers: Config["suppliers"];
-  isActive: boolean;
+  isDefault: boolean;
   t: Messages;
   saving: boolean;
   onClose: () => void;
-  onSubmit: (input: AgentConfigInput, activate: boolean) => Promise<void>;
+  onSubmit: (input: AgentConfigInput, setDefault: boolean) => Promise<void>;
   onTest: (
     supplierId: string,
     model: string,
@@ -57,14 +59,21 @@ interface BindingDialogProps {
   onRefreshModels: (supplierId: string) => Promise<void>;
 }
 
+const CLAUDE_BEHAVES_AS_PRESETS = [
+  "claude-sonnet-4-6",
+  "claude-opus-4-6",
+  "claude-haiku-4-5",
+];
+
 export function BindingDialog({
   open,
   agent,
   env,
   envLabel,
   binding,
+  existingAliases,
   suppliers,
-  isActive,
+  isDefault,
   t,
   saving,
   onClose,
@@ -77,6 +86,9 @@ export function BindingDialog({
   const [supplierId, setSupplierId] = useState("");
   const [keyId, setKeyId] = useState<string>("");
   const [model, setModel] = useState("");
+  const [alias, setAlias] = useState("");
+  const [aliasTouched, setAliasTouched] = useState(false);
+  const [enabled, setEnabled] = useState(true);
   const [reasoning, setReasoning] = useState("");
   const [planReasoning, setPlanReasoning] = useState("");
   const [context, setContext] = useState("");
@@ -88,9 +100,7 @@ export function BindingDialog({
   const [subagent, setSubagent] = useState("");
   const [claudeLockEffortEnv, setClaudeLockEffortEnv] = useState(false);
   const [claudeAuthMode, setClaudeAuthMode] = useState<ClaudeAuthMode>("auth_token");
-  const [agyMode, setAgyMode] = useState<AgyMode>("shared_gateway");
-  const [copiedCmd, setCopiedCmd] = useState(false);
-  const [showExportKey, setShowExportKey] = useState(false);
+  const [claudeBehavesAs, setClaudeBehavesAs] = useState("");
   const testReqIdRef = useRef(0);
   const [webSearchMode, setWebSearchMode] = useState<GrokWebSearch["mode"]>("follow");
   const [webSearchModel, setWebSearchModel] = useState("");
@@ -102,12 +112,7 @@ export function BindingDialog({
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
 
-  const allowedProtocols = useMemo(() => {
-    if (agent === "agy" && agyMode === "standalone_gemini") {
-      return ["genai"] as Protocol[];
-    }
-    return capabilities.protocols;
-  }, [agent, agyMode, capabilities.protocols]);
+  const allowedProtocols = capabilities.protocols;
 
   const compatibleSuppliers = useMemo(
     () => suppliers.filter((supplier) => supplier.protocols.includes(protocol)),
@@ -123,7 +128,6 @@ export function BindingDialog({
   useEffect(() => {
     if (!open) {
       setInitializedKey(null);
-      setShowExportKey(false);
       return;
     }
     const key = `${agent}:${env}:${binding?.id ?? "new"}`;
@@ -136,11 +140,17 @@ export function BindingDialog({
     const initialSupplier =
       suppliers.find((item) => item.id === binding?.supplier_id) ??
       suppliers.find((item) => item.protocols.includes(initialProtocol));
+    const initialModel = binding?.model ?? initialSupplier?.models[0]?.model ?? "";
+    const initialAlias =
+      binding?.alias || (initialSupplier && initialModel ? defaultAlias(initialSupplier, initialModel) : "");
 
     setProtocol(initialProtocol);
     setSupplierId(initialSupplier?.id ?? "");
     setKeyId(binding?.key_id ?? "");
-    setModel(binding?.model ?? initialSupplier?.models[0]?.model ?? "");
+    setModel(initialModel);
+    setAlias(initialAlias);
+    setAliasTouched(Boolean(binding?.alias));
+    setEnabled(binding?.enabled ?? true);
     setReasoning(binding?.reasoning_effort ?? "");
     setPlanReasoning(binding?.plan_reasoning_effort ?? "");
     setContext(binding?.context_length ?? "");
@@ -152,7 +162,7 @@ export function BindingDialog({
     setSubagent(binding?.claude_models?.subagent ?? "");
     setClaudeLockEffortEnv(Boolean(binding?.claude_lock_effort_env));
     setClaudeAuthMode(binding?.claude_auth_mode ?? "auth_token");
-    setAgyMode(binding?.agy_mode ?? "shared_gateway");
+    setClaudeBehavesAs(binding?.claude_behaves_as ?? "");
     setWebSearchMode(binding?.grok_web_search?.mode ?? "follow");
     setWebSearchModel(
       binding?.grok_web_search?.mode === "model" ? binding.grok_web_search.model : "",
@@ -163,11 +173,9 @@ export function BindingDialog({
     setInitializedKey(key);
   }, [open, agent, env, binding, suppliers, capabilities.protocols, initializedKey]);
 
-  const chooseAgyMode = (nextMode: AgyMode) => {
-    setAgyMode(nextMode);
-    if (nextMode === "standalone_gemini" && protocol !== "genai") {
-      chooseProtocol("genai");
-    }
+  const syncAutoAlias = (nextSupplier: typeof supplier, nextModel: string) => {
+    if (aliasTouched) return;
+    setAlias(defaultAlias(nextSupplier, nextModel));
   };
 
   const chooseProtocol = (next: Protocol) => {
@@ -176,9 +184,12 @@ export function BindingDialog({
     if (!supplier?.protocols.includes(next)) {
       const fallback = suppliers.find((item) => item.protocols.includes(next));
       setSupplierId(fallback?.id ?? "");
-      if (fallback && !fallback.models.some((item) => item.model === model)) {
-        setModel(fallback.models[0]?.model ?? "");
-      }
+      const nextModel =
+        fallback && !fallback.models.some((item) => item.model === model)
+          ? (fallback.models[0]?.model ?? "")
+          : model;
+      setModel(nextModel);
+      syncAutoAlias(fallback, nextModel);
     }
   };
 
@@ -187,29 +198,30 @@ export function BindingDialog({
     setTestResult(null);
     setKeyId("");
     const next = suppliers.find((item) => item.id === nextId);
-    if (next && !next.models.some((item) => item.model === model)) {
-      setModel(next.models[0]?.model ?? "");
-    }
+    const nextModel =
+      next && !next.models.some((item) => item.model === model)
+        ? (next.models[0]?.model ?? "")
+        : model;
+    setModel(nextModel);
+    syncAutoAlias(next, nextModel);
   };
 
-  const defaultAccount = effectiveKey(supplier, undefined);
-  const selectedAccount = effectiveKey(supplier, keyId || undefined);
-  const rawApiKey = selectedAccount?.api_key ?? "";
-  const maskedApiKey = rawApiKey
-    ? rawApiKey.length <= 8
-      ? "••••"
-      : `${rawApiKey.slice(0, 4)}…${rawApiKey.slice(-4)}`
-    : "<YOUR_KEY>";
-  const formatEnvCmd = (val: string) => {
-    if (env === "windows") {
-      return `$env:GEMINI_API_KEY='${val.replace(/'/g, "''")}'`;
-    }
-    return `export GEMINI_API_KEY='${val.replace(/'/g, "'\\''")}'`;
-  };
-  const envExportCmdDisplay = formatEnvCmd(
-    showExportKey && rawApiKey ? rawApiKey : maskedApiKey,
+  const otherAliases = useMemo(
+    () =>
+      existingAliases.filter((item) => !binding || item !== binding.alias),
+    [existingAliases, binding],
   );
-  const envExportCmdCopy = formatEnvCmd(rawApiKey || "<YOUR_KEY>");
+
+  const aliasError = useMemo(() => {
+    const trimmed = alias.trim();
+    if (!trimmed) return "别名不能为空";
+    const fmtErr = validateAlias(trimmed);
+    if (fmtErr) return fmtErr;
+    if (otherAliases.includes(trimmed)) return `模型别名已存在：${trimmed}`;
+    return null;
+  }, [alias, otherAliases]);
+
+  const defaultAccount = effectiveKey(supplier, undefined);
 
   const buildInput = (): AgentConfigInput | null => {
     if (!supplierId) {
@@ -222,6 +234,10 @@ export function BindingDialog({
     }
     if (!model.trim()) {
       setError(t.selectModel);
+      return null;
+    }
+    if (aliasError) {
+      setError(aliasError);
       return null;
     }
     const compactValue =
@@ -239,6 +255,8 @@ export function BindingDialog({
       key_id: keyId || undefined,
       protocol,
       model: model.trim(),
+      alias: alias.trim(),
+      enabled,
       reasoning_effort: capabilities.reasoning_effort ? reasoning || undefined : undefined,
       plan_reasoning_effort: capabilities.plan_reasoning_effort
         ? planReasoning || undefined
@@ -258,20 +276,20 @@ export function BindingDialog({
         ? claudeLockEffortEnv
         : undefined,
       claude_auth_mode: capabilities.claude_auth_mode ? claudeAuthMode : undefined,
+      claude_behaves_as: agent === "claude" ? claudeBehavesAs.trim() || undefined : undefined,
       grok_web_search: capabilities.grok_web_search
         ? webSearchMode === "model"
           ? { mode: "model", model: webSearchModel.trim() }
           : { mode: webSearchMode }
         : undefined,
-      agy_mode: capabilities.agy_mode ? agyMode : undefined,
     };
   };
 
-  const submit = async (activate: boolean) => {
+  const submit = async (setDefault: boolean) => {
     const input = buildInput();
     if (!input) return;
     try {
-      await onSubmit(input, activate);
+      await onSubmit(input, setDefault);
     } catch (submitError) {
       setError(errorText(submitError));
     }
@@ -298,17 +316,6 @@ export function BindingDialog({
     }
   };
 
-  const copyEnvCommand = async () => {
-    if (!navigator.clipboard) return;
-    try {
-      await navigator.clipboard.writeText(envExportCmdCopy);
-      setCopiedCmd(true);
-      window.setTimeout(() => setCopiedCmd(false), 1600);
-    } catch {
-      // 剪贴板不可用时静默忽略，避免误报成功
-    }
-  };
-
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent
@@ -323,71 +330,11 @@ export function BindingDialog({
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
             {AGENT_LABELS[agent]} · {envLabel ?? ENV_LABELS[env]}
-            {isActive ? ` · ${t.inUse}` : ""}
+            {isDefault ? ` · ${t.defaultBadge}` : ""}
           </DialogDescription>
         </DialogHeader>
 
         <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
-          {capabilities.agy_mode ? (
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground">
-                {t.agyModeLabel}
-              </Label>
-              <CxcSelect
-                value={agyMode}
-                onValueChange={(value) => chooseAgyMode(value as AgyMode)}
-                options={[
-                  { value: "shared_gateway", label: t.agyModeShared },
-                  { value: "standalone_gemini", label: t.agyModeStandalone },
-                ]}
-              />
-              {agyMode === "shared_gateway" ? (
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  {t.agySharedHint}
-                </p>
-              ) : (
-                <div className="space-y-1.5 rounded-lg border border-border bg-muted/50 p-2.5">
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    {t.agyStandaloneHint}
-                  </p>
-                  <div className="flex items-center gap-1.5">
-                    <code className="min-w-0 flex-1 truncate rounded bg-card px-2 py-1 font-mono text-[11px] text-foreground">
-                      {envExportCmdDisplay}
-                    </code>
-                    {rawApiKey ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        aria-label={showExportKey ? "隐藏 Key" : "显示 Key"}
-                        onClick={() => setShowExportKey((v) => !v)}
-                      >
-                        {showExportKey ? (
-                          <EyeOff className="size-3" />
-                        ) : (
-                          <Eye className="size-3" />
-                        )}
-                      </Button>
-                    ) : null}
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => void copyEnvCommand()}
-                    >
-                      {copiedCmd ? (
-                        <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
-                      ) : (
-                        <Copy className="size-3" />
-                      )}
-                      {copiedCmd ? t.copied : t.copyEnvCmd}
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : null}
-
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground">
@@ -461,6 +408,7 @@ export function BindingDialog({
               refreshError={refreshError}
               onChange={(next) => {
                 setModel(next);
+                syncAutoAlias(supplier, next);
                 setTestResult(null);
               }}
               onOpenChange={setPickerOpen}
@@ -480,6 +428,49 @@ export function BindingDialog({
             />
           </div>
 
+          <div className="space-y-1.5">
+            <Label className="text-xs font-semibold text-muted-foreground">
+              {t.aliasLabel}
+            </Label>
+            <Input
+              value={alias}
+              onChange={(event) => {
+                setAliasTouched(true);
+                setAlias(event.target.value);
+              }}
+              placeholder={t.aliasPlaceholder}
+              className={`h-9 rounded-md bg-input font-mono text-xs ${
+                alias.trim() && aliasError
+                  ? "border-red-400 focus-visible:ring-red-400/30"
+                  : "border-border"
+              }`}
+            />
+            {alias.trim() && aliasError ? (
+              <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                {aliasError}
+              </p>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">{t.aliasHint}</p>
+            )}
+          </div>
+
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/35 p-3">
+            <input
+              type="checkbox"
+              checked={enabled}
+              onChange={(event) => setEnabled(event.target.checked)}
+              className="mt-0.5 size-4 rounded border-border accent-primary"
+            />
+            <span className="space-y-0.5">
+              <span className="block text-xs font-semibold text-foreground">
+                {t.routeEnabledLabel}
+              </span>
+              <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                {t.routeEnabledHint}
+              </span>
+            </span>
+          </label>
+
           {testResult ? (
             <div
               role="status"
@@ -492,6 +483,28 @@ export function BindingDialog({
             >
               {testResult.ok ? t.success : t.failed} · {testResult.latency_ms} ms
               {testResult.error ? ` · ${testResult.error}` : ""}
+            </div>
+          ) : null}
+
+          {agent === "claude" ? (
+            <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3">
+              <Label className="text-xs font-semibold text-muted-foreground">
+                {t.claudeBehavesAsLabel}
+              </Label>
+              <CxcSelect
+                value={claudeBehavesAs}
+                onValueChange={setClaudeBehavesAs}
+                options={[
+                  { value: "", label: t.claudeBehavesAsAuto },
+                  ...CLAUDE_BEHAVES_AS_PRESETS.map((preset) => ({
+                    value: preset,
+                    label: preset,
+                  })),
+                ]}
+              />
+              <p className="text-[11px] text-muted-foreground">
+                {t.claudeBehavesAsHint}
+              </p>
             </div>
           ) : null}
 
@@ -679,21 +692,25 @@ export function BindingDialog({
             onClick={() => void runTest()}
             disabled={testing || saving || !supplierId || !model.trim()}
           >
-            {testing ? <Loader2 className="size-3.5 animate-spin" /> : <Activity className="size-3.5" />}
+            {testing ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Activity className="size-3.5" />
+            )}
             {t.test}
           </Button>
           <Button size="sm" onClick={() => void submit(false)} disabled={saving}>
             {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
             {saving ? t.saving : t.save}
           </Button>
-          {!binding ? (
+          {!binding && enabled ? (
             <Button
               size="sm"
               variant="secondary"
               onClick={() => void submit(true)}
               disabled={saving}
             >
-              {t.saveAndActivate}
+              {t.saveAndSetDefault}
             </Button>
           ) : null}
         </DialogFooter>
