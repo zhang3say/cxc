@@ -51,15 +51,15 @@ Task 1 (config/agent/sync v6)
 
 ### Phase 3: Windows ↔ WSL 互通与 Tauri 桌面后台生命周期
 - [x] Task 7: 实现 Windows ↔ WSL 回环探测与 NAT 模式 stdio 多路复用转发桥（依赖：Task 2）
-- [ ] Task 8: 集成 Tauri 后台代理随启停、动态托盘状态、开机自启与新版 Tauri 命令（依赖：Task 6, Task 7）
-- [ ] Checkpoint 3: `cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test -p cxc-core && cargo build -p cxc-desktop`
+- [x] Task 8: 集成 Tauri 后台代理随启停、动态托盘状态、开机自启与新版 Tauri 命令（依赖：Task 6, Task 7）
+- [x] Checkpoint 3: `cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test -p cxc-core && cargo build -p cxc-desktop`
 
 ### Phase 4: 桌面前端 UI 重构与整体验收
-- [ ] Task 9: 更新前端类型契约、API 封装、Mock 与 i18n 文案（依赖：Task 8）
-- [ ] Task 10: 重构 Agent 页、路由行与绑定弹窗（依赖：Task 9）
-- [ ] Task 11: 新增顶部代理状态栏与设置页本地代理/自启配置（依赖：Task 9）
-- [ ] Task 12: 同步 README 文档与全链路最终回归验收（依赖：Task 10, Task 11）
-- [ ] Checkpoint 4: 全量格式化、clippy、单测、桌面端 Rust 编译与前端 `tsc` + `npm run build` 全部通过
+- [x] Task 9: 更新前端类型契约、API 封装、Mock 与 i18n 文案（依赖：Task 8）
+- [x] Task 10: 重构 Agent 页、路由行与绑定弹窗（依赖：Task 9）
+- [x] Task 11: 新增顶部代理状态栏与设置页本地代理/自启配置（依赖：Task 9）
+- [x] Task 12: 同步 README 文档与全链路最终回归验收（依赖：Task 10, Task 11）
+- [x] Checkpoint 4: 全量格式化、clippy、单测、桌面端 Rust 编译与前端 `tsc` + `npm run build` 全部通过
 
 ## Parallelization Opportunities
 

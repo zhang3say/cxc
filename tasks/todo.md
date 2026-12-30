@@ -209,14 +209,14 @@
 **Description:** 在 `cxc-desktop/src-tauri` 接入 `tauri-plugin-autostart`（传入 `--autostart` 实现开机静默驻托盘）；在 `AppState` 管理 `ProxyManager` 与 `WslBridgeManager`；`.setup()` 自动启动代理（默认 `52033`，冲突时报错不崩溃）与 WSL 探测/桥接；托盘保留只读状态 `MenuItem` 句柄，随状态/端口/WSL 模式变化调用 `set_text(...)` 就地刷新；暴露新版命令（`get_proxy_status`、`save_proxy_port`、`reset_proxy_token`、`set_wsl_bridge_enabled`、`reprobe_wsl_bridge`、`connect_agent`、`disconnect_agent`、`set_default_binding`、`set_binding_enabled`、`set_antigravity_wire_protocol`、`preview_agent_apply`），并在配置/中转站/同步变更时统一热更新 `RouteTable` + 自动透明重写已接入槽位 + 推送 `config-updated` / `proxy-status-updated` 事件。
 
 **Acceptance criteria:**
-- [ ] 端口冲突时不 panic，托盘与 `get_proxy_status` 如实返回中文错误。
-- [ ] 任意绑定/供应商/Key/同步/端口/Token 变更均在 `config_lock` 保护下热更新内存 `RouteTable` 并自动透明重写已接入槽位；重写失败时保留已更新内存路由并在响应中返回 `warnings`。
-- [ ] `tauri-plugin-autostart` 权限与 `--autostart` 隐藏启动逻辑配置完整。
+- [x] 端口冲突时不 panic，托盘与 `get_proxy_status` 如实返回中文错误。
+- [x] 任意绑定/供应商/Key/同步/端口/Token 变更均在 `config_lock` 保护下热更新内存 `RouteTable` 并自动透明重写已接入槽位；重写失败时保留已更新内存路由并在响应中返回 `warnings`。
+- [x] `tauri-plugin-autostart` 权限与 `--autostart` 隐藏启动逻辑配置完整。
 
 **Verification:**
-- [ ] Tests pass: `cargo test -p cxc-desktop`
-- [ ] Build succeeds: `cargo build -p cxc-desktop`
-- [ ] Manual check: 检查 `capabilities/default.json` 含 `autostart` 最小权限集。
+- [x] Tests pass: `cargo test -p cxc-desktop`
+- [x] Build succeeds: `cargo build -p cxc-desktop`
+- [x] Manual check: 检查 `capabilities/default.json` 含 `autostart` 最小权限集。
 
 **Dependencies:** Task 6, Task 7
 
@@ -231,10 +231,10 @@
 ---
 
 ### Checkpoint 3: Backend & Desktop Shell
-- [ ] `cargo fmt --all -- --check` 通过
-- [ ] `cargo clippy --all-targets -- -D warnings` 零警告通过
-- [ ] `cargo test -p cxc-core` 与 `cargo test -p cxc-desktop` 全部通过
-- [ ] `cargo build -p cxc-desktop` 编译通过
+- [x] `cargo fmt --all -- --check` 通过
+- [x] `cargo clippy --all-targets -- -D warnings` 零警告通过
+- [x] `cargo test -p cxc-core` 与 `cargo test -p cxc-desktop` 全部通过
+- [x] `cargo build -p cxc-desktop` 编译通过
 
 ---
 
@@ -245,13 +245,13 @@
 **Description:** 在 `cxc-desktop/package.json` 添加 `@tauri-apps/plugin-autostart`；同步更新 `types.ts`（`ProxyConfig`、`ProxyStatus`、`WslBridgeStatus`、`AgentSlot` v6、`AgentConfig.{alias, enabled, claude_behaves_as}`，移除 `AgyMode`）、`api.ts`（对接 Task 8 新版命令与返回 `warnings`）、`mock.ts`（开发浏览器预览完整可用，默认端口 `52033`）与 `i18n.ts` 中文文案。
 
 **Acceptance criteria:**
-- [ ] 前端类型与 `cxc-core` / `src-tauri` 序列化字段（`snake_case`）严格一一对应。
-- [ ] `mock.ts` 支持模拟代理状态、WSL 模式切换、别名增删改启停与预览，无编译报错。
-- [ ] 移除全部失效的旧 `activateBinding` / `AgyMode` 类型与死代码。
+- [x] 前端类型与 `cxc-core` / `src-tauri` 序列化字段（`snake_case`）严格一一对应。
+- [x] `mock.ts` 支持模拟代理状态、WSL 模式切换、别名增删改启停与预览，无编译报错。
+- [x] 移除全部失效的旧 `activateBinding` / `AgyMode` 类型与死代码。
 
 **Verification:**
-- [ ] Build succeeds: `cd cxc-desktop && npx tsc --noEmit`（允许 Task 10/11 尚未改完的组件暂时在 Task 10/11 收敛后全绿，或同步最小适配）
-- [ ] Manual check: 核对 `types.ts` 默认端口文案与 `52033` 一致。
+- [x] Build succeeds: `cd cxc-desktop && npx tsc --noEmit`（允许 Task 10/11 尚未改完的组件暂时在 Task 10/11 收敛后全绿，或同步最小适配）
+- [x] Manual check: 核对 `types.ts` 默认端口文案与 `52033` 一致。
 
 **Dependencies:** Task 8
 
@@ -271,13 +271,13 @@
 **Description:** 按 `docs/design.md` 暖纸蓝调风格重构 Agent 页面：顶部展示代理接入状态（未接入 / 已接入 / 配置漂移）、本机代理 URL 摘要、一键「接入代理 / 重新写入」（异常漂移重试）、「预览变更」、「断开还原」；Antigravity / `agy` 槽位展示线协议单选开关（`OpenAI` / `GenAI`）及 ≤32 模型提示；Claude Desktop 告警卡片附带一键复制本地代理 URL 与本地 Token 按钮；路由列表行展示 `/model` 别名（一键复制）、来源中转站/账号/真实模型、协议贴纸、设为默认、启用开关、编辑/删除；绑定弹窗自动生成 `<supplier_slug>/<model>` 默认别名（实时校验禁止空白/`#`/`:`/重名），Claude 槽位增加 `behavesAs` 选填项，移除 `AgyMode`。
 
 **Acceptance criteria:**
-- [ ] 所有绑定变更均反馈自动透明重写结果（成功静默/轻提示；若写盘失败明确展示告警并标为漂移可重试）。
-- [ ] `preview_agent_apply` 异步请求使用 `reqId` 防止竞态覆盖，Token 始终掩码展示。
-- [ ] 界面清爽无多余旧“切换激活”残留文案，支持复制别名与 Claude Desktop 网关参数。
+- [x] 所有绑定变更均反馈自动透明重写结果（成功静默/轻提示；若写盘失败明确展示告警并标为漂移可重试）。
+- [x] `preview_agent_apply` 异步请求使用 `reqId` 防止竞态覆盖，Token 始终掩码展示。
+- [x] 界面清爽无多余旧“切换激活”残留文案，支持复制别名与 Claude Desktop 网关参数。
 
 **Verification:**
-- [ ] Build succeeds: `cd cxc-desktop && npx tsc --noEmit`
-- [ ] Manual check: 检查暗色/亮色与窄宽度下卡片按钮不溢出重叠。
+- [x] Build succeeds: `cd cxc-desktop && npx tsc --noEmit`
+- [x] Manual check: 检查暗色/亮色与窄宽度下卡片按钮不溢出重叠。
 
 **Dependencies:** Task 9
 
@@ -295,13 +295,13 @@
 **Description:** 在 `App.tsx` 订阅 `config-updated` 与 `proxy-status-updated` 事件并维护实时 `ProxyStatus`；在 `Header.tsx` 增加紧凑的代理状态指示灯（如 `:52033` + 悬浮 Tooltip 展示 WSL 连通模式/异常原因）；在 `SettingsDialog.tsx` 新增「本地代理」分组（代理端口修改与保存提示、本地 Token 掩码显示/复制/确认重置、Windows WSL 自动桥接开关与重新探测按钮、开机自启开关），并在「同步」分组补充「本地代理端口与本地 Token 仅存本机，不参与 Gist 同步」的显式说明。
 
 **Acceptance criteria:**
-- [ ] 代理未启动或端口占用时，Header 状态灯与 SettingsDialog 明确呈现异常原因与端口修改入口。
-- [ ] 重置本地 Token 与修改端口前有明确内联确认（提示将自动重写所有已接入 Agent 配置）。
-- [ ] Gist 同步说明清晰标注 `proxy.token` / 端口不同步、本机 `connected` 互不覆盖。
+- [x] 代理未启动或端口占用时，Header 状态灯与 SettingsDialog 明确呈现异常原因与端口修改入口。
+- [x] 重置本地 Token 与修改端口前有明确内联确认（提示将自动重写所有已接入 Agent 配置）。
+- [x] Gist 同步说明清晰标注 `proxy.token` / 端口不同步、本机 `connected` 互不覆盖。
 
 **Verification:**
-- [ ] Build succeeds: `cd cxc-desktop && npx tsc --noEmit && npm run build`
-- [ ] Manual check: 检查 `App.tsx` 事件监听卸载时正确调用 `unlisten`。
+- [x] Build succeeds: `cd cxc-desktop && npx tsc --noEmit && npm run build`
+- [x] Manual check: 检查 `App.tsx` 事件监听卸载时正确调用 `unlisten`。
 
 **Dependencies:** Task 9
 
@@ -319,13 +319,13 @@
 **Description:** 更新 `README.md` 与 `README_en.md`，准确反映 CXC 纯模型转发代理模式（默认端口 `52033`、配置 v6、6 Agent `/model` 免重启切换、Windows ↔ WSL Mirrored/NAT 桥接、本地 Token 鉴权与 Gist 脱敏同步范围）；执行全链路格式化、clippy、Rust 单测、桌面端编译及前端构建检查，并做本机 `/health` 轻量只读冒烟确认。
 
 **Acceptance criteria:**
-- [ ] `README.md` 与 `README_en.md` 无过时“单选直写切换”或 `AgyMode::StandaloneGemini` 描述。
-- [ ] 全链路命令全部通过，工作区除预期改动外无临时垃圾文件。
+- [x] `README.md` 与 `README_en.md` 无过时“单选直写切换”或 `AgyMode::StandaloneGemini` 描述。
+- [x] 全链路命令全部通过，工作区除预期改动外无临时垃圾文件。
 
 **Verification:**
-- [ ] Tests pass: `cargo test -p cxc-core && cargo test -p cxc-desktop`
-- [ ] Build succeeds: `cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo build -p cxc-desktop && cd cxc-desktop && npx tsc --noEmit && npm run build`
-- [ ] Manual check: 检查 `git diff --stat` 与 `git status --short`。
+- [x] Tests pass: `cargo test -p cxc-core && cargo test -p cxc-desktop`
+- [x] Build succeeds: `cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo build -p cxc-desktop && cd cxc-desktop && npx tsc --noEmit && npm run build`
+- [x] Manual check: 检查 `git diff --stat` 与 `git status --short`。
 
 **Dependencies:** Task 10, Task 11
 
@@ -338,9 +338,9 @@
 ---
 
 ### Checkpoint 4: Complete
-- [ ] `cargo fmt --all -- --check` 通过
-- [ ] `cargo clippy --all-targets -- -D warnings` 零警告通过
-- [ ] `cargo test -p cxc-core && cargo test -p cxc-desktop` 全部通过
-- [ ] `cargo build -p cxc-desktop` 编译通过
-- [ ] `cd cxc-desktop && npx tsc --noEmit && npm run build` 通过
-- [ ] 所有验收标准满足，准备提交与交付
+- [x] `cargo fmt --all -- --check` 通过
+- [x] `cargo clippy --all-targets -- -D warnings` 零警告通过
+- [x] `cargo test -p cxc-core && cargo test -p cxc-desktop` 全部通过
+- [x] `cargo build -p cxc-desktop` 编译通过
+- [x] `cd cxc-desktop && npx tsc --noEmit && npm run build` 通过
+- [x] 所有验收标准满足，准备提交与交付

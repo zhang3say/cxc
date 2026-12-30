@@ -2,39 +2,44 @@
 
 [简体中文](README.md) | English
 
-> One place to manage API relays for Codex, Claude Code, Grok CLI, OpenCode, Antigravity CLI (`agy`), and Antigravity Desktop — configure once, switch per agent.
+> A pure local model-forwarding proxy for Codex, Claude Code, Grok CLI, OpenCode, Antigravity CLI (`agy`), and Antigravity Desktop. Bind multiple models from one or many relays and switch models and reasoning effort directly inside each agent with `/model` — zero restarts.
 
 [![Rust Version](https://img.shields.io/badge/rust-1.96%2B-orange)](https://www.rust-lang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 ![CXC Desktop Preview](docs/images/cxc.webp)
 
-CXC is a desktop app for managing API relay endpoints used by AI coding tools. Relays, accounts and models are stored once; each agent picks which relay, which account and which model to use, and one click writes it into that tool's config file.
+CXC is a desktop app that runs an ultra-clean local model-forwarding proxy for AI coding tools. Real upstream API keys stay strictly inside CXC's local config. All agents connect to `http://127.0.0.1:52033` (configurable) using a local `cxc_local_...` token with zero request logging, zero protocol translation, and lossless SSE streaming pass-through.
 
 ## Features
 
-- **Agent = tool + environment** — Codex, Claude Code, Grok CLI, OpenCode, `agy` CLI and Antigravity Desktop have independent slots under WSL and Windows. Detects desktop bundles (MSIX / `app.asar`) and WSL remote servers (`~/.antigravity-server`, `app-server-daemon`, `ccd-cli`) with cross-environment notices; unreachable environments are hidden.
-- **Global relays** — One record per endpoint: base URL, protocol set, model catalog, remark.
-- **Multiple accounts** — A relay can hold several API keys (personal / team / spare). A binding either picks a specific account or follows the relay default.
-- **Binding list** — Each agent keeps multiple bindings (relay + account + model + reasoning effort + context length + compact ratio). Exactly one is active; supports clean disconnect, drift detection, and redacted write previews.
-- **Four-protocol probing** — Probes OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini (GenAI) separately to detect what a relay supports.
-- **Model picker** — Searchable, keyboard-driven, with an inline refresh for the relay's model list. Retired models are dropped; surviving models keep their test results.
-- **Connectivity tests** — Sends a real inference request per model and records latency, per relay or per model, attributed to the account used.
-- **Card / list views** — The relay page switches between cards and a table; list is the default.
-- **Safe writes** — Preserves a read-only `.cxc-origin.bak` before first takeover, creates `.bak` on every update, and writes atomically (Unix `0600` temp file); a failed write leaves CXC's own config unchanged.
-- **Also included** — System tray, optional Gist sync (AES-256-GCM), light/dark themes, Chinese/English UI.
+- **Pure local model proxy** — Embedded `axum` engine bound strictly to `127.0.0.1:<port>` (default `52033`, never `0.0.0.0`). `/health` is unauthenticated and returns only `{ ok, instance_id, port }`. Every `/a/<agent>/<env>/...` route enforces constant-time verification of a 256-bit local random token.
+- **Lossless same-protocol pass-through** — No protocol translation, no retries, no request logs, and no token/cost analytics. Disables the default 2 MB body limit and automatic decompression, rewrites only the top-level JSON `"model"` field, preserves unknown nested fields and open headers (e.g., `anthropic-beta`), and keeps in-flight SSE streams intact across hot reloads.
+- **In-agent `/model` switching** — Bind multiple models from the same or different relays into each `(Agent, Env)` slot under unique aliases (default `<supplier_slug>/<model>`). Changes hot-reload the in-memory route table and transparently rewrite connected agent config files.
+- **Agent = tool + environment** — Independent WSL and Windows slots for all six agents:
+  - **Codex**: Configures `model_provider = "cxc"`, `supports_websockets = false`, and `model_catalog_url` serving Codex-native model metadata.
+  - **Claude Code**: Writes `modelPicker` (with `behavesAs` capability presets) and `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = "1"`. Claude Desktop ignores CLI `modelPicker`, so the UI provides one-click copy buttons for the local proxy URL and token.
+  - **OpenCode**: Supports all 4 protocols including Google GenAI, dynamically generating `cxc-*` providers (V2 & V1 compatible).
+  - **Grok CLI**: Writes `[model_providers.cxc-<proto>]` and `[model."<alias>"]`.
+  - **Antigravity Desktop & `agy` CLI**: Share `~/.gemini/config/config.json` with a single wire protocol (`OpenAI Chat` or `Google GenAI`), merging enabled models from both (up to 32 models) with independent disconnect handling.
+- **Adaptive Windows ↔ WSL networking** — Probes `http://127.0.0.1:<port>/health` `instance_id` inside WSL. Mirrored mode passes through with zero overhead; NAT mode automatically spawns a lightweight `wsl.exe` stdin/stdout multiplexed loopback forwarder (no firewall or admin privileges required; exits cleanly on EOF).
+- **Global relays & multi-account keys** — Store each relay once (base URL, probed protocols, model catalog, remark) with multiple API keys (personal / team / spare). Each route picks a specific account or follows the relay default.
+- **Four-protocol probing & connectivity tests** — Probes OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Google Gemini (GenAI), with per-model and bulk latency tests.
+- **Safe writes & drift recovery** — Preserves a read-only `.cxc-origin.bak` before first takeover, writes `.bak` backups, and commits atomically via unique temp files (`0600` on Unix). If auto-rewrite fails on disk, the in-memory route table stays updated and CXC surfaces explicit warnings and marks the slot drifted for one-click retry.
+- **Dynamic tray & autostart** — System tray displays live proxy status and connected slots, with optional login autostart silently in the tray.
+- **Gist sync privacy (v6)** — Optional AES-256-GCM encrypted GitHub Gist sync. The local proxy port and `cxc_local_...` token are **never uploaded to Gist**, and per-device `connected` status is never overwritten across machines.
 
 ## Screenshots
 
-| Relays | Bindings and model tests |
+| Relays | Model routes and tests |
 | --- | --- |
-| ![Relays](docs/images/suppliers.webp) | ![Bindings and model tests](docs/images/binding.webp) |
+| ![Relays](docs/images/suppliers.webp) | ![Model routes and tests](docs/images/binding.webp) |
 
 ## Install
 
 Download the installer for your platform from [Releases](https://github.com/zhang3say/cxc/releases).
 
-Existing configuration is taken over automatically on first launch — see [Configuration migration](#configuration-migration).
+Existing configs are backed up and migrated automatically on first launch — see [Configuration migration](#configuration-migration).
 
 ## Development
 
@@ -58,15 +63,20 @@ npm run dev
 ## Build and test
 
 ```bash
+# Core unit tests (including wiremock E2E proxy & WSL multiplexer tests)
 cargo test -p cxc-core
 
+# Desktop unit tests and static checks
+cargo test -p cxc-desktop
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
 
+# Frontend type check and build
 cd cxc-desktop
 npx tsc --noEmit
 npm run build
 
+# Package locally
 npm run tauri build
 ```
 
@@ -81,8 +91,6 @@ git tag cxc-desktop-v1.0.1
 git push origin cxc-desktop-v1.0.1
 ```
 
-Exception: `v1.0.0` is a one-time bridge tag (the workflow also accepts `v*`). Older 0.1.x updaters only recognize tags starting with `v`.
-
 ## Configuration
 
 CXC keeps its own config in the system config directory:
@@ -90,7 +98,7 @@ CXC keeps its own config in the system config directory:
 - Linux / WSL: `~/.config/cxc/config.yaml`
 - Windows: `%APPDATA%\cxc\config.yaml`
 
-Writing to a target tool updates these files:
+When connected, CXC updates the following official config files (only the local proxy URL and masked/local token are written — never real upstream API keys):
 
 | Tool | WSL / Linux | Windows |
 |---|---|---|
@@ -98,27 +106,22 @@ Writing to a target tool updates these files:
 | Claude Code | `~/.claude/settings.json` | `%USERPROFILE%\.claude\settings.json` |
 | Grok CLI | `~/.grok/config.toml` | `%USERPROFILE%\.grok\config.toml` |
 | OpenCode | `~/.config/opencode/opencode.json(c)` | `%USERPROFILE%\.config\opencode\opencode.json(c)` |
-| Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/settings.json` (shared mode also writes `~/.gemini/config/config.json`) | `%USERPROFILE%\.gemini\antigravity-cli\settings.json` |
+| Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/settings.json` + shared `~/.gemini/config/config.json` | `%USERPROFILE%\.gemini\antigravity-cli\settings.json` + shared `~/.gemini/config/config.json` |
 | Antigravity Desktop | `~/.gemini/config/config.json` | `%USERPROFILE%\.gemini\config\config.json` (WSL side takes effect when linked to WSL) |
-
-Each tool has one binding list per environment; the active binding is written to that environment's config file. A read-only `.cxc-origin.bak` is saved on first takeover, and `.bak` before each update.
 
 ### Configuration migration
 
-The current release is CXC 1.0.0 (config schema v5). On first launch, legacy data is taken over in this order, and any file that would be overwritten or upgraded is first backed up as `config.yaml.backup.<timestamp>`:
+The current configuration schema is **v6** (automatically migrates from v1–v5). Before upgrading or overwriting any file, CXC creates a `config.yaml.backup.<timestamp>` backup (`0600` on Unix):
 
-1. The main path already holds the new format → used as-is.
-2. A previous-generation `cxc-v2` config exists (`~/.config/cxc-v2/config.yaml`) → taken over, because it is newer than the legacy data.
-3. The main path holds the legacy v1 format (`codex_providers` etc.) → backed up and migrated in place.
-4. Nothing found → empty configuration.
-
-Migration merges the old per-tool provider lists into global relays keyed by address + API key, turning each key into an account on that relay.
+- Upgrading from `v5`: initializes `proxy.port = 52033` and a random `cxc_local_...` token, ignores removed legacy fields, maps `active` → `default_binding_id`, sets `connected = false`, and assigns unique `<supplier_slug>/<model>` aliases.
+- Gist sync v6 reads legacy `v5` payloads cleanly and strictly omits the `proxy` object.
 
 ## Architecture
 
-- **Backend (Rust)** — Tauri 2 + Tokio + Reqwest for probing, connectivity tests, config file I/O and sync.
-- **Frontend (React)** — React 19 + TypeScript + Vite 7, Tailwind CSS 4 + Radix UI.
-- **Format-preserving AST edits** — Codex / Grok TOML files are edited with `toml_edit`, keeping formatting and comments.
+- **Core (`cxc-core`)** — Tokio + Axum 0.8 + Reqwest 0.12 (stream): embedded local proxy, atomic hot-reloadable route table, Windows ↔ WSL multiplexed bridge, 6 agent adapters, and Gist sync.
+- **Desktop shell (`cxc-desktop/src-tauri`)** — Tauri 2, dynamic tray status, and `tauri-plugin-autostart` for silent login startup.
+- **Frontend (`cxc-desktop/src`)** — React 19 + TypeScript + Vite 7 + Tailwind CSS 4 + Radix UI.
+- **Format-preserving AST edits** — Codex / Grok TOML files are edited with `toml_edit` to preserve formatting and comments.
 
 ## License
 
