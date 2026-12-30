@@ -46,8 +46,8 @@ Task 1 (config/agent/sync v6)
 ### Phase 2: 六大 Agent 代理适配器切换
 - [x] Task 4: 新增 `ProxySlotView` 契约并实现 Codex & Claude Code 代理适配器（依赖：Task 1, Task 3）
 - [x] Task 5: 实现 OpenCode & Grok CLI 代理适配器（依赖：Task 4）
-- [ ] Task 6: 实现 Antigravity & `agy` 共享代理适配器并全面切换 `agent.rs` / `detect.rs` 移除旧直写模式（依赖：Task 4, Task 5）
-- [ ] Checkpoint 2: `cargo fmt --all -- --check && cargo clippy -p cxc-core --all-targets -- -D warnings && cargo test -p cxc-core`
+- [x] Task 6: 实现 Antigravity & `agy` 共享代理适配器并全面切换 `agent.rs` / `detect.rs` 移除旧直写模式（依赖：Task 4, Task 5）
+- [x] Checkpoint 2: `cargo fmt --all -- --check && cargo clippy -p cxc-core --all-targets -- -D warnings && cargo test -p cxc-core`
 
 ### Phase 3: Windows ↔ WSL 互通与 Tauri 桌面后台生命周期
 - [ ] Task 7: 实现 Windows ↔ WSL 回环探测与 NAT 模式 stdio 多路复用转发桥（依赖：Task 2）

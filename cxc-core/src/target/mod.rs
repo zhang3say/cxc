@@ -17,7 +17,6 @@ use crate::agent::{AgentConfig, AgentKind, ClaudeAuthMode, ClaudeModels, GrokWeb
 use crate::config::{Config, Env};
 use crate::detect::{ConfigSource, ManagedState};
 use crate::protocol::Protocol;
-use crate::supplier::{Supplier, SupplierKey};
 
 #[derive(Error, Debug)]
 pub enum TargetError {
@@ -99,7 +98,11 @@ pub struct ProxySlotView {
 
 impl ProxySlotView {
     pub fn codex_base_url(&self) -> String {
-        format!("http://127.0.0.1:{}/a/codex/{}/v1", self.port, self.env.as_str())
+        format!(
+            "http://127.0.0.1:{}/a/codex/{}/v1",
+            self.port,
+            self.env.as_str()
+        )
     }
 
     pub fn codex_catalog_url(&self) -> String {
@@ -107,7 +110,11 @@ impl ProxySlotView {
     }
 
     pub fn claude_base_url(&self) -> String {
-        format!("http://127.0.0.1:{}/a/claude/{}", self.port, self.env.as_str())
+        format!(
+            "http://127.0.0.1:{}/a/claude/{}",
+            self.port,
+            self.env.as_str()
+        )
     }
 
     pub fn protocol_base_url(&self, protocol: Protocol) -> String {
@@ -118,13 +125,19 @@ impl ProxySlotView {
                 format!("http://127.0.0.1:{}/a/{agent}/{env}/chat/v1", self.port)
             }
             Protocol::Responses => {
-                format!("http://127.0.0.1:{}/a/{agent}/{env}/responses/v1", self.port)
+                format!(
+                    "http://127.0.0.1:{}/a/{agent}/{env}/responses/v1",
+                    self.port
+                )
             }
             Protocol::Messages => {
                 format!("http://127.0.0.1:{}/a/{agent}/{env}/anthropic", self.port)
             }
             Protocol::Genai => {
-                format!("http://127.0.0.1:{}/a/{agent}/{env}/genai/v1beta", self.port)
+                format!(
+                    "http://127.0.0.1:{}/a/{agent}/{env}/genai/v1beta",
+                    self.port
+                )
             }
         }
     }
@@ -133,7 +146,10 @@ impl ProxySlotView {
         let env = self.env.as_str();
         match wire {
             Protocol::Genai => format!("http://127.0.0.1:{}/a/antigravity/{env}/genai", self.port),
-            _ => format!("http://127.0.0.1:{}/a/antigravity/{env}/openai/v1", self.port),
+            _ => format!(
+                "http://127.0.0.1:{}/a/antigravity/{env}/openai/v1",
+                self.port
+            ),
         }
     }
 }
@@ -169,7 +185,11 @@ fn route_view_from_binding(cfg: &Config, binding: &AgentConfig) -> Option<ProxyR
 
 /// 从完整配置构建某个 `(Agent, Env)` 槽位的代理视图。
 /// 对于 Antigravity / `agy`，会按共享线协议合并同环境两者的启用模型，避免互相覆盖。
-pub fn build_slot_view(cfg: &Config, kind: AgentKind, env: Env) -> Result<ProxySlotView, TargetError> {
+pub fn build_slot_view(
+    cfg: &Config,
+    kind: AgentKind,
+    env: Env,
+) -> Result<ProxySlotView, TargetError> {
     let token = cfg.proxy.token.trim().to_string();
     if token.is_empty() {
         return Err(TargetError::ParseError(
@@ -192,7 +212,9 @@ pub fn build_slot_view(cfg: &Config, kind: AgentKind, env: Env) -> Result<ProxyS
                         continue;
                     }
                     if let Some(view) = route_view_from_binding(cfg, binding)
-                        && !routes.iter().any(|r: &ProxyRouteView| r.alias == view.alias)
+                        && !routes
+                            .iter()
+                            .any(|r: &ProxyRouteView| r.alias == view.alias)
                     {
                         routes.push(view);
                     }
@@ -259,57 +281,23 @@ pub fn build_slot_view(cfg: &Config, kind: AgentKind, env: Env) -> Result<ProxyS
 pub trait AgentAdapter {
     fn kind(&self) -> AgentKind;
     fn config_path(&self, env: Env, custom_dir: Option<&Path>) -> Result<PathBuf, TargetError>;
-    fn apply(
+    fn apply_slot(
         &self,
-        supplier: &Supplier,
-        account: &SupplierKey,
-        config: &AgentConfig,
+        slot: &ProxySlotView,
         custom_dir: Option<&Path>,
-        env: Env,
     ) -> Result<(), TargetError>;
     fn disconnect(&self, custom_dir: Option<&Path>, env: Env) -> Result<(), TargetError>;
-    fn inspect_state(
+    fn inspect_slot(
         &self,
-        expected: Option<(&Supplier, &AgentConfig)>,
+        expected: Option<&ProxySlotView>,
         custom_dir: Option<&Path>,
         env: Env,
     ) -> (ManagedState, Option<String>, Vec<String>);
-    fn preview_apply(
-        &self,
-        supplier: &Supplier,
-        account: &SupplierKey,
-        config: &AgentConfig,
-        custom_dir: Option<&Path>,
-        env: Env,
-    ) -> Result<ApplyPreview, TargetError>;
-
-    /// 新版代理槽位写入（Task 6 全面切换后将取代 `apply`）。
-    fn apply_slot(
-        &self,
-        _slot: &ProxySlotView,
-        _custom_dir: Option<&Path>,
-    ) -> Result<(), TargetError> {
-        Err(TargetError::ParseError("该适配器尚未实现代理槽位写入".to_string()))
-    }
-
-    /// 新版代理槽位漂移检测（Task 6 全面切换后将取代 `inspect_state`）。
-    fn inspect_slot(
-        &self,
-        _expected: Option<&ProxySlotView>,
-        _custom_dir: Option<&Path>,
-        _env: Env,
-    ) -> (ManagedState, Option<String>, Vec<String>) {
-        (ManagedState::Disconnected, None, Vec::new())
-    }
-
-    /// 新版代理槽位脱敏预览（Task 6 全面切换后将取代 `preview_apply`）。
     fn preview_slot(
         &self,
-        _slot: &ProxySlotView,
-        _custom_dir: Option<&Path>,
-    ) -> Result<ApplyPreview, TargetError> {
-        Err(TargetError::ParseError("该适配器尚未实现代理槽位预览".to_string()))
-    }
+        slot: &ProxySlotView,
+        custom_dir: Option<&Path>,
+    ) -> Result<ApplyPreview, TargetError>;
 }
 
 pub fn adapter_for(kind: AgentKind) -> Box<dyn AgentAdapter> {
@@ -773,10 +761,6 @@ pub fn read_to_string(path: &Path) -> Result<String, TargetError> {
         path: path.to_path_buf(),
         source,
     })
-}
-
-pub fn provider_key(supplier: &Supplier) -> String {
-    format!("cxc-{}", crate::supplier::short_id(&supplier.id))
 }
 
 pub fn mask_secret(raw: &str) -> String {

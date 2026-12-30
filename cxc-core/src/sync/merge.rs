@@ -93,7 +93,8 @@ pub fn merge_payload(cfg: &mut Config, payload: SyncPayload) -> MergeReport {
                     *existing = remote;
                     report.bindings_updated += 1;
                 } else {
-                    let used: Vec<String> = local.bindings.iter().map(|b| b.alias.clone()).collect();
+                    let used: Vec<String> =
+                        local.bindings.iter().map(|b| b.alias.clone()).collect();
                     let used_refs: Vec<&str> = used.iter().map(String::as_str).collect();
                     remote.alias = crate::agent::ensure_unique_alias(
                         &remote.alias,
@@ -121,10 +122,7 @@ pub fn overwrite_payload(cfg: &mut Config, payload: SyncPayload) -> MergeReport 
     let mut local_connected = std::collections::HashMap::new();
     for kind in AgentKind::ALL {
         for env in Env::ALL {
-            let connected = cfg
-                .agent(kind)
-                .get(env)
-                .is_some_and(|slot| slot.connected);
+            let connected = cfg.agent(kind).get(env).is_some_and(|slot| slot.connected);
             local_connected.insert((kind, env), connected);
         }
     }

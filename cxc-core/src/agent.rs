@@ -420,17 +420,13 @@ impl AgentSlot {
             .or_else(|| self.bindings.iter().find(|b| b.enabled))
     }
 
-    /// 兼容过渡别名（Task 6 全面切换代理槽位视图后清理）。
-    pub fn active_binding(&self) -> Option<&AgentConfig> {
-        self.default_binding()
-    }
-
     pub fn is_default(&self, id: &str) -> bool {
         self.default_binding_id.as_deref() == Some(id)
     }
 
-    pub fn is_active(&self, id: &str) -> bool {
-        self.is_default(id)
+    /// 兼容旧调用方（`config_of` 与迁移测试）。
+    pub fn active_binding(&self) -> Option<&AgentConfig> {
+        self.default_binding()
     }
 }
 
@@ -545,8 +541,10 @@ pub enum AgentError {
     InvalidAlias(String),
     #[error("模型别名已存在：{0}")]
     DuplicateAlias(String),
-    #[error("这条绑定正在使用中，请先启用别的绑定再删除")]
-    ActiveBinding,
+    #[error("没有已启用的模型绑定，请先添加并启用至少一条模型")]
+    NoEnabledBindings,
+    #[error("该绑定已禁用，无法设为默认模型")]
+    DisabledBinding,
     #[error("写入配置失败：{0}")]
     Write(String),
 }
@@ -675,14 +673,14 @@ pub fn build_binding(
     Ok(config)
 }
 
-/// 新增绑定。`activate` 为真时同时写入目标文件并设为使用中。
+/// 新增绑定。`set_default` 为真（或该槽位尚无默认绑定）时记为默认绑定。
+/// 若该槽位已接入代理，调用方应随后触发内存路由热更新与 `sync_connected_slot`。
 pub fn add_binding(
     cfg: &mut Config,
     kind: AgentKind,
     env: Env,
     input: AgentConfigInput,
-    activate: bool,
-    adapter: &dyn AgentAdapter,
+    set_default: bool,
 ) -> Result<AgentConfig, AgentError> {
     let explicit_alias = input.alias.as_deref().is_some_and(|a| !a.trim().is_empty());
     let mut binding = build_binding(cfg, kind, input)?;
@@ -701,43 +699,35 @@ pub fn add_binding(
             ensure_unique_alias(&binding.alias, &existing_refs, binding.key_id.as_deref());
     }
 
-    if activate {
-        apply_binding(cfg, kind, env, &binding, adapter)?;
-    }
-
     let slot = cfg.agent_mut(kind).slot_mut(env);
     slot.bindings.push(binding.clone());
-    if activate {
+    if binding.enabled && (set_default || slot.default_binding_id.is_none()) {
         slot.default_binding_id = Some(binding.id.clone());
-        slot.connected = true;
     }
     Ok(binding)
 }
 
-/// 编辑绑定。改的是使用中的那条时，保存后按新参数重写目标文件。
+/// 编辑绑定并保持原 id。
 pub fn edit_binding(
     cfg: &mut Config,
     kind: AgentKind,
     env: Env,
     id: &str,
     input: AgentConfigInput,
-    adapter: &dyn AgentAdapter,
 ) -> Result<AgentConfig, AgentError> {
     let explicit_alias = input.alias.as_deref().is_some_and(|a| !a.trim().is_empty());
     let mut updated = normalize_config(cfg, kind, input)?;
     updated.id = id.to_string();
 
-    let (is_active, existing_others) = match cfg.agent(kind).get(env) {
-        Some(slot) => (
-            slot.is_active(id),
-            slot.bindings
-                .iter()
-                .filter(|b| b.id != id)
-                .map(|b| b.alias.clone())
-                .collect::<Vec<_>>(),
-        ),
-        None => (false, Vec::new()),
-    };
+    let existing_others: Vec<String> = cfg
+        .agent(kind)
+        .get(env)
+        .ok_or(AgentError::NotConfigured)?
+        .bindings
+        .iter()
+        .filter(|b| b.id != id)
+        .map(|b| b.alias.clone())
+        .collect();
     let existing_refs: Vec<&str> = existing_others.iter().map(String::as_str).collect();
     if explicit_alias {
         if existing_refs.contains(&updated.alias.as_str()) {
@@ -748,10 +738,6 @@ pub fn edit_binding(
             ensure_unique_alias(&updated.alias, &existing_refs, updated.key_id.as_deref());
     }
 
-    if is_active {
-        apply_binding(cfg, kind, env, &updated, adapter)?;
-    }
-
     let slot = cfg
         .agent_mut(kind)
         .get_mut(env)
@@ -760,10 +746,11 @@ pub fn edit_binding(
         .binding_mut(id)
         .ok_or_else(|| AgentError::BindingNotFound(id.to_string()))?;
     *target = updated.clone();
+    reconcile_default_binding(slot);
     Ok(updated)
 }
 
-/// 删除绑定。使用中的绑定不能直接删。
+/// 删除绑定。若删除的是默认绑定，自动回退到剩余的第一条启用绑定。
 pub fn delete_binding(
     cfg: &mut Config,
     kind: AgentKind,
@@ -774,125 +761,314 @@ pub fn delete_binding(
         .agent_mut(kind)
         .get_mut(env)
         .ok_or(AgentError::NotConfigured)?;
-    if slot.is_active(id) {
-        return Err(AgentError::ActiveBinding);
-    }
     let before = slot.bindings.len();
     slot.bindings.retain(|binding| binding.id != id);
     if slot.bindings.len() == before {
         return Err(AgentError::BindingNotFound(id.to_string()));
     }
+    reconcile_default_binding(slot);
     Ok(())
 }
 
-/// 启用一条绑定：先写目标文件，成功后再记为使用中。
-pub fn activate_binding(
+/// 设置某条已启用绑定为该槽位的默认模型。
+pub fn set_default_binding(
     cfg: &mut Config,
     kind: AgentKind,
     env: Env,
     id: &str,
-    adapter: &dyn AgentAdapter,
 ) -> Result<(), AgentError> {
-    let binding = cfg
-        .agent(kind)
-        .get(env)
-        .and_then(|slot| slot.binding(id))
-        .cloned()
-        .ok_or_else(|| AgentError::BindingNotFound(id.to_string()))?;
-
-    apply_binding(cfg, kind, env, &binding, adapter)?;
-
-    cfg.agent_mut(kind)
+    let slot = cfg
+        .agent_mut(kind)
         .get_mut(env)
-        .expect("slot exists after apply")
-        .default_binding_id = Some(id.to_string());
+        .ok_or(AgentError::NotConfigured)?;
+    let binding = slot
+        .binding(id)
+        .ok_or_else(|| AgentError::BindingNotFound(id.to_string()))?;
+    if !binding.enabled {
+        return Err(AgentError::DisabledBinding);
+    }
+    slot.default_binding_id = Some(id.to_string());
     Ok(())
 }
 
-/// 按当前使用中的绑定重新写入目标工具。
+/// 启用或禁用某条模型绑定。若禁用当前默认项，自动回退到下一条启用项。
+pub fn set_binding_enabled(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    id: &str,
+    enabled: bool,
+) -> Result<(), AgentError> {
+    let slot = cfg
+        .agent_mut(kind)
+        .get_mut(env)
+        .ok_or(AgentError::NotConfigured)?;
+    let binding = slot
+        .binding_mut(id)
+        .ok_or_else(|| AgentError::BindingNotFound(id.to_string()))?;
+    binding.enabled = enabled;
+    reconcile_default_binding(slot);
+    Ok(())
+}
+
+/// 切换 Antigravity / `agy` 共享槽位的线协议（仅限 `ChatCompletions` 或 `Genai`），并同步双侧记录。
+pub fn set_antigravity_wire_protocol(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    protocol: Protocol,
+) -> Result<(), AgentError> {
+    if !matches!(kind, AgentKind::Antigravity | AgentKind::Agy) {
+        return Err(AgentError::UnsupportedProtocol {
+            agent: kind.display_name(),
+            protocol: protocol.as_str(),
+        });
+    }
+    if !matches!(protocol, Protocol::ChatCompletions | Protocol::Genai) {
+        return Err(AgentError::UnsupportedProtocol {
+            agent: kind.display_name(),
+            protocol: protocol.as_str(),
+        });
+    }
+    cfg.agent_mut(kind).slot_mut(env).antigravity_wire_protocol = Some(protocol);
+    let partner = if kind == AgentKind::Antigravity {
+        AgentKind::Agy
+    } else {
+        AgentKind::Antigravity
+    };
+    if let Some(partner_slot) = cfg.agent_mut(partner).get_mut(env) {
+        partner_slot.antigravity_wire_protocol = Some(protocol);
+    }
+    Ok(())
+}
+
+fn reconcile_default_binding(slot: &mut AgentSlot) {
+    let valid = slot
+        .default_binding_id
+        .as_deref()
+        .and_then(|id| slot.binding(id))
+        .is_some_and(|b| b.enabled);
+    if !valid {
+        slot.default_binding_id = slot
+            .bindings
+            .iter()
+            .find(|b| b.enabled)
+            .map(|b| b.id.clone());
+    }
+}
+
+/// 将指定 `(Agent, Env)` 接入 CXC 本地代理：校验至少有一条启用路由并写入官方配置文件，成功后置 `connected = true`。
+pub fn connect_agent(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    adapter: &dyn AgentAdapter,
+) -> Result<(), AgentError> {
+    let view = crate::target::build_slot_view(cfg, kind, env)
+        .map_err(|error| AgentError::Write(error.to_string()))?;
+    if view.routes.is_empty() || view.default_route.is_none() {
+        return Err(AgentError::NoEnabledBindings);
+    }
+    adapter
+        .apply_slot(&view, None)
+        .map_err(|error| AgentError::Write(error.to_string()))?;
+    cfg.agent_mut(kind).slot_mut(env).connected = true;
+    Ok(())
+}
+
+/// 按当前槽位配置重新写入目标工具官方配置文件。
 pub fn rewrite(
     cfg: &Config,
     kind: AgentKind,
     env: Env,
     adapter: &dyn AgentAdapter,
 ) -> Result<(), AgentError> {
-    let binding = cfg
-        .agent(kind)
-        .get(env)
-        .and_then(AgentSlot::active_binding)
-        .ok_or(AgentError::NotConfigured)?;
-    apply_binding(cfg, kind, env, binding, adapter)
+    let view = crate::target::build_slot_view(cfg, kind, env)
+        .map_err(|error| AgentError::Write(error.to_string()))?;
+    if view.routes.is_empty() || view.default_route.is_none() {
+        return Err(AgentError::NoEnabledBindings);
+    }
+    adapter
+        .apply_slot(&view, None)
+        .map_err(|error| AgentError::Write(error.to_string()))
 }
 
-/// 断开 CXC 对目标工具的接管：精准移除 CXC 注入的配置字段，并置 `slot.connected = false`。
+/// 断开 CXC 对目标工具的本地代理接管。
+/// Antigravity 与 `agy` 共享 `~/.gemini/config/config.json`：若另一方仍保持接入，则仅移除当前方并按另一方剩余路由重写共享文件。
 pub fn disconnect_agent(
     cfg: &mut Config,
     kind: AgentKind,
     env: Env,
     adapter: &dyn AgentAdapter,
 ) -> Result<(), AgentError> {
+    disconnect_agent_with_dir(cfg, kind, env, adapter, None)
+}
+
+pub(crate) fn disconnect_agent_with_dir(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    adapter: &dyn AgentAdapter,
+    custom_dir: Option<&std::path::Path>,
+) -> Result<(), AgentError> {
+    let partner_connected = match kind {
+        AgentKind::Antigravity => cfg
+            .agent(AgentKind::Agy)
+            .get(env)
+            .is_some_and(|s| s.connected),
+        AgentKind::Agy => cfg
+            .agent(AgentKind::Antigravity)
+            .get(env)
+            .is_some_and(|s| s.connected),
+        _ => false,
+    };
+
+    if matches!(kind, AgentKind::Antigravity | AgentKind::Agy) && partner_connected {
+        let mut preview_cfg = cfg.clone();
+        if let Some(slot) = preview_cfg.agent_mut(kind).get_mut(env) {
+            slot.connected = false;
+        }
+        let partner = if kind == AgentKind::Antigravity {
+            AgentKind::Agy
+        } else {
+            AgentKind::Antigravity
+        };
+        let partner_view = crate::target::build_slot_view(&preview_cfg, partner, env)
+            .map_err(|error| AgentError::Write(error.to_string()))?;
+
+        if kind == AgentKind::Agy {
+            crate::target::agy::AgyAdapter::new()
+                .disconnect_settings_only(custom_dir, env)
+                .map_err(|error| AgentError::Write(error.to_string()))?;
+            let shared_dir = custom_dir
+                .and_then(|d| d.parent())
+                .map(|p| p.join("config"));
+            if partner_view.routes.is_empty() {
+                crate::target::antigravity::AntigravityAdapter::new()
+                    .disconnect(shared_dir.as_deref(), env)
+                    .map_err(|error| AgentError::Write(error.to_string()))?;
+            } else {
+                crate::target::antigravity::AntigravityAdapter::new()
+                    .apply_slot(&partner_view, shared_dir.as_deref())
+                    .map_err(|error| AgentError::Write(error.to_string()))?;
+            }
+        } else if partner_view.routes.is_empty() {
+            adapter
+                .disconnect(custom_dir, env)
+                .map_err(|error| AgentError::Write(error.to_string()))?;
+        } else {
+            adapter
+                .apply_slot(&partner_view, custom_dir)
+                .map_err(|error| AgentError::Write(error.to_string()))?;
+        }
+        if let Some(slot) = cfg.agent_mut(kind).get_mut(env) {
+            slot.connected = false;
+        }
+        return Ok(());
+    }
+
     adapter
-        .disconnect(None, env)
+        .disconnect(custom_dir, env)
         .map_err(|error| AgentError::Write(error.to_string()))?;
     if let Some(slot) = cfg.agent_mut(kind).get_mut(env) {
         slot.connected = false;
     }
-    match kind {
-        AgentKind::Agy => {
-            if let Some(slot) = cfg.agent_mut(AgentKind::Antigravity).get_mut(env) {
-                slot.connected = false;
-            }
-        }
-        AgentKind::Antigravity => {
-            if let Some(slot) = cfg.agent_mut(AgentKind::Agy).get_mut(env) {
-                slot.connected = false;
-            }
-        }
-        _ => {}
-    }
     Ok(())
 }
 
-/// 生成某条绑定写入目标文件后的脱敏预览。
-pub fn preview_binding(
+/// 生成槽位接入本地代理后的脱敏预览（绝不含真实上游 API Key）。
+pub fn preview_slot(
     cfg: &Config,
     kind: AgentKind,
     env: Env,
-    id: &str,
     adapter: &dyn AgentAdapter,
 ) -> Result<crate::target::ApplyPreview, AgentError> {
-    let binding = cfg
-        .agent(kind)
-        .get(env)
-        .and_then(|slot| slot.binding(id))
-        .ok_or_else(|| AgentError::BindingNotFound(id.to_string()))?;
-    let supplier = cfg
-        .supplier(&binding.supplier_id)
-        .ok_or_else(|| AgentError::SupplierNotFound(binding.supplier_id.clone()))?;
-    validate_protocol(kind, supplier, binding.protocol)?;
-    let key = crate::supplier::effective_key(supplier, binding.key_id.as_deref())
-        .ok_or(AgentError::NoKey)?;
+    let view = crate::target::build_slot_view(cfg, kind, env)
+        .map_err(|error| AgentError::Write(error.to_string()))?;
+    if view.routes.is_empty() || view.default_route.is_none() {
+        return Err(AgentError::NoEnabledBindings);
+    }
     adapter
-        .preview_apply(supplier, key, binding, None, env)
+        .preview_slot(&view, None)
         .map_err(|error| AgentError::Write(error.to_string()))
 }
 
-fn apply_binding(
+/// 已接入槽位自动透明重写（不回滚配置；写盘失败时收集清晰告警供上层展示）。
+pub fn sync_connected_slot(cfg: &Config, kind: AgentKind, env: Env) -> Vec<String> {
+    let adapter = crate::target::adapter_for(kind);
+    let mut warnings = Vec::new();
+    if let Some(warning) = sync_connected_slot_with_adapter(cfg, kind, env, adapter.as_ref()) {
+        warnings.push(warning);
+    }
+    // Antigravity 与 agy 共享 config.json：一侧变更时若另一侧已接入也同步刷新。
+    if matches!(kind, AgentKind::Antigravity | AgentKind::Agy) {
+        let partner = if kind == AgentKind::Antigravity {
+            AgentKind::Agy
+        } else {
+            AgentKind::Antigravity
+        };
+        let partner_adapter = crate::target::adapter_for(partner);
+        if let Some(warning) =
+            sync_connected_slot_with_adapter(cfg, partner, env, partner_adapter.as_ref())
+        {
+            warnings.push(warning);
+        }
+    }
+    warnings
+}
+
+pub fn sync_connected_slot_with_adapter(
     cfg: &Config,
     kind: AgentKind,
     env: Env,
-    binding: &AgentConfig,
     adapter: &dyn AgentAdapter,
-) -> Result<(), AgentError> {
-    let supplier = cfg
-        .supplier(&binding.supplier_id)
-        .ok_or_else(|| AgentError::SupplierNotFound(binding.supplier_id.clone()))?;
-    validate_protocol(kind, supplier, binding.protocol)?;
-    let key = crate::supplier::effective_key(supplier, binding.key_id.as_deref())
-        .ok_or(AgentError::NoKey)?;
-    adapter
-        .apply(supplier, key, binding, None, env)
-        .map_err(|error| AgentError::Write(error.to_string()))
+) -> Option<String> {
+    if !cfg.agent(kind).get(env).is_some_and(|slot| slot.connected) {
+        return None;
+    }
+    let view = match crate::target::build_slot_view(cfg, kind, env) {
+        Ok(view) => view,
+        Err(error) => {
+            return Some(format!(
+                "{}（{}）自动同步配置失败：{error}",
+                kind.display_name(),
+                env.label()
+            ));
+        }
+    };
+    if view.routes.is_empty() || view.default_route.is_none() {
+        return Some(format!(
+            "{}（{}）当前没有已启用的模型绑定，未自动重写配置文件；请启用至少一条模型或断开代理",
+            kind.display_name(),
+            env.label()
+        ));
+    }
+    if let Err(error) = adapter.apply_slot(&view, None) {
+        return Some(format!(
+            "{}（{}）自动重写配置失败（内存路由已更新，可稍后点击重试）：{error}",
+            kind.display_name(),
+            env.label()
+        ));
+    }
+    None
+}
+
+/// 遍历全部已接入槽位执行自动透明重写，返回所有写盘告警（供应商、代理端口、Token、同步变更后调用）。
+pub fn sync_all_connected_slots(cfg: &Config) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for kind in AgentKind::ALL {
+        for env in Env::ALL {
+            if cfg.agent(kind).get(env).is_some_and(|slot| slot.connected) {
+                let adapter = crate::target::adapter_for(kind);
+                if let Some(warning) =
+                    sync_connected_slot_with_adapter(cfg, kind, env, adapter.as_ref())
+                {
+                    warnings.push(warning);
+                }
+            }
+        }
+    }
+    warnings
 }
 
 fn new_id() -> String {
@@ -1107,8 +1283,16 @@ pub fn connectivity_model(model: &str, is_claude: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ProxyConfig;
     use crate::supplier::{SupplierInput, add_supplier};
     use std::path::{Path, PathBuf};
+
+    fn test_config() -> Config {
+        Config {
+            proxy: ProxyConfig::with_generated_token(),
+            ..Config::default()
+        }
+    }
 
     fn supplier(cfg: &mut Config, protocols: Vec<Protocol>) -> Supplier {
         add_supplier(
@@ -1150,13 +1334,10 @@ mod tests {
             Ok(PathBuf::from("/tmp/cxc-test"))
         }
 
-        fn apply(
+        fn apply_slot(
             &self,
-            _supplier: &Supplier,
-            _account: &crate::supplier::SupplierKey,
-            _config: &AgentConfig,
+            _slot: &crate::target::ProxySlotView,
             _custom_dir: Option<&Path>,
-            _env: Env,
         ) -> Result<(), crate::target::TargetError> {
             if self.fail {
                 Err(crate::target::TargetError::ParseError(
@@ -1175,9 +1356,9 @@ mod tests {
             Ok(())
         }
 
-        fn inspect_state(
+        fn inspect_slot(
             &self,
-            expected: Option<(&Supplier, &AgentConfig)>,
+            expected: Option<&crate::target::ProxySlotView>,
             _custom_dir: Option<&Path>,
             _env: Env,
         ) -> (crate::detect::ManagedState, Option<String>, Vec<String>) {
@@ -1189,13 +1370,10 @@ mod tests {
             (state, None, Vec::new())
         }
 
-        fn preview_apply(
+        fn preview_slot(
             &self,
-            _supplier: &Supplier,
-            _account: &crate::supplier::SupplierKey,
-            _config: &AgentConfig,
+            _slot: &crate::target::ProxySlotView,
             _custom_dir: Option<&Path>,
-            _env: Env,
         ) -> Result<crate::target::ApplyPreview, crate::target::TargetError> {
             Ok(crate::target::ApplyPreview {
                 files: Vec::new(),
@@ -1209,8 +1387,8 @@ mod tests {
     }
 
     #[test]
-    fn add_binding_normalizes_settings() {
-        let mut cfg = Config::default();
+    fn add_binding_normalizes_settings_and_sets_first_default() {
+        let mut cfg = test_config();
         let supplier = supplier(&mut cfg, vec![Protocol::Responses]);
         let binding = add_binding(
             &mut cfg,
@@ -1224,7 +1402,6 @@ mod tests {
                 ..input(&supplier.id, Protocol::Responses, "gpt-5")
             },
             false,
-            &working(),
         )
         .unwrap();
         assert_eq!(binding.reasoning_effort.as_deref(), Some("high"));
@@ -1235,65 +1412,72 @@ mod tests {
 
         let slot = cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
         assert_eq!(slot.bindings.len(), 1);
-        assert!(slot.default_binding_id.is_none());
+        assert_eq!(
+            slot.default_binding_id.as_deref(),
+            Some(binding.id.as_str())
+        );
         assert!(!slot.connected);
         assert_eq!(binding.alias, "relay/gpt-5");
         assert!(binding.enabled);
     }
 
     #[test]
-    fn add_binding_can_activate() {
-        let mut cfg = Config::default();
+    fn connect_and_auto_sync_reports_write_warning_without_rollback() {
+        let mut cfg = test_config();
         let supplier = supplier(&mut cfg, vec![Protocol::Responses]);
-        let binding = add_binding(
+        let b1 = add_binding(
             &mut cfg,
             AgentKind::Codex,
             Env::Wsl,
             input(&supplier.id, Protocol::Responses, "gpt-5"),
             true,
-            &working(),
         )
         .unwrap();
-        let slot = cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
-        assert_eq!(
-            slot.default_binding_id.as_deref(),
-            Some(binding.id.as_str())
-        );
-        assert!(slot.connected);
-    }
+        connect_agent(&mut cfg, AgentKind::Codex, Env::Wsl, &working()).unwrap();
+        assert!(cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap().connected);
 
-    #[test]
-    fn environments_are_independent() {
-        let mut cfg = Config::default();
-        let supplier = supplier(&mut cfg, vec![Protocol::Responses]);
-        add_binding(
+        let b2 = add_binding(
             &mut cfg,
             AgentKind::Codex,
             Env::Wsl,
-            input(&supplier.id, Protocol::Responses, "gpt-5"),
-            true,
-            &working(),
-        )
-        .unwrap();
-        add_binding(
-            &mut cfg,
-            AgentKind::Codex,
-            Env::Windows,
             input(&supplier.id, Protocol::Responses, "gpt-5-mini"),
-            true,
-            &working(),
+            false,
         )
         .unwrap();
+        let failing = FakeAdapter { fail: true };
+        let warn = sync_connected_slot_with_adapter(&cfg, AgentKind::Codex, Env::Wsl, &failing);
+        assert!(warn.is_some());
+        assert!(warn.unwrap().contains("自动重写配置失败"));
+        // 写盘失败不应回滚内存配置中的新绑定。
+        assert_eq!(
+            cfg.agent(AgentKind::Codex)
+                .get(Env::Wsl)
+                .unwrap()
+                .bindings
+                .len(),
+            2
+        );
 
-        let wsl = cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
-        let windows = cfg.agent(AgentKind::Codex).get(Env::Windows).unwrap();
-        assert_eq!(wsl.active_binding().unwrap().model, "gpt-5");
-        assert_eq!(windows.active_binding().unwrap().model, "gpt-5-mini");
+        // 禁用默认项后自动回退默认到 b2
+        set_binding_enabled(&mut cfg, AgentKind::Codex, Env::Wsl, &b1.id, false).unwrap();
+        assert_eq!(
+            cfg.agent(AgentKind::Codex)
+                .get(Env::Wsl)
+                .unwrap()
+                .default_binding_id
+                .as_deref(),
+            Some(b2.id.as_str())
+        );
+        // 禁用项不能设为默认
+        assert!(matches!(
+            set_default_binding(&mut cfg, AgentKind::Codex, Env::Wsl, &b1.id),
+            Err(AgentError::DisabledBinding)
+        ));
     }
 
     #[test]
-    fn activate_switches_active_binding() {
-        let mut cfg = Config::default();
+    fn deleting_default_binding_falls_back_to_next_enabled() {
+        let mut cfg = test_config();
         let supplier = supplier(&mut cfg, vec![Protocol::Responses]);
         let first = add_binding(
             &mut cfg,
@@ -1301,7 +1485,6 @@ mod tests {
             Env::Wsl,
             input(&supplier.id, Protocol::Responses, "gpt-5"),
             true,
-            &working(),
         )
         .unwrap();
         let second = add_binding(
@@ -1310,38 +1493,17 @@ mod tests {
             Env::Wsl,
             input(&supplier.id, Protocol::Responses, "gpt-5-mini"),
             false,
-            &working(),
         )
         .unwrap();
-
-        activate_binding(&mut cfg, AgentKind::Codex, Env::Wsl, &second.id, &working()).unwrap();
+        delete_binding(&mut cfg, AgentKind::Codex, Env::Wsl, &first.id).unwrap();
         let slot = cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
+        assert_eq!(slot.bindings.len(), 1);
         assert_eq!(slot.default_binding_id.as_deref(), Some(second.id.as_str()));
-        assert_ne!(slot.default_binding_id.as_deref(), Some(first.id.as_str()));
     }
 
     #[test]
-    fn failed_write_keeps_config_untouched() {
-        let mut cfg = Config::default();
-        let supplier = supplier(&mut cfg, vec![Protocol::Responses]);
-        let failing = FakeAdapter { fail: true };
-        assert!(
-            add_binding(
-                &mut cfg,
-                AgentKind::Codex,
-                Env::Wsl,
-                input(&supplier.id, Protocol::Responses, "gpt-5"),
-                true,
-                &failing,
-            )
-            .is_err()
-        );
-        assert!(cfg.agent(AgentKind::Codex).get(Env::Wsl).is_none());
-    }
-
-    #[test]
-    fn active_binding_cannot_be_deleted() {
-        let mut cfg = Config::default();
+    fn editing_binding_keeps_id_and_updates_model() {
+        let mut cfg = test_config();
         let supplier = supplier(&mut cfg, vec![Protocol::Responses]);
         let binding = add_binding(
             &mut cfg,
@@ -1349,59 +1511,6 @@ mod tests {
             Env::Wsl,
             input(&supplier.id, Protocol::Responses, "gpt-5"),
             true,
-            &working(),
-        )
-        .unwrap();
-        assert!(matches!(
-            delete_binding(&mut cfg, AgentKind::Codex, Env::Wsl, &binding.id),
-            Err(AgentError::ActiveBinding)
-        ));
-    }
-
-    #[test]
-    fn deleting_inactive_binding_works() {
-        let mut cfg = Config::default();
-        let supplier = supplier(&mut cfg, vec![Protocol::Responses]);
-        add_binding(
-            &mut cfg,
-            AgentKind::Codex,
-            Env::Wsl,
-            input(&supplier.id, Protocol::Responses, "gpt-5"),
-            true,
-            &working(),
-        )
-        .unwrap();
-        let extra = add_binding(
-            &mut cfg,
-            AgentKind::Codex,
-            Env::Wsl,
-            input(&supplier.id, Protocol::Responses, "gpt-5-mini"),
-            false,
-            &working(),
-        )
-        .unwrap();
-        delete_binding(&mut cfg, AgentKind::Codex, Env::Wsl, &extra.id).unwrap();
-        assert_eq!(
-            cfg.agent(AgentKind::Codex)
-                .get(Env::Wsl)
-                .unwrap()
-                .bindings
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn editing_active_binding_rewrites_and_keeps_id() {
-        let mut cfg = Config::default();
-        let supplier = supplier(&mut cfg, vec![Protocol::Responses]);
-        let binding = add_binding(
-            &mut cfg,
-            AgentKind::Codex,
-            Env::Wsl,
-            input(&supplier.id, Protocol::Responses, "gpt-5"),
-            true,
-            &working(),
         )
         .unwrap();
 
@@ -1411,25 +1520,16 @@ mod tests {
             Env::Wsl,
             &binding.id,
             input(&supplier.id, Protocol::Responses, "gpt-5-mini"),
-            &working(),
         )
         .unwrap();
         assert_eq!(updated.id, binding.id);
         assert_eq!(updated.model, "gpt-5-mini");
-        assert_eq!(
-            cfg.agent(AgentKind::Codex)
-                .get(Env::Wsl)
-                .unwrap()
-                .active_binding()
-                .unwrap()
-                .model,
-            "gpt-5-mini"
-        );
+        assert_eq!(updated.alias, "relay/gpt-5-mini");
     }
 
     #[test]
     fn claude_only_accepts_messages_and_1m() {
-        let mut cfg = Config::default();
+        let mut cfg = test_config();
         let supplier = supplier(&mut cfg, vec![Protocol::Messages, Protocol::Responses]);
         assert!(matches!(
             add_binding(
@@ -1438,7 +1538,6 @@ mod tests {
                 Env::Wsl,
                 input(&supplier.id, Protocol::Responses, "claude"),
                 false,
-                &working(),
             ),
             Err(AgentError::UnsupportedProtocol { .. })
         ));
@@ -1451,7 +1550,6 @@ mod tests {
                 ..input(&supplier.id, Protocol::Messages, "claude")
             },
             false,
-            &working(),
         )
         .unwrap();
         assert_eq!(binding.context_length, None);
@@ -1459,7 +1557,7 @@ mod tests {
 
     #[test]
     fn binding_requires_supplier_protocol() {
-        let mut cfg = Config::default();
+        let mut cfg = test_config();
         let supplier = supplier(&mut cfg, vec![Protocol::ChatCompletions]);
         assert!(matches!(
             add_binding(
@@ -1468,7 +1566,6 @@ mod tests {
                 Env::Wsl,
                 input(&supplier.id, Protocol::Responses, "gpt-5"),
                 false,
-                &working(),
             ),
             Err(AgentError::SupplierProtocolMissing(_))
         ));
@@ -1487,57 +1584,93 @@ mod tests {
     }
 
     #[test]
-    fn disconnect_shared_agy_clears_antigravity_connected() {
-        let mut cfg = Config::default();
-        let sup = supplier(&mut cfg, vec![Protocol::Genai]);
-        let ok = FakeAdapter { fail: false };
+    fn antigravity_and_agy_independent_disconnect_preserves_partner_models() {
+        let root = tempfile::TempDir::new().unwrap();
+        let agy_dir = root.path().join("antigravity-cli");
+        let shared_dir = root.path().join("config");
+        std::fs::create_dir_all(&agy_dir).unwrap();
+        std::fs::create_dir_all(&shared_dir).unwrap();
 
-        let agy_b = add_binding(
-            &mut cfg,
-            AgentKind::Agy,
-            Env::Wsl,
-            input(&sup.id, Protocol::Genai, "gemini-4-neon"),
-            true,
-            &ok,
-        )
-        .unwrap();
+        let mut cfg = test_config();
+        let sup = supplier(&mut cfg, vec![Protocol::Genai]);
         add_binding(
             &mut cfg,
             AgentKind::Antigravity,
             Env::Wsl,
-            input(&sup.id, Protocol::Genai, "gemini-4-neon"),
+            input(&sup.id, Protocol::Genai, "gemini-2.5-pro"),
             true,
-            &ok,
         )
         .unwrap();
+        add_binding(
+            &mut cfg,
+            AgentKind::Agy,
+            Env::Wsl,
+            input(&sup.id, Protocol::Genai, "gemini-2.5-flash"),
+            true,
+        )
+        .unwrap();
+        set_antigravity_wire_protocol(&mut cfg, AgentKind::Antigravity, Env::Wsl, Protocol::Genai)
+            .unwrap();
+        cfg.agent_mut(AgentKind::Antigravity)
+            .get_mut(Env::Wsl)
+            .unwrap()
+            .connected = true;
+        cfg.agent_mut(AgentKind::Agy)
+            .get_mut(Env::Wsl)
+            .unwrap()
+            .connected = true;
+
+        let agy_view = crate::target::build_slot_view(&cfg, AgentKind::Agy, Env::Wsl).unwrap();
+        assert_eq!(agy_view.routes.len(), 2);
+        crate::target::agy::AgyAdapter::new()
+            .apply_slot(&agy_view, Some(&agy_dir))
+            .unwrap();
+
+        // 断开 agy 时，Antigravity 仍为 connected，共享 config.json 应保留 Antigravity 模型
+        disconnect_agent_with_dir(
+            &mut cfg,
+            AgentKind::Agy,
+            Env::Wsl,
+            &crate::target::agy::AgyAdapter::new(),
+            Some(&agy_dir),
+        )
+        .unwrap();
+        assert!(!cfg.agent(AgentKind::Agy).get(Env::Wsl).unwrap().connected);
         assert!(
             cfg.agent(AgentKind::Antigravity)
                 .get(Env::Wsl)
                 .unwrap()
                 .connected
         );
+        let shared_mid: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(shared_dir.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(shared_mid["gateway"]["enabled"], true);
         assert_eq!(
-            cfg.agent(AgentKind::Agy)
-                .get(Env::Wsl)
-                .unwrap()
-                .default_binding_id
-                .as_deref(),
-            Some(agy_b.id.as_str())
+            shared_mid["models"]["defaultModelId"],
+            "relay/gemini-2.5-pro"
         );
+        assert_eq!(shared_mid["models"]["list"].as_array().unwrap().len(), 1);
 
-        disconnect_agent(&mut cfg, AgentKind::Agy, Env::Wsl, &ok).unwrap();
-        assert!(!cfg.agent(AgentKind::Agy).get(Env::Wsl).unwrap().connected);
-        assert!(
-            !cfg.agent(AgentKind::Antigravity)
-                .get(Env::Wsl)
-                .unwrap()
-                .connected
-        );
+        // 再断开 Antigravity，共享 config.json 彻底清理 gateway & models
+        disconnect_agent_with_dir(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            &crate::target::antigravity::AntigravityAdapter::new(),
+            Some(&shared_dir),
+        )
+        .unwrap();
+        let shared_end: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(shared_dir.join("config.json")).unwrap())
+                .unwrap();
+        assert!(shared_end.get("gateway").is_none());
+        assert!(shared_end.get("models").is_none());
     }
 
     #[test]
     fn alias_validation_and_uniqueness() {
-        let mut cfg = Config::default();
+        let mut cfg = test_config();
         let sup = supplier(&mut cfg, vec![Protocol::Responses]);
         assert_eq!(default_alias(&sup, "gpt-5.4"), "relay/gpt-5.4");
         assert_eq!(

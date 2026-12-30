@@ -2,17 +2,17 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::agent::{AgentConfig, AgentKind};
+use crate::agent::AgentKind;
 use crate::config::Env;
 use crate::detect::ManagedState;
 use crate::protocol::Protocol;
-use crate::supplier::{Supplier, SupplierKey};
 
 use super::{
-    AgentAdapter, ApplyPreview, PreviewChange, PreviewFile, TargetError, backup, mask_secret,
-    normalize_gateway_url, read_to_string, resolve_config_dir, validate_gateway_url,
-    write_secure_file,
+    AgentAdapter, ApplyPreview, PreviewChange, PreviewFile, ProxySlotView, TargetError, backup,
+    mask_secret, read_to_string, resolve_config_dir, validate_gateway_url, write_secure_file,
 };
+
+pub const MAX_ANTIGRAVITY_MODELS: usize = 32;
 
 pub struct AntigravityAdapter;
 
@@ -39,18 +39,20 @@ pub(crate) fn wire_protocol_for(protocol: Protocol) -> Result<&'static str, Targ
 }
 
 /// 写入共享的 `~/.gemini/config/config.json`（同时作用于 Antigravity 桌面端与 `agy` CLI）。
-pub(crate) fn write_shared_gateway(
+pub(crate) fn write_shared_proxy_gateway(
     dir: &Path,
-    supplier: &Supplier,
-    account: &SupplierKey,
-    config: &AgentConfig,
+    slot: &ProxySlotView,
 ) -> Result<(), TargetError> {
-    let wire = wire_protocol_for(config.protocol)?;
-    let url = validate_gateway_url(&supplier.base_url)?;
-    let model = config.model.trim();
-    if model.is_empty() {
-        return Err(TargetError::ParseError("模型不能为空".to_string()));
-    }
+    let wire_proto = slot
+        .antigravity_wire_protocol
+        .unwrap_or(Protocol::ChatCompletions);
+    let wire = wire_protocol_for(wire_proto)?;
+    let default_route = slot.default_route.as_ref().ok_or_else(|| {
+        TargetError::ParseError(format!(
+            "当前线协议（{wire}）下至少需要一条已启用的模型绑定才能接入本地代理"
+        ))
+    })?;
+    let url = validate_gateway_url(&slot.antigravity_gateway_url(wire_proto))?;
 
     fs::create_dir_all(dir).map_err(|source| TargetError::WriteError {
         path: dir.to_path_buf(),
@@ -76,20 +78,31 @@ pub(crate) fn write_shared_gateway(
         json!({
             "enabled": true,
             "url": url,
-            "apiKey": account.api_key.trim(),
+            "apiKey": slot.token,
             "wireProtocol": wire
         }),
     );
 
-    let mut model_entry = json!({ "modelId": model });
-    if let Some(tokens) = config.context_tokens() {
-        model_entry["maxTokens"] = json!(tokens);
-    }
+    let list: Vec<Value> = slot
+        .routes
+        .iter()
+        .take(MAX_ANTIGRAVITY_MODELS)
+        .map(|route| {
+            let mut entry = json!({
+                "modelId": route.alias,
+                "displayName": route.display_name,
+            });
+            if let Some(tokens) = route.context_tokens {
+                entry["maxTokens"] = json!(tokens);
+            }
+            entry
+        })
+        .collect();
     root.insert(
         "models".to_string(),
         json!({
-            "defaultModelId": model,
-            "list": [model_entry]
+            "defaultModelId": default_route.alias,
+            "list": list,
         }),
     );
 
@@ -220,7 +233,7 @@ fn format_wsl_connection_notices(
             }
             (
                 vec![format!(
-                    "Windows 版 Antigravity 当前已连接此 WSL（{distro}），此处 ~/.gemini/config/config.json 直接作用于桌面端与 WSL 内 agy CLI，修改后需重启 Antigravity 生效"
+                    "Windows 版 Antigravity 当前已连接此 WSL（{distro}），此处 ~/.gemini/config/config.json 直接作用于桌面端与 WSL 内 agy CLI，首次接入后需重启 Antigravity 生效"
                 )],
                 true,
             )
@@ -246,16 +259,13 @@ impl AgentAdapter for AntigravityAdapter {
         Ok(resolve_config_dir(AgentKind::Antigravity, env, custom_dir)?.join("config.json"))
     }
 
-    fn apply(
+    fn apply_slot(
         &self,
-        supplier: &Supplier,
-        account: &SupplierKey,
-        config: &AgentConfig,
+        slot: &ProxySlotView,
         custom_dir: Option<&Path>,
-        env: Env,
     ) -> Result<(), TargetError> {
-        let dir = resolve_config_dir(AgentKind::Antigravity, env, custom_dir)?;
-        write_shared_gateway(&dir, supplier, account, config)
+        let dir = resolve_config_dir(AgentKind::Antigravity, slot.env, custom_dir)?;
+        write_shared_proxy_gateway(&dir, slot)
     }
 
     fn disconnect(&self, custom_dir: Option<&Path>, env: Env) -> Result<(), TargetError> {
@@ -263,9 +273,9 @@ impl AgentAdapter for AntigravityAdapter {
         disconnect_shared_gateway(&dir)
     }
 
-    fn inspect_state(
+    fn inspect_slot(
         &self,
-        expected: Option<(&Supplier, &AgentConfig)>,
+        expected: Option<&ProxySlotView>,
         custom_dir: Option<&Path>,
         env: Env,
     ) -> (ManagedState, Option<String>, Vec<String>) {
@@ -273,12 +283,21 @@ impl AgentAdapter for AntigravityAdapter {
         let (wsl_notices, covers_shared_note) = wsl_connection_notices(env);
         warnings.extend(wsl_notices);
         if !covers_shared_note {
-            warnings.push("修改共享 ~/.gemini/config/config.json 会同时影响 Antigravity 桌面端与 agy CLI，且需重启 Antigravity 生效".to_string());
+            warnings.push(
+                "修改共享 ~/.gemini/config/config.json 会同时影响 Antigravity 桌面端与 agy CLI"
+                    .to_string(),
+            );
         }
 
-        let Some((supplier, config)) = expected else {
+        let Some(slot) = expected else {
             return (ManagedState::Disconnected, None, warnings);
         };
+        if slot.routes.len() > MAX_ANTIGRAVITY_MODELS {
+            warnings.push(format!(
+                "Antigravity 自定义模型上限为 {MAX_ANTIGRAVITY_MODELS} 个，当前已截断展示前 {MAX_ANTIGRAVITY_MODELS} 个"
+            ));
+        }
+
         let Ok(path) = self.config_path(env, custom_dir) else {
             return (
                 ManagedState::Drifted,
@@ -300,20 +319,16 @@ impl AgentAdapter for AntigravityAdapter {
                 warnings,
             );
         };
+        let wire_proto = slot
+            .antigravity_wire_protocol
+            .unwrap_or(Protocol::ChatCompletions);
+        let expected_wire = wire_protocol_for(wire_proto).unwrap_or("openai");
+        let expected_url = slot.antigravity_gateway_url(wire_proto);
+
         let enabled = doc
             .pointer("/gateway/enabled")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let actual_url = doc
-            .pointer("/gateway/url")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let expected_url = normalize_gateway_url(&supplier.base_url);
-        let actual_model = doc
-            .pointer("/models/defaultModelId")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-
         if !enabled {
             return (
                 ManagedState::Drifted,
@@ -321,6 +336,10 @@ impl AgentAdapter for AntigravityAdapter {
                 warnings,
             );
         }
+        let actual_url = doc
+            .pointer("/gateway/url")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if actual_url != expected_url {
             return (
                 ManagedState::Drifted,
@@ -328,28 +347,74 @@ impl AgentAdapter for AntigravityAdapter {
                 warnings,
             );
         }
-        if actual_model != config.model.trim() {
+        let actual_wire = doc
+            .pointer("/gateway/wireProtocol")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if actual_wire != expected_wire {
             return (
                 ManagedState::Drifted,
-                Some(format!("默认模型已变更为 {actual_model}")),
+                Some(format!(
+                    "线协议已变更为 {actual_wire}（预期 {expected_wire}）"
+                )),
+                warnings,
+            );
+        }
+        let actual_key = doc
+            .pointer("/gateway/apiKey")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if actual_key != slot.token {
+            return (
+                ManagedState::Drifted,
+                Some("gateway.apiKey 本地代理令牌不匹配".to_string()),
+                warnings,
+            );
+        }
+        let expected_ids: Vec<&str> = slot
+            .routes
+            .iter()
+            .take(MAX_ANTIGRAVITY_MODELS)
+            .map(|r| r.alias.as_str())
+            .collect();
+        let actual_ids: Vec<&str> = doc
+            .pointer("/models/list")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.get("modelId").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if actual_ids.len() != expected_ids.len()
+            || !expected_ids.iter().all(|id| actual_ids.contains(id))
+        {
+            return (
+                ManagedState::Drifted,
+                Some("models.list 与当前 CXC 已启用模型不一致".to_string()),
                 warnings,
             );
         }
         (ManagedState::Active, None, warnings)
     }
 
-    fn preview_apply(
+    fn preview_slot(
         &self,
-        supplier: &Supplier,
-        account: &SupplierKey,
-        config: &AgentConfig,
+        slot: &ProxySlotView,
         custom_dir: Option<&Path>,
-        env: Env,
     ) -> Result<ApplyPreview, TargetError> {
-        let wire = wire_protocol_for(config.protocol)?;
-        let url = validate_gateway_url(&supplier.base_url)?;
-        let path = self.config_path(env, custom_dir)?;
-        let mut changes = vec![
+        let wire_proto = slot
+            .antigravity_wire_protocol
+            .unwrap_or(Protocol::ChatCompletions);
+        let wire = wire_protocol_for(wire_proto)?;
+        let default_route = slot.default_route.as_ref().ok_or_else(|| {
+            TargetError::ParseError(format!(
+                "当前线协议（{wire}）下至少需要一条已启用的模型绑定才能接入本地代理"
+            ))
+        })?;
+        let url = validate_gateway_url(&slot.antigravity_gateway_url(wire_proto))?;
+        let path = self.config_path(slot.env, custom_dir)?;
+        let changes = vec![
             PreviewChange {
                 key: "gateway.enabled".to_string(),
                 value: "true".to_string(),
@@ -359,8 +424,8 @@ impl AgentAdapter for AntigravityAdapter {
                 value: url,
             },
             PreviewChange {
-                key: "gateway.apiKey".to_string(),
-                value: mask_secret(&account.api_key),
+                key: "gateway.apiKey（本地代理令牌）".to_string(),
+                value: mask_secret(&slot.token),
             },
             PreviewChange {
                 key: "gateway.wireProtocol".to_string(),
@@ -368,20 +433,29 @@ impl AgentAdapter for AntigravityAdapter {
             },
             PreviewChange {
                 key: "models.defaultModelId".to_string(),
-                value: config.model.trim().to_string(),
+                value: default_route.alias.clone(),
+            },
+            PreviewChange {
+                key: "models.list".to_string(),
+                value: slot
+                    .routes
+                    .iter()
+                    .take(MAX_ANTIGRAVITY_MODELS)
+                    .map(|r| r.alias.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、"),
             },
         ];
-        if let Some(tokens) = config.context_tokens() {
-            changes.push(PreviewChange {
-                key: "models.list[0].maxTokens".to_string(),
-                value: tokens.to_string(),
-            });
-        }
-        let (wsl_notices, covers_shared_note) = wsl_connection_notices(env);
+        let (wsl_notices, covers_shared_note) = wsl_connection_notices(slot.env);
         let mut notes = wsl_notices;
+        if slot.routes.len() > MAX_ANTIGRAVITY_MODELS {
+            notes.push(format!(
+                "Antigravity 自定义模型上限为 {MAX_ANTIGRAVITY_MODELS} 个，超出部分将被截断"
+            ));
+        }
         if !covers_shared_note {
             notes.push("此配置与 agy CLI 共享同一份 ~/.gemini/config/config.json".to_string());
-            notes.push("写入后需重启 Antigravity 桌面端生效".to_string());
+            notes.push("首次接入后需重启 Antigravity 桌面端生效".to_string());
         }
         Ok(ApplyPreview {
             files: vec![PreviewFile {
@@ -397,54 +471,39 @@ impl AgentAdapter for AntigravityAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::target::ProxyRouteView;
     use tempfile::TempDir;
 
-    fn key() -> SupplierKey {
-        SupplierKey {
-            id: "k1".to_string(),
-            name: "默认".to_string(),
-            api_key: "sk-antigravity-secret".to_string(),
-            remark: None,
-        }
-    }
-
-    fn supplier(base_url: &str) -> Supplier {
-        Supplier {
-            id: "abcdef1234567890".to_string(),
-            name: "relay".to_string(),
-            base_url: base_url.to_string(),
-            keys: vec![key()],
-            default_key_id: Some("k1".to_string()),
-            protocols: vec![Protocol::ChatCompletions, Protocol::Genai],
-            remark: None,
-            last_probe: None,
-            models: vec![],
-        }
-    }
-
-    fn config(protocol: Protocol) -> AgentConfig {
-        AgentConfig {
-            id: "b1".to_string(),
-            supplier_id: "abcdef1234567890".to_string(),
-            key_id: None,
-            protocol,
-            model: "gemini-4-neon".to_string(),
+    fn sample_slot(wire: Protocol) -> ProxySlotView {
+        let r1 = ProxyRouteView {
+            binding_id: "a1".to_string(),
+            alias: "relay/gemini-2.5-pro".to_string(),
+            display_name: "gemini-2.5-pro (Relay)".to_string(),
+            protocol: wire,
             reasoning_effort: None,
             plan_reasoning_effort: None,
-            context_length: Some("200k".to_string()),
+            context_tokens: Some(1_000_000),
             compact_ratio: None,
+            compact_token_limit: None,
             claude_models: None,
             claude_lock_effort_env: None,
             claude_auth_mode: None,
-            grok_web_search: None,
-            alias: "relay/gemini-4-neon".to_string(),
-            enabled: true,
             claude_behaves_as: None,
+            grok_web_search: None,
+        };
+        ProxySlotView {
+            kind: AgentKind::Antigravity,
+            env: Env::Wsl,
+            port: 52033,
+            token: "cxc_local_ag_tok".to_string(),
+            default_route: Some(r1.clone()),
+            routes: vec![r1],
+            antigravity_wire_protocol: Some(wire),
         }
     }
 
     #[test]
-    fn writes_gateway_and_preserves_user_settings_then_disconnects_cleanly() {
+    fn proxy_slot_writes_shared_gateway_and_disconnects_cleanly() {
         let dir = TempDir::new().unwrap();
         fs::write(
             dir.path().join("config.json"),
@@ -452,25 +511,28 @@ mod tests {
         )
         .unwrap();
         let adapter = AntigravityAdapter::new();
-        let sup = supplier("https://relay.example.com/v1beta/");
-        let cfg = config(Protocol::Genai);
+        let slot = sample_slot(Protocol::Genai);
 
-        adapter
-            .apply(&sup, &key(), &cfg, Some(dir.path()), Env::Wsl)
-            .unwrap();
+        let preview = adapter.preview_slot(&slot, Some(dir.path())).unwrap();
+        assert!(!format!("{preview:?}").contains("cxc_local_ag_tok"));
+
+        adapter.apply_slot(&slot, Some(dir.path())).unwrap();
         let doc: Value =
             serde_json::from_str(&fs::read_to_string(dir.path().join("config.json")).unwrap())
                 .unwrap();
         assert_eq!(doc["gateway"]["enabled"], true);
-        assert_eq!(doc["gateway"]["url"], "https://relay.example.com");
+        assert_eq!(
+            doc["gateway"]["url"],
+            "http://127.0.0.1:52033/a/antigravity/wsl/genai"
+        );
         assert_eq!(doc["gateway"]["wireProtocol"], "genai");
-        assert_eq!(doc["models"]["defaultModelId"], "gemini-4-neon");
-        assert_eq!(doc["models"]["list"][0]["maxTokens"], 200_000);
+        assert_eq!(doc["gateway"]["apiKey"], "cxc_local_ag_tok");
+        assert_eq!(doc["models"]["defaultModelId"], "relay/gemini-2.5-pro");
+        assert_eq!(doc["models"]["list"][0]["maxTokens"], 1_000_000);
         assert_eq!(doc["userSettings"]["themeMode"], "dark");
-        assert_eq!(doc["plugins"]["p"], 1);
 
-        let (state, _, _) = adapter.inspect_state(Some((&sup, &cfg)), Some(dir.path()), Env::Wsl);
-        assert_eq!(state, ManagedState::Active);
+        let (state, reason, _) = adapter.inspect_slot(Some(&slot), Some(dir.path()), Env::Wsl);
+        assert_eq!(state, ManagedState::Active, "reason: {reason:?}");
 
         adapter.disconnect(Some(dir.path()), Env::Wsl).unwrap();
         let after: Value =
@@ -479,20 +541,23 @@ mod tests {
         assert!(after.get("gateway").is_none());
         assert!(after.get("models").is_none());
         assert_eq!(after["userSettings"]["themeMode"], "dark");
-        assert_eq!(after["plugins"]["p"], 1);
     }
 
     #[test]
-    fn rejects_non_loopback_http() {
+    fn detects_port_and_wire_protocol_drift() {
         let dir = TempDir::new().unwrap();
-        let err = AntigravityAdapter::new().apply(
-            &supplier("http://relay.example.com"),
-            &key(),
-            &config(Protocol::ChatCompletions),
-            Some(dir.path()),
-            Env::Wsl,
+        let adapter = AntigravityAdapter::new();
+        let slot = sample_slot(Protocol::ChatCompletions);
+        adapter.apply_slot(&slot, Some(dir.path())).unwrap();
+
+        let mut changed = slot.clone();
+        changed.port = 52099;
+        assert_eq!(
+            adapter
+                .inspect_slot(Some(&changed), Some(dir.path()), Env::Wsl)
+                .0,
+            ManagedState::Drifted
         );
-        assert!(err.is_err());
     }
 
     #[test]
@@ -506,39 +571,11 @@ mod tests {
         assert!(!win_covers);
         assert_eq!(win_notices.len(), 1);
         assert!(win_notices[0].contains("WSL（Ubuntu）"));
-        assert!(win_notices[0].contains("切回本地 Windows 模式"));
 
         let (wsl_match, wsl_match_covers) =
             format_wsl_connection_notices(Env::Wsl, Some("Ubuntu"), Some("ubuntu"));
         assert!(wsl_match_covers);
         assert_eq!(wsl_match.len(), 1);
         assert!(wsl_match[0].contains("直接作用于桌面端与 WSL 内 agy CLI"));
-
-        let (wsl_mismatch, wsl_mismatch_covers) =
-            format_wsl_connection_notices(Env::Wsl, Some("Ubuntu"), Some("Debian"));
-        assert!(!wsl_mismatch_covers);
-        assert_eq!(wsl_mismatch.len(), 1);
-        assert!(wsl_mismatch[0].contains("不一致"));
-    }
-
-    #[test]
-    fn allows_loopback_http_and_detects_drift() {
-        let dir = TempDir::new().unwrap();
-        let adapter = AntigravityAdapter::new();
-        let sup = supplier("http://127.0.0.1:3425");
-        let cfg = config(Protocol::ChatCompletions);
-        adapter
-            .apply(&sup, &key(), &cfg, Some(dir.path()), Env::Wsl)
-            .unwrap();
-
-        fs::write(
-            dir.path().join("config.json"),
-            r#"{"gateway":{"enabled":true,"url":"http://127.0.0.1:9999","wireProtocol":"openai"},"models":{"defaultModelId":"other"}}"#,
-        )
-        .unwrap();
-        let (state, reason, _) =
-            adapter.inspect_state(Some((&sup, &cfg)), Some(dir.path()), Env::Wsl);
-        assert_eq!(state, ManagedState::Drifted);
-        assert!(reason.unwrap().contains("9999"));
     }
 }

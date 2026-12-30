@@ -234,18 +234,27 @@ fn detect_one_with_snapshot(
         (false, false) => AgentDetectStatus::NotFound,
     };
 
-    let expected = config
+    let is_connected = config
         .agent(kind)
         .get(env)
-        .and_then(|slot| slot.active_binding())
-        .and_then(|binding| {
-            config
-                .supplier(&binding.supplier_id)
-                .map(|supplier| (supplier, binding))
-        });
+        .is_some_and(|slot| slot.connected);
+    let expected = if is_connected {
+        target::build_slot_view(config, kind, env).ok()
+    } else {
+        None
+    };
 
-    let (managed_state, drift_reason, warnings) =
-        adapter.inspect_state(expected, config_dir.as_deref(), env);
+    let (managed_state, drift_reason, warnings) = match expected.as_ref() {
+        Some(view) if view.routes.is_empty() => {
+            let (_, _, warnings) = adapter.inspect_slot(None, config_dir.as_deref(), env);
+            (
+                ManagedState::Drifted,
+                Some("当前没有已启用的模型绑定".to_string()),
+                warnings,
+            )
+        }
+        other => adapter.inspect_slot(other, config_dir.as_deref(), env),
+    };
 
     DetectedAgent {
         kind,

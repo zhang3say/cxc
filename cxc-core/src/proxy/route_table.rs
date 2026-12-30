@@ -202,7 +202,14 @@ mod tests {
     use crate::config::ProxyConfig;
     use crate::supplier::{SupplierInput, add_supplier};
 
-    fn make_binding(id: &str, supplier_id: &str, proto: Protocol, model: &str, alias: &str, enabled: bool) -> AgentConfig {
+    fn make_binding(
+        id: &str,
+        supplier_id: &str,
+        proto: Protocol,
+        model: &str,
+        alias: &str,
+        enabled: bool,
+    ) -> AgentConfig {
         AgentConfig {
             id: id.to_string(),
             supplier_id: supplier_id.to_string(),
@@ -262,23 +269,67 @@ mod tests {
                 default_binding_id: Some("b1".to_string()),
                 antigravity_wire_protocol: None,
                 bindings: vec![
-                    make_binding("b1", &s1.id, Protocol::Responses, "gpt-5.4", "relay-a/gpt-5.4", true),
-                    make_binding("b2", &s2.id, Protocol::Responses, "gpt-5.4", "relay-b/gpt-5.4", true),
-                    make_binding("b3", &s2.id, Protocol::Responses, "gpt-5.4-off", "relay-b/gpt-5.4-off", false),
+                    make_binding(
+                        "b1",
+                        &s1.id,
+                        Protocol::Responses,
+                        "gpt-5.4",
+                        "relay-a/gpt-5.4",
+                        true,
+                    ),
+                    make_binding(
+                        "b2",
+                        &s2.id,
+                        Protocol::Responses,
+                        "gpt-5.4",
+                        "relay-b/gpt-5.4",
+                        true,
+                    ),
+                    make_binding(
+                        "b3",
+                        &s2.id,
+                        Protocol::Responses,
+                        "gpt-5.4-off",
+                        "relay-b/gpt-5.4-off",
+                        false,
+                    ),
                 ],
             }),
         );
 
         let table = RouteTable::from_config(&cfg);
-        let r1 = table.resolve(AgentKind::Codex, Env::Wsl, Protocol::Responses, "relay-a/gpt-5.4").unwrap();
+        let r1 = table
+            .resolve(
+                AgentKind::Codex,
+                Env::Wsl,
+                Protocol::Responses,
+                "relay-a/gpt-5.4",
+            )
+            .unwrap();
         assert_eq!(r1.real_model, "gpt-5.4");
         assert_eq!(r1.api_key, "sk-a");
 
-        let r2 = table.resolve(AgentKind::Codex, Env::Wsl, Protocol::Responses, "relay-b/gpt-5.4").unwrap();
+        let r2 = table
+            .resolve(
+                AgentKind::Codex,
+                Env::Wsl,
+                Protocol::Responses,
+                "relay-b/gpt-5.4",
+            )
+            .unwrap();
         assert_eq!(r2.real_model, "gpt-5.4");
         assert_eq!(r2.api_key, "sk-b");
 
-        assert!(table.resolve(AgentKind::Codex, Env::Wsl, Protocol::Responses, "relay-b/gpt-5.4-off").is_none());
+        assert!(
+            table
+                .resolve(
+                    AgentKind::Codex,
+                    Env::Wsl,
+                    Protocol::Responses,
+                    "relay-b/gpt-5.4-off"
+                )
+                .is_none()
+        );
     }
 
     #[test]
@@ -303,8 +354,22 @@ mod tests {
                 default_binding_id: Some("a1".to_string()),
                 antigravity_wire_protocol: Some(Protocol::Genai),
                 bindings: vec![
-                    make_binding("a1", &s1.id, Protocol::Genai, "gemini-2.5-pro", "relay/gemini-2.5-pro", true),
-                    make_binding("a2", &s1.id, Protocol::ChatCompletions, "gpt-4o", "relay/gpt-4o", true),
+                    make_binding(
+                        "a1",
+                        &s1.id,
+                        Protocol::Genai,
+                        "gemini-2.5-pro",
+                        "relay/gemini-2.5-pro",
+                        true,
+                    ),
+                    make_binding(
+                        "a2",
+                        &s1.id,
+                        Protocol::ChatCompletions,
+                        "gpt-4o",
+                        "relay/gpt-4o",
+                        true,
+                    ),
                 ],
             }),
         );
@@ -314,17 +379,40 @@ mod tests {
                 connected: true,
                 default_binding_id: Some("g1".to_string()),
                 antigravity_wire_protocol: None,
-                bindings: vec![
-                    make_binding("g1", &s1.id, Protocol::Genai, "gemini-2.5-flash", "relay/gemini-2.5-flash", true),
-                ],
+                bindings: vec![make_binding(
+                    "g1",
+                    &s1.id,
+                    Protocol::Genai,
+                    "gemini-2.5-flash",
+                    "relay/gemini-2.5-flash",
+                    true,
+                )],
             }),
         );
 
         let table = RouteTable::from_config(&cfg);
         let list = table.list(AgentKind::Antigravity, Env::Windows, Protocol::Genai);
         assert_eq!(list.len(), 2);
-        assert!(table.resolve(AgentKind::Antigravity, Env::Windows, Protocol::Genai, "relay/gemini-2.5-flash").is_some());
-        assert!(table.resolve(AgentKind::Antigravity, Env::Windows, Protocol::Genai, "relay/gpt-4o").is_none());
+        assert!(
+            table
+                .resolve(
+                    AgentKind::Antigravity,
+                    Env::Windows,
+                    Protocol::Genai,
+                    "relay/gemini-2.5-flash"
+                )
+                .is_some()
+        );
+        assert!(
+            table
+                .resolve(
+                    AgentKind::Antigravity,
+                    Env::Windows,
+                    Protocol::Genai,
+                    "relay/gpt-4o"
+                )
+                .is_none()
+        );
     }
 
     #[test]
@@ -347,11 +435,27 @@ mod tests {
                 connected: true,
                 default_binding_id: Some("c1".to_string()),
                 antigravity_wire_protocol: None,
-                bindings: vec![make_binding("c1", &s1.id, Protocol::Messages, "claude-sonnet-4-6", "relay/claude-sonnet-4-6", true)],
+                bindings: vec![make_binding(
+                    "c1",
+                    &s1.id,
+                    Protocol::Messages,
+                    "claude-sonnet-4-6",
+                    "relay/claude-sonnet-4-6",
+                    true,
+                )],
             }),
         );
 
         let table = RouteTable::from_config(&cfg);
-        assert!(table.resolve(AgentKind::Claude, Env::Wsl, Protocol::Messages, "relay/claude-sonnet-4-6[1M]").is_some());
+        assert!(
+            table
+                .resolve(
+                    AgentKind::Claude,
+                    Env::Wsl,
+                    Protocol::Messages,
+                    "relay/claude-sonnet-4-6[1M]"
+                )
+                .is_some()
+        );
     }
 }

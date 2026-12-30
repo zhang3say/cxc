@@ -149,14 +149,14 @@
 **Description:** 彻底移除 `StandaloneGemini` 与旧单绑定直写方法；实现 Antigravity 与 `agy` 同环境共享 `~/.gemini/config/config.json` 的合并写入（单 `wireProtocol`、`gateway.url` 指向 `/a/antigravity/{env}/<openai/v1 | genai>`、`gateway.apiKey` 写本地 Token、`models.list` ≤ 32 条）与独立断开；在 `agent.rs` 完成 `connect_agent`、`disconnect_agent`、`set_default_binding`、`set_binding_enabled`、`set_antigravity_wire_protocol`、以及**已接入槽位自动透明重写**助手（写盘失败返回告警并标为漂移）；更新 `detect.rs` 基于 `ProxySlotView` 执行状态检测。
 
 **Acceptance criteria:**
-- [ ] 代码中不再存在旧“直写单一绑定切换”双模式与 `AgyMode::StandaloneGemini`。
-- [ ] Antigravity 与 `agy` 同环境合并模型不互相覆盖，断开其中一个时保留另一个托管模型；两者均断开后清理 `gateway` 与 `models` 并保留 plugins/sidecars/userSettings。
-- [ ] `agent.rs` 的绑定增删改启停、默认模型切换、线协议切换、供应商/Key 变更均可触发已接入槽位自动透明重写，并收集逐槽位重写结果/告警供上层展示。
+- [x] 代码中不再存在旧“直写单一绑定切换”双模式与 `AgyMode::StandaloneGemini`。
+- [x] Antigravity 与 `agy` 同环境合并模型不互相覆盖，断开其中一个时保留另一个托管模型；两者均断开后清理 `gateway` 与 `models` 并保留 plugins/sidecars/userSettings。
+- [x] `agent.rs` 的绑定增删改启停、默认模型切换、线协议切换、供应商/Key 变更均可触发已接入槽位自动透明重写，并收集逐槽位重写结果/告警供上层展示。
 
 **Verification:**
-- [ ] Tests pass: `cargo test -p cxc-core`
-- [ ] Build succeeds: `cargo check -p cxc-core`
-- [ ] Manual check: 确认 `git grep -n "StandaloneGemini\|agy_mode"` 在源码中无残留（迁移遗留字段测试除外）。
+- [x] Tests pass: `cargo test -p cxc-core`
+- [x] Build succeeds: `cargo check -p cxc-core`
+- [x] Manual check: 确认 `git grep -n "StandaloneGemini\|agy_mode"` 在源码中无残留（迁移遗留字段测试除外）。
 
 **Dependencies:** Task 4, Task 5
 
@@ -172,9 +172,9 @@
 ---
 
 ### Checkpoint 2: Core & Adapters
-- [ ] `cargo fmt --all -- --check` 通过
-- [ ] `cargo clippy -p cxc-core --all-targets -- -D warnings` 零警告通过
-- [ ] `cargo test -p cxc-core` 全部通过
+- [x] `cargo fmt --all -- --check` 通过
+- [x] `cargo clippy -p cxc-core --all-targets -- -D warnings` 零警告通过
+- [x] `cargo test -p cxc-core` 全部通过
 
 ---
 
