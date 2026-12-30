@@ -247,7 +247,9 @@ fn single_binding(mut config: crate::agent::AgentConfig) -> AgentSlot {
         config.id = agent::new_binding_id();
     }
     AgentSlot {
-        active: Some(config.id.clone()),
+        connected: false,
+        default_binding_id: Some(config.id.clone()),
+        antigravity_wire_protocol: None,
         bindings: vec![config],
     }
 }
@@ -391,6 +393,8 @@ fn build_config(
         key_id: Some(key_id),
         protocol,
         model: model.to_string(),
+        alias: None,
+        enabled: None,
         reasoning_effort: provider.reasoning_effort.clone(),
         plan_reasoning_effort: provider.plan_reasoning_effort.clone(),
         context_length: provider.context_length.clone(),
@@ -398,8 +402,8 @@ fn build_config(
         claude_models: provider.claude_models.clone(),
         claude_lock_effort_env: None,
         claude_auth_mode: None,
+        claude_behaves_as: None,
         grok_web_search: provider.grok_web_search.clone(),
-        agy_mode: None,
     };
 
     match agent::build_binding(cfg, kind, input) {
@@ -598,7 +602,10 @@ grok_custom_dir: ''
         // 每条导入的配置都是一条使用中的绑定
         let slot = cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
         assert_eq!(slot.bindings.len(), 1);
-        assert_eq!(slot.active.as_deref(), Some(slot.bindings[0].id.as_str()));
+        assert_eq!(
+            slot.default_binding_id.as_deref(),
+            Some(slot.bindings[0].id.as_str())
+        );
         assert!(!slot.bindings[0].id.is_empty());
     }
 

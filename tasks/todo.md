@@ -12,14 +12,14 @@
 **Description:** 将 `CONFIG_VERSION` 与 `CURRENT_SYNC_VERSION` 升级至 `6`，新增本机 `ProxyConfig`（默认端口 `52033`，首次加载/迁移自动生成 256-bit 随机 Token `cxc_local_<64位hex>`）、`AgentConfig.{alias, enabled, claude_behaves_as}` 与 `AgentSlot.{connected, default_binding_id, antigravity_wire_protocol}`，移除 `AgyMode`；实现默认别名 `<supplier_slug>/<model>` 生成、字符校验与冲突自动消解；补齐 `LegacyConfigV5` / `LegacySyncPayloadV5` 自动备份迁移，确保 Gist 同步严禁携带 `proxy` 且不覆写本机 `connected` 状态。
 
 **Acceptance criteria:**
-- [ ] `CONFIG_VERSION == 6`、`extract_version` 白名单支持 `2..=6`；`v5` 配置升级前自动生成 `0o600` 备份，`agy_mode` 静默忽略，`active → default_binding_id`、`connected = false`、`alias` 唯一且合法、`proxy.port == 52033`、生成非空 `cxc_local_` Token。
-- [ ] `alias` 校验拒绝空白、`#`、`:` 与同槽位重名；允许单个 `/`、`-`、`_`、`.`、`@`；自动冲突消解稳定可测。
-- [ ] `SyncPayload`（v6）序列化结果不含 `proxy` / `proxy.token`，`LegacySyncPayloadV5` 可正常解包；`merge` 时保留本机 `AgentSlot.connected` 状态。
+- [x] `CONFIG_VERSION == 6`、`extract_version` 白名单支持 `2..=6`；`v5` 配置升级前自动生成 `0o600` 备份，`agy_mode` 静默忽略，`active → default_binding_id`、`connected = false`、`alias` 唯一且合法、`proxy.port == 52033`、生成非空 `cxc_local_` Token。
+- [x] `alias` 校验拒绝空白、`#`、`:` 与同槽位重名；允许单个 `/`、`-`、`_`、`.`、`@`；自动冲突消解稳定可测。
+- [x] `SyncPayload`（v6）序列化结果不含 `proxy` / `proxy.token`，`LegacySyncPayloadV5` 可正常解包；`merge` 时保留本机 `AgentSlot.connected` 状态。
 
 **Verification:**
-- [ ] Tests pass: `cargo test -p cxc-core config sync agent`
-- [ ] Build succeeds: `cargo check -p cxc-core`
-- [ ] Manual check: 检查迁移单测覆盖 v5→v6 备份与 Gist 载荷不包含 `token` 字段。
+- [x] Tests pass: `cargo test -p cxc-core config sync agent`
+- [x] Build succeeds: `cargo check -p cxc-core`
+- [x] Manual check: 检查迁移单测覆盖 v5→v6 备份与 Gist 载荷不包含 `token` 字段。
 
 **Dependencies:** None
 

@@ -13,7 +13,7 @@ use crate::supplier::{Supplier, SupplierModel};
 use crypto::{decrypt_aes_gcm, encrypt_aes_gcm};
 pub use gist::{GistClient, GistError};
 
-pub const CURRENT_SYNC_VERSION: u32 = 5;
+pub const CURRENT_SYNC_VERSION: u32 = 6;
 
 #[derive(Error, Debug)]
 pub enum SyncError {
@@ -46,7 +46,7 @@ pub struct SyncConfig {
 }
 
 /// 跨设备载荷：全局中转站 + 每个 Agent 每个环境的一份配置。
-/// 不含自定义目录与本机测试结果。
+/// 严禁包含本机 `proxy`（端口 / 本地 Token）与本机测试结果。
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct SyncPayload {
     pub version: u32,
@@ -70,13 +70,23 @@ struct SyncEnvelope {
 }
 
 #[derive(Deserialize)]
+struct LegacySyncPayloadV5 {
+    #[serde(default)]
+    updated_at: Option<DateTime<Local>>,
+    #[serde(default)]
+    suppliers: Vec<Supplier>,
+    #[serde(default)]
+    agents: config::LegacyAgentsV5,
+}
+
+#[derive(Deserialize)]
 struct LegacySyncPayloadV4 {
     #[serde(default)]
     updated_at: Option<DateTime<Local>>,
     #[serde(default)]
     suppliers: Vec<crate::supplier::LegacySupplier>,
     #[serde(default)]
-    agents: Agents,
+    agents: config::LegacyAgentsV5,
 }
 
 #[derive(Deserialize)]
@@ -112,11 +122,20 @@ struct LegacySyncPayloadV1 {
 }
 
 pub fn build_payload(cfg: &Config) -> SyncPayload {
+    let mut agents = cfg.agents.clone();
+    // `connected` 属于本机状态，绝不随云端载荷外传。
+    for kind in AgentKind::ALL {
+        for env in config::Env::ALL {
+            if let Some(slot) = agents.get_mut(kind).get_mut(env) {
+                slot.connected = false;
+            }
+        }
+    }
     SyncPayload {
         version: CURRENT_SYNC_VERSION,
         updated_at: Local::now(),
         suppliers: cfg.suppliers.iter().map(sanitize_supplier).collect(),
-        agents: cfg.agents.clone(),
+        agents,
     }
 }
 
@@ -206,20 +225,43 @@ fn parse_payload_value(value: Value) -> Result<SyncPayload, SyncError> {
     })?;
 
     if version >= CURRENT_SYNC_VERSION {
-        return Ok(serde_json::from_value(value)?);
+        let mut payload: SyncPayload = serde_json::from_value(value)?;
+        let mut cfg = Config {
+            suppliers: payload.suppliers,
+            agents: payload.agents,
+            ..Config::default()
+        };
+        config::normalize_migrated_aliases(&mut cfg);
+        payload.suppliers = cfg.suppliers;
+        payload.agents = cfg.agents;
+        return Ok(payload);
+    }
+
+    if version == 5 {
+        let legacy: LegacySyncPayloadV5 = serde_json::from_value(value)?;
+        let mut cfg = Config {
+            suppliers: legacy.suppliers,
+            agents: config::agents_from_v5(legacy.agents),
+            ..Config::default()
+        };
+        config::normalize_migrated_aliases(&mut cfg);
+        let mut payload = build_payload(&cfg);
+        payload.updated_at = legacy.updated_at.unwrap_or_else(Local::now);
+        return Ok(payload);
     }
 
     if version == 4 {
         let legacy: LegacySyncPayloadV4 = serde_json::from_value(value)?;
-        let cfg = Config {
+        let mut cfg = Config {
             suppliers: legacy
                 .suppliers
                 .into_iter()
                 .map(crate::supplier::LegacySupplier::into_supplier)
                 .collect(),
-            agents: legacy.agents,
+            agents: config::agents_from_v5(legacy.agents),
             ..Config::default()
         };
+        config::normalize_migrated_aliases(&mut cfg);
         let mut payload = build_payload(&cfg);
         payload.updated_at = legacy.updated_at.unwrap_or_else(Local::now);
         return Ok(payload);
@@ -359,6 +401,8 @@ mod tests {
             key_id: None,
             protocol: Protocol::Responses,
             model: model.to_string(),
+            alias: format!("relay/{model}"),
+            enabled: true,
             reasoning_effort: None,
             plan_reasoning_effort: None,
             context_length: None,
@@ -366,13 +410,16 @@ mod tests {
             claude_models: None,
             claude_lock_effort_env: None,
             claude_auth_mode: None,
+            claude_behaves_as: None,
             grok_web_search: None,
-            agy_mode: None,
         }
     }
 
     fn sample_config() -> Config {
-        let mut cfg = Config::default();
+        let mut cfg = Config {
+            proxy: config::ProxyConfig::with_generated_token(),
+            ..Config::default()
+        };
         let supplier = add_supplier(
             &mut cfg,
             SupplierInput::single_key(
@@ -391,7 +438,9 @@ mod tests {
         cfg.agent_mut(AgentKind::Codex).set(
             Env::Wsl,
             Some(AgentSlot {
-                active: Some("b1".to_string()),
+                connected: true,
+                default_binding_id: Some("b1".to_string()),
+                antigravity_wire_protocol: None,
                 bindings: vec![first, second],
             }),
         );
@@ -403,12 +452,15 @@ mod tests {
         let cfg = sample_config();
         let payload = build_payload(&cfg);
         let raw = pack_payload(&payload, None).unwrap();
+        assert!(!raw.contains("cxc_local_"));
+        assert!(!raw.contains("\"proxy\""));
         let restored = unpack_payload(&raw, None).unwrap();
-        assert_eq!(restored.version, 5);
+        assert_eq!(restored.version, CURRENT_SYNC_VERSION);
         assert_eq!(restored.suppliers.len(), 1);
         let slot = restored.agents.codex.wsl.as_ref().unwrap();
+        assert!(!slot.connected);
         assert_eq!(slot.bindings.len(), 2);
-        assert_eq!(slot.active.as_deref(), Some("b1"));
+        assert_eq!(slot.default_binding_id.as_deref(), Some("b1"));
     }
 
     #[test]
@@ -467,10 +519,54 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(payload.version, 5);
+        assert_eq!(payload.version, CURRENT_SYNC_VERSION);
         let slot = payload.agents.codex.wsl.as_ref().unwrap();
         assert_eq!(slot.bindings.len(), 1);
-        assert_eq!(slot.active_binding().unwrap().model, "gpt-5");
+        assert_eq!(slot.default_binding().unwrap().model, "gpt-5");
+    }
+
+    #[test]
+    fn reads_v5_payload_and_strips_connected() {
+        let raw = r#"{
+            "version": 5,
+            "updated_at": "2026-10-30T12:00:00+08:00",
+            "suppliers": [
+                {
+                    "id": "s1",
+                    "name": "relay",
+                    "base_url": "https://api.example.com/v1",
+                    "keys": [{"id": "k1", "name": "默认", "api_key": "sk-1"}],
+                    "default_key_id": "k1",
+                    "protocols": ["responses"],
+                    "models": []
+                }
+            ],
+            "agents": {
+                "codex": {
+                    "wsl": {
+                        "active": "b1",
+                        "bindings": [
+                            {
+                                "id": "b1",
+                                "supplier_id": "s1",
+                                "protocol": "responses",
+                                "model": "gpt-5"
+                            }
+                        ]
+                    }
+                }
+            }
+        }"#;
+        let payload = unpack_payload(
+            &format!(r#"{{"version":5,"encrypted":false,"payload":{raw}}}"#),
+            None,
+        )
+        .unwrap();
+        assert_eq!(payload.version, CURRENT_SYNC_VERSION);
+        let slot = payload.agents.codex.wsl.as_ref().unwrap();
+        assert!(!slot.connected);
+        assert_eq!(slot.default_binding_id.as_deref(), Some("b1"));
+        assert_eq!(slot.bindings[0].alias, "relay/gpt-5");
     }
 
     #[test]
@@ -516,9 +612,9 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(payload.version, 5);
+        assert_eq!(payload.version, CURRENT_SYNC_VERSION);
         let slot = payload.agents.codex.wsl.as_ref().unwrap();
         assert_eq!(slot.bindings.len(), 2);
-        assert_eq!(slot.active_binding().unwrap().model, "gpt-5");
+        assert_eq!(slot.default_binding().unwrap().model, "gpt-5");
     }
 }

@@ -86,7 +86,6 @@ impl AgentKind {
                 claude_effort_lock: false,
                 claude_auth_mode: false,
                 grok_web_search: false,
-                agy_mode: false,
             },
             AgentKind::Claude => AgentCapabilities {
                 protocols: vec![Protocol::Messages],
@@ -98,7 +97,6 @@ impl AgentKind {
                 claude_effort_lock: true,
                 claude_auth_mode: true,
                 grok_web_search: false,
-                agy_mode: false,
             },
             AgentKind::Grok => AgentCapabilities {
                 protocols: vec![
@@ -114,7 +112,6 @@ impl AgentKind {
                 claude_effort_lock: false,
                 claude_auth_mode: false,
                 grok_web_search: true,
-                agy_mode: false,
             },
             AgentKind::OpenCode => AgentCapabilities {
                 protocols: vec![
@@ -130,7 +127,6 @@ impl AgentKind {
                 claude_effort_lock: false,
                 claude_auth_mode: false,
                 grok_web_search: false,
-                agy_mode: false,
             },
             AgentKind::Agy => AgentCapabilities {
                 protocols: vec![Protocol::ChatCompletions, Protocol::Genai],
@@ -142,7 +138,6 @@ impl AgentKind {
                 claude_effort_lock: false,
                 claude_auth_mode: false,
                 grok_web_search: false,
-                agy_mode: true,
             },
             AgentKind::Antigravity => AgentCapabilities {
                 protocols: vec![Protocol::ChatCompletions, Protocol::Genai],
@@ -154,7 +149,6 @@ impl AgentKind {
                 claude_effort_lock: false,
                 claude_auth_mode: false,
                 grok_web_search: false,
-                agy_mode: false,
             },
         }
     }
@@ -194,7 +188,6 @@ pub struct AgentCapabilities {
     pub claude_effort_lock: bool,
     pub claude_auth_mode: bool,
     pub grok_web_search: bool,
-    pub agy_mode: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -205,12 +198,8 @@ pub enum ClaudeAuthMode {
     ApiKey,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum AgyMode {
-    #[default]
-    SharedGateway,
-    StandaloneGemini,
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -288,6 +277,12 @@ pub struct AgentConfig {
     #[serde(default)]
     pub protocol: Protocol,
     pub model: String,
+    /// 暴露给 Agent `/model` 的唯一别名（如 `relay-a/gpt-5.4`）。
+    #[serde(default)]
+    pub alias: String,
+    /// 是否启用该模型路由。禁用后从代理路由表与 `/models` 发现列表中下线。
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,10 +297,11 @@ pub struct AgentConfig {
     pub claude_lock_effort_env: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_auth_mode: Option<ClaudeAuthMode>,
+    /// Claude Code `modelPicker.options[].behavesAs`，让自定义别名继承标准模型能力。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_behaves_as: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grok_web_search: Option<GrokWebSearch>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agy_mode: Option<AgyMode>,
 }
 
 impl AgentConfig {
@@ -343,6 +339,10 @@ pub struct AgentConfigInput {
     pub protocol: Protocol,
     pub model: String,
     #[serde(default)]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub plan_reasoning_effort: Option<String>,
@@ -357,9 +357,9 @@ pub struct AgentConfigInput {
     #[serde(default)]
     pub claude_auth_mode: Option<ClaudeAuthMode>,
     #[serde(default)]
-    pub grok_web_search: Option<GrokWebSearch>,
+    pub claude_behaves_as: Option<String>,
     #[serde(default)]
-    pub agy_mode: Option<AgyMode>,
+    pub grok_web_search: Option<GrokWebSearch>,
 }
 
 impl Default for AgentConfigInput {
@@ -369,6 +369,8 @@ impl Default for AgentConfigInput {
             key_id: None,
             protocol: Protocol::ChatCompletions,
             model: String::new(),
+            alias: None,
+            enabled: None,
             reasoning_effort: None,
             plan_reasoning_effort: None,
             context_length: None,
@@ -376,18 +378,25 @@ impl Default for AgentConfigInput {
             claude_models: None,
             claude_lock_effort_env: None,
             claude_auth_mode: None,
+            claude_behaves_as: None,
             grok_web_search: None,
-            agy_mode: None,
         }
     }
 }
 
-/// 一个 `(工具, 环境)` 下保存的绑定列表与当前使用中的那条。
+/// 一个 `(工具, 环境)` 下保存的代理路由集合与本机接入状态。
 /// `None` 表示该环境还没配置。
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct AgentSlot {
+    /// 本机是否已接入 CXC 本地代理（不参与 Gist 云端同步）。
+    #[serde(default)]
+    pub connected: bool,
+    /// 默认选中的绑定 id。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active: Option<String>,
+    pub default_binding_id: Option<String>,
+    /// 仅 Antigravity / agy 槽位使用：限制为 `ChatCompletions` 或 `Genai`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity_wire_protocol: Option<Protocol>,
     #[serde(default)]
     pub bindings: Vec<AgentConfig>,
 }
@@ -401,13 +410,26 @@ impl AgentSlot {
         self.bindings.iter_mut().find(|binding| binding.id == id)
     }
 
-    /// 当前使用中的绑定。`active` 指向不存在的 id 时视为没有。
+    /// 默认启用绑定：优先 `default_binding_id` 指向的启用项，否则回退第一个启用项。
+    pub fn default_binding(&self) -> Option<&AgentConfig> {
+        self.default_binding_id
+            .as_deref()
+            .and_then(|id| self.binding(id))
+            .filter(|b| b.enabled)
+            .or_else(|| self.bindings.iter().find(|b| b.enabled))
+    }
+
+    /// 兼容过渡别名（Task 6 全面切换代理槽位视图后清理）。
     pub fn active_binding(&self) -> Option<&AgentConfig> {
-        self.active.as_deref().and_then(|id| self.binding(id))
+        self.default_binding()
+    }
+
+    pub fn is_default(&self, id: &str) -> bool {
+        self.default_binding_id.as_deref() == Some(id)
     }
 
     pub fn is_active(&self, id: &str) -> bool {
-        self.active.as_deref() == Some(id)
+        self.is_default(id)
     }
 }
 
@@ -518,10 +540,119 @@ pub enum AgentError {
     SupplierProtocolMissing(&'static str),
     #[error("模型不能为空")]
     EmptyModel,
+    #[error("模型别名无效：{0}")]
+    InvalidAlias(String),
+    #[error("模型别名已存在：{0}")]
+    DuplicateAlias(String),
     #[error("这条绑定正在使用中，请先启用别的绑定再删除")]
     ActiveBinding,
     #[error("写入配置失败：{0}")]
     Write(String),
+}
+
+/// 生成供应商短标识（小写 ASCII 字母/数字/连字符；非 ASCII 或空时退回 `s-<short_id>`）。
+pub fn supplier_slug(name: &str, supplier_id: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if (ch == '-' || ch == '_' || ch.is_ascii_whitespace()) && !slug.is_empty() && !prev_dash
+        {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        format!("s-{}", crate::supplier::short_id(supplier_id))
+    } else {
+        slug
+    }
+}
+
+/// 默认模型别名：`<supplier_slug>/<model>`。
+pub fn default_alias(supplier: &Supplier, model: &str) -> String {
+    format!(
+        "{}/{}",
+        supplier_slug(&supplier.name, &supplier.id),
+        model.trim()
+    )
+}
+
+/// 校验模型别名：非空、≤ 128 字符、禁止空白、`#`、`:`。
+pub fn validate_alias(raw: &str) -> Result<String, AgentError> {
+    let alias = raw.trim();
+    if alias.is_empty() {
+        return Err(AgentError::InvalidAlias("别名不能为空".to_string()));
+    }
+    if alias.chars().count() > 128 {
+        return Err(AgentError::InvalidAlias("别名长度不能超过 128 个字符".to_string()));
+    }
+    if alias.chars().any(char::is_whitespace) {
+        return Err(AgentError::InvalidAlias("别名不能包含空白字符".to_string()));
+    }
+    if alias.contains('#') || alias.contains(':') {
+        return Err(AgentError::InvalidAlias("别名不能包含 # 或 :".to_string()));
+    }
+    if alias.starts_with('/') || alias.ends_with('/') {
+        return Err(AgentError::InvalidAlias("别名不能以 / 开头或结尾".to_string()));
+    }
+    if alias.matches('/').count() > 1 {
+        return Err(AgentError::InvalidAlias("别名最多允许包含一个 /".to_string()));
+    }
+    Ok(alias.to_string())
+}
+
+/// 若候选别名与现有别名冲突，自动在 `/` 前附加账号短标识或数字后缀确保唯一。
+pub fn ensure_unique_alias(base: &str, existing: &[&str], key_id: Option<&str>) -> String {
+    let cleaned = validate_alias(base).unwrap_or_else(|_| {
+        base.trim()
+            .chars()
+            .map(|c| {
+                if c.is_whitespace() || c == '#' || c == ':' {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect::<String>()
+            .trim_matches('/')
+            .to_string()
+    });
+    let candidate_base = if cleaned.is_empty() {
+        "model".to_string()
+    } else {
+        cleaned
+    };
+    if !existing.iter().any(|e| *e == candidate_base) {
+        return candidate_base;
+    }
+
+    let append_suffix = |base: &str, suffix: &str| -> String {
+        if let Some((prefix, rest)) = base.split_once('/') {
+            format!("{prefix}-{suffix}/{rest}")
+        } else {
+            format!("{base}-{suffix}")
+        }
+    };
+
+    if let Some(kid) = key_id.map(str::trim).filter(|k| !k.is_empty()) {
+        let short = crate::supplier::short_id(kid);
+        let with_key = append_suffix(&candidate_base, &short);
+        if !existing.iter().any(|e| *e == with_key) {
+            return with_key;
+        }
+    }
+
+    for n in 2..=9999 {
+        let candidate = append_suffix(&candidate_base, &n.to_string());
+        if !existing.iter().any(|e| *e == candidate) {
+            return candidate;
+        }
+    }
+    format!("{candidate_base}-{}", &new_id()[..6])
 }
 
 /// 校验并生成一条新绑定（带新 id），不保存、不写目标工具。
@@ -544,7 +675,24 @@ pub fn add_binding(
     activate: bool,
     adapter: &dyn AgentAdapter,
 ) -> Result<AgentConfig, AgentError> {
-    let binding = build_binding(cfg, kind, input)?;
+    let explicit_alias = input
+        .alias
+        .as_deref()
+        .is_some_and(|a| !a.trim().is_empty());
+    let mut binding = build_binding(cfg, kind, input)?;
+    let existing: Vec<String> = cfg
+        .agent(kind)
+        .get(env)
+        .map(|slot| slot.bindings.iter().map(|b| b.alias.clone()).collect())
+        .unwrap_or_default();
+    let existing_refs: Vec<&str> = existing.iter().map(String::as_str).collect();
+    if explicit_alias {
+        if existing_refs.contains(&binding.alias.as_str()) {
+            return Err(AgentError::DuplicateAlias(binding.alias));
+        }
+    } else {
+        binding.alias = ensure_unique_alias(&binding.alias, &existing_refs, binding.key_id.as_deref());
+    }
 
     if activate {
         apply_binding(cfg, kind, env, &binding, adapter)?;
@@ -553,7 +701,8 @@ pub fn add_binding(
     let slot = cfg.agent_mut(kind).slot_mut(env);
     slot.bindings.push(binding.clone());
     if activate {
-        slot.active = Some(binding.id.clone());
+        slot.default_binding_id = Some(binding.id.clone());
+        slot.connected = true;
     }
     Ok(binding)
 }
@@ -567,13 +716,33 @@ pub fn edit_binding(
     input: AgentConfigInput,
     adapter: &dyn AgentAdapter,
 ) -> Result<AgentConfig, AgentError> {
+    let explicit_alias = input
+        .alias
+        .as_deref()
+        .is_some_and(|a| !a.trim().is_empty());
     let mut updated = normalize_config(cfg, kind, input)?;
     updated.id = id.to_string();
 
-    let is_active = cfg
-        .agent(kind)
-        .get(env)
-        .is_some_and(|slot| slot.is_active(id));
+    let (is_active, existing_others) = match cfg.agent(kind).get(env) {
+        Some(slot) => (
+            slot.is_active(id),
+            slot.bindings
+                .iter()
+                .filter(|b| b.id != id)
+                .map(|b| b.alias.clone())
+                .collect::<Vec<_>>(),
+        ),
+        None => (false, Vec::new()),
+    };
+    let existing_refs: Vec<&str> = existing_others.iter().map(String::as_str).collect();
+    if explicit_alias {
+        if existing_refs.contains(&updated.alias.as_str()) {
+            return Err(AgentError::DuplicateAlias(updated.alias));
+        }
+    } else {
+        updated.alias =
+            ensure_unique_alias(&updated.alias, &existing_refs, updated.key_id.as_deref());
+    }
 
     if is_active {
         apply_binding(cfg, kind, env, &updated, adapter)?;
@@ -632,7 +801,7 @@ pub fn activate_binding(
     cfg.agent_mut(kind)
         .get_mut(env)
         .expect("slot exists after apply")
-        .active = Some(id.to_string());
+        .default_binding_id = Some(id.to_string());
     Ok(())
 }
 
@@ -651,36 +820,28 @@ pub fn rewrite(
     apply_binding(cfg, kind, env, binding, adapter)
 }
 
-/// 断开 CXC 对目标工具的接管：精准移除 CXC 注入的配置字段，并清空 `slot.active`。
-/// 当断开共享 Gateway（`agy` 共享模式或 `Antigravity` 桌面端）时，同步清空另一侧共享模式的 `active`。
+/// 断开 CXC 对目标工具的接管：精准移除 CXC 注入的配置字段，并置 `slot.connected = false`。
 pub fn disconnect_agent(
     cfg: &mut Config,
     kind: AgentKind,
     env: Env,
     adapter: &dyn AgentAdapter,
 ) -> Result<(), AgentError> {
-    let agy_is_shared = cfg
-        .agent(AgentKind::Agy)
-        .get(env)
-        .and_then(AgentSlot::active_binding)
-        .map(|b| b.agy_mode.unwrap_or_default() == AgyMode::SharedGateway)
-        .unwrap_or(true);
-
     adapter
         .disconnect(None, env)
         .map_err(|error| AgentError::Write(error.to_string()))?;
     if let Some(slot) = cfg.agent_mut(kind).get_mut(env) {
-        slot.active = None;
+        slot.connected = false;
     }
     match kind {
-        AgentKind::Agy if agy_is_shared => {
+        AgentKind::Agy => {
             if let Some(slot) = cfg.agent_mut(AgentKind::Antigravity).get_mut(env) {
-                slot.active = None;
+                slot.connected = false;
             }
         }
-        AgentKind::Antigravity if agy_is_shared => {
+        AgentKind::Antigravity => {
             if let Some(slot) = cfg.agent_mut(AgentKind::Agy).get_mut(env) {
-                slot.active = None;
+                slot.connected = false;
             }
         }
         _ => {}
@@ -809,8 +970,13 @@ fn normalize_config(
     } else {
         None
     };
-    let agy_mode = if capabilities.agy_mode {
-        input.agy_mode
+    let alias = match input.alias.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        Some(raw) => validate_alias(raw)?,
+        None => default_alias(supplier, model),
+    };
+    let enabled = input.enabled.unwrap_or(true);
+    let claude_behaves_as = if kind == AgentKind::Claude {
+        normalize_optional(input.claude_behaves_as)
     } else {
         None
     };
@@ -821,6 +987,8 @@ fn normalize_config(
         key_id: input.key_id,
         protocol: input.protocol,
         model: model.to_string(),
+        alias,
+        enabled,
         reasoning_effort,
         plan_reasoning_effort,
         context_length,
@@ -828,8 +996,8 @@ fn normalize_config(
         claude_models,
         claude_lock_effort_env,
         claude_auth_mode,
+        claude_behaves_as,
         grok_web_search,
-        agy_mode,
     })
 }
 
@@ -1058,7 +1226,10 @@ mod tests {
 
         let slot = cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
         assert_eq!(slot.bindings.len(), 1);
-        assert!(slot.active.is_none());
+        assert!(slot.default_binding_id.is_none());
+        assert!(!slot.connected);
+        assert_eq!(binding.alias, "relay/gpt-5");
+        assert!(binding.enabled);
     }
 
     #[test]
@@ -1075,7 +1246,8 @@ mod tests {
         )
         .unwrap();
         let slot = cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
-        assert_eq!(slot.active.as_deref(), Some(binding.id.as_str()));
+        assert_eq!(slot.default_binding_id.as_deref(), Some(binding.id.as_str()));
+        assert!(slot.connected);
     }
 
     #[test]
@@ -1132,8 +1304,8 @@ mod tests {
 
         activate_binding(&mut cfg, AgentKind::Codex, Env::Wsl, &second.id, &working()).unwrap();
         let slot = cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
-        assert_eq!(slot.active.as_deref(), Some(second.id.as_str()));
-        assert_ne!(slot.active.as_deref(), Some(first.id.as_str()));
+        assert_eq!(slot.default_binding_id.as_deref(), Some(second.id.as_str()));
+        assert_ne!(slot.default_binding_id.as_deref(), Some(first.id.as_str()));
     }
 
     #[test]
@@ -1303,7 +1475,7 @@ mod tests {
     }
 
     #[test]
-    fn disconnect_shared_agy_clears_antigravity_active() {
+    fn disconnect_shared_agy_clears_antigravity_connected() {
         let mut cfg = Config::default();
         let sup = supplier(&mut cfg, vec![Protocol::Genai]);
         let ok = FakeAdapter { fail: false };
@@ -1312,10 +1484,7 @@ mod tests {
             &mut cfg,
             AgentKind::Agy,
             Env::Wsl,
-            AgentConfigInput {
-                agy_mode: Some(AgyMode::SharedGateway),
-                ..input(&sup.id, Protocol::Genai, "gemini-4-neon")
-            },
+            input(&sup.id, Protocol::Genai, "gemini-4-neon"),
             true,
             &ok,
         )
@@ -1333,71 +1502,52 @@ mod tests {
             cfg.agent(AgentKind::Antigravity)
                 .get(Env::Wsl)
                 .unwrap()
-                .active
-                .is_some()
+                .connected
         );
         assert_eq!(
             cfg.agent(AgentKind::Agy)
                 .get(Env::Wsl)
                 .unwrap()
-                .active
+                .default_binding_id
                 .as_deref(),
             Some(agy_b.id.as_str())
         );
 
         disconnect_agent(&mut cfg, AgentKind::Agy, Env::Wsl, &ok).unwrap();
+        assert!(!cfg.agent(AgentKind::Agy).get(Env::Wsl).unwrap().connected);
         assert!(
-            cfg.agent(AgentKind::Agy)
+            !cfg.agent(AgentKind::Antigravity)
                 .get(Env::Wsl)
                 .unwrap()
-                .active
-                .is_none()
+                .connected
         );
-        assert!(
-            cfg.agent(AgentKind::Antigravity)
-                .get(Env::Wsl)
-                .unwrap()
-                .active
-                .is_none()
-        );
+    }
 
-        // 独立模式断开 agy 不应清空 Antigravity active
-        add_binding(
-            &mut cfg,
-            AgentKind::Antigravity,
-            Env::Wsl,
-            input(&sup.id, Protocol::Genai, "gemini-4-neon"),
-            true,
-            &ok,
-        )
-        .unwrap();
-        add_binding(
-            &mut cfg,
-            AgentKind::Agy,
-            Env::Wsl,
-            AgentConfigInput {
-                agy_mode: Some(AgyMode::StandaloneGemini),
-                ..input(&sup.id, Protocol::Genai, "gemini-4-neon")
-            },
-            true,
-            &ok,
-        )
-        .unwrap();
-        disconnect_agent(&mut cfg, AgentKind::Agy, Env::Wsl, &ok).unwrap();
-        assert!(
-            cfg.agent(AgentKind::Agy)
-                .get(Env::Wsl)
-                .unwrap()
-                .active
-                .is_none()
+    #[test]
+    fn alias_validation_and_uniqueness() {
+        let mut cfg = Config::default();
+        let sup = supplier(&mut cfg, vec![Protocol::Responses]);
+        assert_eq!(default_alias(&sup, "gpt-5.4"), "relay/gpt-5.4");
+        assert_eq!(validate_alias("relay-a/gpt-5.4").unwrap(), "relay-a/gpt-5.4");
+        assert_eq!(validate_alias("relay@gpt-5.4").unwrap(), "relay@gpt-5.4");
+        assert!(validate_alias("").is_err());
+        assert!(validate_alias("a b").is_err());
+        assert!(validate_alias("a#b").is_err());
+        assert!(validate_alias("a:b").is_err());
+        assert!(validate_alias("a/b/c").is_err());
+        assert!(validate_alias("/gpt-5").is_err());
+
+        let existing = ["relay/gpt-5.4"];
+        assert_eq!(
+            ensure_unique_alias("relay/gpt-5.4", &existing, Some("abcdef123456")),
+            "relay-abcdef12/gpt-5.4"
         );
-        assert!(
-            cfg.agent(AgentKind::Antigravity)
-                .get(Env::Wsl)
-                .unwrap()
-                .active
-                .is_some()
+        let existing2 = ["relay/gpt-5.4", "relay-abcdef12/gpt-5.4"];
+        assert_eq!(
+            ensure_unique_alias("relay/gpt-5.4", &existing2, Some("abcdef123456")),
+            "relay-2/gpt-5.4"
         );
+        assert_eq!(supplier_slug("中文站", "1234567890"), "s-12345678");
     }
 
     #[test]

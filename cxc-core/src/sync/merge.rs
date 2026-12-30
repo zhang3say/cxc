@@ -79,34 +79,56 @@ pub fn merge_payload(cfg: &mut Config, payload: SyncPayload) -> MergeReport {
                 continue;
             }
             if remote_slot
-                .active
+                .default_binding_id
                 .as_deref()
                 .is_some_and(|id| remote_slot.binding(id).is_none())
             {
-                remote_slot.active = None;
+                remote_slot.default_binding_id = None;
             }
 
             let agent = cfg.agent_mut(kind);
             let local = agent.slot_mut(env);
-            for remote in remote_slot.bindings {
+            for mut remote in remote_slot.bindings {
                 if let Some(existing) = local.binding_mut(&remote.id) {
                     *existing = remote;
                     report.bindings_updated += 1;
                 } else {
+                    let used: Vec<String> = local.bindings.iter().map(|b| b.alias.clone()).collect();
+                    let used_refs: Vec<&str> = used.iter().map(String::as_str).collect();
+                    remote.alias = crate::agent::ensure_unique_alias(
+                        &remote.alias,
+                        &used_refs,
+                        remote.key_id.as_deref(),
+                    );
                     local.bindings.push(remote);
                     report.bindings_added += 1;
                 }
             }
-            if local.active.is_none() {
-                local.active = remote_slot.active;
+            if local.default_binding_id.is_none() {
+                local.default_binding_id = remote_slot.default_binding_id;
+            }
+            if local.antigravity_wire_protocol.is_none() {
+                local.antigravity_wire_protocol = remote_slot.antigravity_wire_protocol;
             }
         }
     }
+    crate::config::normalize_migrated_aliases(cfg);
 
     report
 }
 
 pub fn overwrite_payload(cfg: &mut Config, payload: SyncPayload) -> MergeReport {
+    let mut local_connected = std::collections::HashMap::new();
+    for kind in AgentKind::ALL {
+        for env in Env::ALL {
+            let connected = cfg
+                .agent(kind)
+                .get(env)
+                .is_some_and(|slot| slot.connected);
+            local_connected.insert((kind, env), connected);
+        }
+    }
+
     let report = MergeReport {
         suppliers_added: payload.suppliers.len(),
         bindings_added: count_bindings(&payload.agents),
@@ -114,6 +136,15 @@ pub fn overwrite_payload(cfg: &mut Config, payload: SyncPayload) -> MergeReport 
     };
     cfg.suppliers = payload.suppliers;
     cfg.agents = payload.agents;
+    // 保留本机各槽位的接入状态与本机 ProxyConfig，不被远端覆盖。
+    for kind in AgentKind::ALL {
+        for env in Env::ALL {
+            if let Some(slot) = cfg.agent_mut(kind).get_mut(env) {
+                slot.connected = *local_connected.get(&(kind, env)).unwrap_or(&false);
+            }
+        }
+    }
+    crate::config::normalize_migrated_aliases(cfg);
     report
 }
 
@@ -226,6 +257,8 @@ mod tests {
             key_id: None,
             protocol: Protocol::Responses,
             model: model.to_string(),
+            alias: format!("relay/{model}"),
+            enabled: true,
             reasoning_effort: None,
             plan_reasoning_effort: None,
             context_length: None,
@@ -233,8 +266,8 @@ mod tests {
             claude_models: None,
             claude_lock_effort_env: None,
             claude_auth_mode: None,
+            claude_behaves_as: None,
             grok_web_search: None,
-            agy_mode: None,
         }
     }
 
@@ -257,7 +290,9 @@ mod tests {
         cfg.agent_mut(AgentKind::Codex).set(
             Env::Wsl,
             Some(AgentSlot {
-                active: Some("b1".to_string()),
+                connected: true,
+                default_binding_id: Some("b1".to_string()),
+                antigravity_wire_protocol: None,
                 bindings: vec![first],
             }),
         );
@@ -291,7 +326,8 @@ mod tests {
                 .iter()
                 .all(|binding| binding.supplier_id == local_supplier)
         );
-        assert_eq!(slot.active.as_deref(), Some("b1"));
+        assert_eq!(slot.default_binding_id.as_deref(), Some("b1"));
+        assert!(slot.connected);
     }
 
     #[test]
@@ -338,21 +374,15 @@ mod tests {
     }
 
     #[test]
-    fn overwrite_replaces_agents() {
+    fn overwrite_replaces_agents_and_preserves_local_connected() {
         let (mut local, _) = config_with_supplier();
         let (remote_cfg, _) = config_with_supplier();
         let payload = super::super::build_payload(&remote_cfg);
         overwrite_payload(&mut local, payload);
         assert_eq!(local.suppliers.len(), 1);
-        assert_eq!(
-            local
-                .agent(AgentKind::Codex)
-                .get(Env::Wsl)
-                .unwrap()
-                .bindings
-                .len(),
-            1
-        );
+        let slot = local.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
+        assert_eq!(slot.bindings.len(), 1);
+        assert!(slot.connected);
         assert!(local.agent(AgentKind::Codex).get(Env::Windows).is_none());
     }
 }

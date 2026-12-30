@@ -690,13 +690,17 @@ mod tests {
         cfg.agent_mut(AgentKind::Codex).set(
             Env::Wsl,
             Some(AgentSlot {
-                active: Some("b1".to_string()),
+                connected: true,
+                default_binding_id: Some("b1".to_string()),
+                antigravity_wire_protocol: None,
                 bindings: vec![AgentConfig {
                     id: "b1".to_string(),
                     supplier_id: supplier.id.clone(),
                     key_id: Some(key_id.clone()),
                     protocol: Protocol::Responses,
                     model: "gpt-5".to_string(),
+                    alias: "relay/gpt-5".to_string(),
+                    enabled: true,
                     reasoning_effort: None,
                     plan_reasoning_effort: None,
                     context_length: None,
@@ -704,8 +708,8 @@ mod tests {
                     claude_models: None,
                     claude_lock_effort_env: None,
                     claude_auth_mode: None,
+                    claude_behaves_as: None,
                     grok_web_search: None,
-                    agy_mode: None,
                 }],
             }),
         );
@@ -793,13 +797,17 @@ mod tests {
         cfg.agent_mut(AgentKind::Codex).set(
             Env::Wsl,
             Some(AgentSlot {
-                active: Some("b1".to_string()),
+                connected: true,
+                default_binding_id: Some("b1".to_string()),
+                antigravity_wire_protocol: None,
                 bindings: vec![AgentConfig {
                     id: "b1".to_string(),
                     supplier_id: supplier.id.clone(),
                     key_id: None,
                     protocol: Protocol::Responses,
                     model: "gpt-5".to_string(),
+                    alias: "relay/gpt-5".to_string(),
+                    enabled: true,
                     reasoning_effort: None,
                     plan_reasoning_effort: None,
                     context_length: None,
@@ -807,8 +815,8 @@ mod tests {
                     claude_models: None,
                     claude_lock_effort_env: None,
                     claude_auth_mode: None,
+                    claude_behaves_as: None,
                     grok_web_search: None,
-                    agy_mode: None,
                 }],
             }),
         );

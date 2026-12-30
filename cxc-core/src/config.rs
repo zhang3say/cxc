@@ -12,7 +12,74 @@ use crate::sync::SyncConfig;
 pub const CONFIG_DIR_NAME: &str = "cxc";
 pub const PREVIOUS_CONFIG_DIR_NAME: &str = "cxc-v2";
 pub const CONFIG_FILE_NAME: &str = "config.yaml";
-pub const CONFIG_VERSION: u32 = 5;
+pub const CONFIG_VERSION: u32 = 6;
+pub const DEFAULT_PROXY_PORT: u16 = 52033;
+
+/// 本机代理配置（严禁同步至 Gist）。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ProxyConfig {
+    #[serde(default = "default_proxy_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default = "default_true")]
+    pub auto_start_wsl_bridge: bool,
+}
+
+fn default_proxy_port() -> u16 {
+    DEFAULT_PROXY_PORT
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// 生成 256-bit 随机本地代理 Token（`cxc_local_<64位hex>`）。
+pub fn generate_proxy_token() -> String {
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("cxc_local_{hex}")
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            port: DEFAULT_PROXY_PORT,
+            token: String::new(),
+            auto_start_wsl_bridge: true,
+        }
+    }
+}
+
+impl ProxyConfig {
+    pub fn with_generated_token() -> Self {
+        Self {
+            port: DEFAULT_PROXY_PORT,
+            token: generate_proxy_token(),
+            auto_start_wsl_bridge: true,
+        }
+    }
+
+    pub fn ensure_token(&mut self) -> bool {
+        if self.token.trim().is_empty() {
+            self.token = generate_proxy_token();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn ensure_valid_port(&mut self) -> bool {
+        if self.port == 0 {
+            self.port = DEFAULT_PROXY_PORT;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// Agent 所在的运行环境。环境是 Agent 身份的一部分：
 /// `Grok (WSL)` 与 `Grok (Windows)` 是两个独立 Agent。
@@ -85,6 +152,8 @@ pub struct Config {
     pub suppliers: Vec<Supplier>,
     #[serde(default)]
     pub agents: Agents,
+    #[serde(default)]
+    pub proxy: ProxyConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<SyncConfig>,
     #[serde(default)]
@@ -101,6 +170,7 @@ impl Default for Config {
             version: CONFIG_VERSION,
             suppliers: Vec::new(),
             agents: Agents::default(),
+            proxy: ProxyConfig::default(),
             sync: None,
             migrated_from_v1: false,
         }
@@ -185,8 +255,12 @@ pub(crate) fn load_at(path: &Path, previous: Option<&Path>) -> Result<Config, Co
     {
         let existing_version = extract_version(&value)?;
         let mut cfg = parse_value(value)?;
+        let generated_token = cfg.proxy.ensure_token();
+        let fixed_port = cfg.proxy.ensure_valid_port();
         if existing_version < CONFIG_VERSION {
             backup_file(path)?;
+            save_to(path, &cfg)?;
+        } else if generated_token || fixed_port {
             save_to(path, &cfg)?;
         }
         cfg.version = CONFIG_VERSION;
@@ -198,11 +272,13 @@ pub(crate) fn load_at(path: &Path, previous: Option<&Path>) -> Result<Config, Co
         && previous.exists()
     {
         let value = read_value(previous)?;
-        let cfg = if is_legacy_v1(&value) {
+        let mut cfg = if is_legacy_v1(&value) {
             import_legacy(previous)?
         } else {
             parse_value(value)?
         };
+        cfg.proxy.ensure_token();
+        cfg.proxy.ensure_valid_port();
         if path.exists() {
             backup_file(path)?;
         }
@@ -213,12 +289,17 @@ pub(crate) fn load_at(path: &Path, previous: Option<&Path>) -> Result<Config, Co
     // 3) 只有旧版 v1：备份后原地迁移。
     if main_is_legacy {
         backup_file(path)?;
-        let cfg = import_legacy(path)?;
+        let mut cfg = import_legacy(path)?;
+        cfg.proxy.ensure_token();
+        cfg.proxy.ensure_valid_port();
         save_to(path, &cfg)?;
         return Ok(cfg);
     }
 
-    Ok(Config::default())
+    Ok(Config {
+        proxy: ProxyConfig::with_generated_token(),
+        ..Config::default()
+    })
 }
 
 /// 旧版格式没有 `version` 字段，靠这几个顶层键识别。
@@ -282,10 +363,15 @@ fn parse_value(value: serde_yaml::Value) -> Result<Config, ConfigError> {
     let version = extract_version(&value)?;
 
     match version {
-        5 => {
+        6 => {
             let mut cfg: Config = serde_yaml::from_value(value)?;
             cfg.version = CONFIG_VERSION;
+            normalize_migrated_aliases(&mut cfg);
             Ok(cfg)
+        }
+        5 => {
+            let legacy: LegacyConfigV5 = serde_yaml::from_value(value)?;
+            Ok(legacy.into_config())
         }
         4 => {
             let legacy: LegacyConfigV4 = serde_yaml::from_value(value)?;
@@ -364,18 +450,163 @@ pub fn now() -> DateTime<Local> {
 }
 
 // ---------------------------------------------------------------------------
-// 旧配置 → 版本 5
+// 旧配置 → 版本 6
+//   v5：单选激活 `active` → 转为 `default_binding_id`，`connected = false`，补全唯一 `alias`
 //   v4：中转站单 Key → 一个「默认」账号，绑定跟随默认
-//   v3：每个 (工具, 环境) 一份配置 → 一条绑定，并设为使用中
-//   v2：每个工具一份共享绑定列表 + 全局来源 → 主环境保留全部绑定，另一环境只保留激活项
+//   v3：每个 (工具, 环境) 一份配置 → 一条绑定，并设为默认
+//   v2：每个工具一份共享绑定列表 + 全局来源 → 主环境保留全部绑定，另一环境只保留默认项
 // ---------------------------------------------------------------------------
+
+/// 迁移或加载时统一补全缺失或重复的绑定别名，确保同一 `(agent, env)` 槽位内唯一且合法。
+pub(crate) fn normalize_migrated_aliases(cfg: &mut Config) {
+    let suppliers: std::collections::HashMap<String, Supplier> = cfg
+        .suppliers
+        .iter()
+        .map(|s| (s.id.clone(), s.clone()))
+        .collect();
+    for kind in AgentKind::ALL {
+        for env in Env::ALL {
+            let Some(slot) = cfg.agent_mut(kind).get_mut(env) else {
+                continue;
+            };
+            let mut used: Vec<String> = Vec::with_capacity(slot.bindings.len());
+            for binding in &mut slot.bindings {
+                let raw_base = if !binding.alias.trim().is_empty() {
+                    binding.alias.trim().to_string()
+                } else if let Some(supplier) = suppliers.get(&binding.supplier_id) {
+                    crate::agent::default_alias(supplier, &binding.model)
+                } else {
+                    format!(
+                        "s-{}/{}",
+                        crate::supplier::short_id(&binding.supplier_id),
+                        binding.model.trim()
+                    )
+                };
+                let used_refs: Vec<&str> = used.iter().map(String::as_str).collect();
+                let unique = crate::agent::ensure_unique_alias(
+                    &raw_base,
+                    &used_refs,
+                    binding.key_id.as_deref(),
+                );
+                binding.alias = unique.clone();
+                used.push(unique);
+            }
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct LegacyAgentSlotV5 {
+    #[serde(default)]
+    pub active: Option<String>,
+    #[serde(default)]
+    pub default_binding_id: Option<String>,
+    #[serde(default)]
+    pub antigravity_wire_protocol: Option<crate::protocol::Protocol>,
+    #[serde(default)]
+    pub bindings: Vec<AgentConfig>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct LegacyAgentEnvsV5 {
+    #[serde(default)]
+    pub wsl: Option<LegacyAgentSlotV5>,
+    #[serde(default)]
+    pub windows: Option<LegacyAgentSlotV5>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct LegacyAgentsV5 {
+    #[serde(default)]
+    pub codex: LegacyAgentEnvsV5,
+    #[serde(default)]
+    pub claude: LegacyAgentEnvsV5,
+    #[serde(default)]
+    pub grok: LegacyAgentEnvsV5,
+    #[serde(default)]
+    pub opencode: LegacyAgentEnvsV5,
+    #[serde(default)]
+    pub agy: LegacyAgentEnvsV5,
+    #[serde(default)]
+    pub antigravity: LegacyAgentEnvsV5,
+}
+
+impl LegacyAgentsV5 {
+    fn get(&self, kind: AgentKind) -> &LegacyAgentEnvsV5 {
+        match kind {
+            AgentKind::Codex => &self.codex,
+            AgentKind::Claude => &self.claude,
+            AgentKind::Grok => &self.grok,
+            AgentKind::OpenCode => &self.opencode,
+            AgentKind::Agy => &self.agy,
+            AgentKind::Antigravity => &self.antigravity,
+        }
+    }
+}
+
+pub(crate) fn agents_from_v5(legacy: LegacyAgentsV5) -> Agents {
+    let mut agents = Agents::default();
+    for kind in AgentKind::ALL {
+        let envs = legacy.get(kind);
+        for (env, slot_opt) in [(Env::Wsl, &envs.wsl), (Env::Windows, &envs.windows)] {
+            let Some(slot) = slot_opt else {
+                continue;
+            };
+            let default_binding_id = slot
+                .default_binding_id
+                .clone()
+                .or_else(|| slot.active.clone());
+            agents.get_mut(kind).set(
+                env,
+                Some(AgentSlot {
+                    connected: false,
+                    default_binding_id,
+                    antigravity_wire_protocol: slot.antigravity_wire_protocol,
+                    bindings: slot.bindings.clone(),
+                }),
+            );
+        }
+    }
+    agents
+}
+
+#[derive(Deserialize, Default)]
+struct LegacyConfigV5 {
+    #[serde(default)]
+    suppliers: Vec<crate::supplier::LegacySupplier>,
+    #[serde(default)]
+    agents: LegacyAgentsV5,
+    #[serde(default)]
+    sync: Option<SyncConfig>,
+    #[serde(default)]
+    migrated_from_v1: bool,
+}
+
+impl LegacyConfigV5 {
+    fn into_config(self) -> Config {
+        let mut cfg = Config {
+            version: CONFIG_VERSION,
+            suppliers: self
+                .suppliers
+                .into_iter()
+                .map(crate::supplier::LegacySupplier::into_supplier)
+                .collect(),
+            agents: agents_from_v5(self.agents),
+            proxy: ProxyConfig::with_generated_token(),
+            sync: self.sync,
+            migrated_from_v1: self.migrated_from_v1,
+        };
+        normalize_migrated_aliases(&mut cfg);
+        cfg
+    }
+}
 
 #[derive(Deserialize, Default)]
 struct LegacyConfigV4 {
     #[serde(default)]
     suppliers: Vec<crate::supplier::LegacySupplier>,
     #[serde(default)]
-    agents: Agents,
+    agents: LegacyAgentsV5,
     #[serde(default)]
     sync: Option<SyncConfig>,
     #[serde(default)]
@@ -384,17 +615,20 @@ struct LegacyConfigV4 {
 
 impl LegacyConfigV4 {
     fn into_config(self) -> Config {
-        Config {
+        let mut cfg = Config {
             version: CONFIG_VERSION,
             suppliers: self
                 .suppliers
                 .into_iter()
                 .map(crate::supplier::LegacySupplier::into_supplier)
                 .collect(),
-            agents: self.agents,
+            agents: agents_from_v5(self.agents),
+            proxy: ProxyConfig::with_generated_token(),
             sync: self.sync,
             migrated_from_v1: self.migrated_from_v1,
-        }
+        };
+        normalize_migrated_aliases(&mut cfg);
+        cfg
     }
 }
 
@@ -432,7 +666,7 @@ struct LegacyAgentV3 {
 
 impl LegacyConfigV3 {
     fn into_config(self) -> Config {
-        Config {
+        let mut cfg = Config {
             version: CONFIG_VERSION,
             suppliers: self
                 .suppliers
@@ -440,9 +674,12 @@ impl LegacyConfigV3 {
                 .map(crate::supplier::LegacySupplier::into_supplier)
                 .collect(),
             agents: agents_from_v3(&self.agents),
+            proxy: ProxyConfig::with_generated_token(),
             sync: self.sync,
             migrated_from_v1: self.migrated_from_v1,
-        }
+        };
+        normalize_migrated_aliases(&mut cfg);
+        cfg
     }
 }
 
@@ -477,7 +714,9 @@ pub(crate) fn agents_from_v3(legacy: &LegacyAgentsV3) -> Agents {
             envs.set(
                 env,
                 Some(AgentSlot {
-                    active: Some(config.id.clone()),
+                    connected: false,
+                    default_binding_id: Some(config.id.clone()),
+                    antigravity_wire_protocol: None,
                     bindings: vec![config],
                 }),
             );
@@ -527,7 +766,7 @@ impl LegacyConfigV2 {
     fn into_config(self) -> Config {
         let agents = agents_from_v2(&self.agents, self.source.as_deref());
 
-        Config {
+        let mut cfg = Config {
             version: CONFIG_VERSION,
             suppliers: self
                 .suppliers
@@ -535,9 +774,12 @@ impl LegacyConfigV2 {
                 .map(crate::supplier::LegacySupplier::into_supplier)
                 .collect(),
             agents,
+            proxy: ProxyConfig::with_generated_token(),
             sync: self.sync,
             migrated_from_v1: self.migrated_from_v1,
-        }
+        };
+        normalize_migrated_aliases(&mut cfg);
+        cfg
     }
 }
 
@@ -603,7 +845,9 @@ impl LegacyAgentV2 {
             .or_else(|| full_catalog.then(|| bindings[0].id.clone()));
 
         Some(AgentSlot {
-            active: active_id,
+            connected: false,
+            default_binding_id: active_id,
+            antigravity_wire_protocol: None,
             bindings,
         })
     }
@@ -622,6 +866,8 @@ mod tests {
             key_id: None,
             protocol: Protocol::Responses,
             model: model.to_string(),
+            alias: format!("relay/{model}"),
+            enabled: true,
             reasoning_effort: None,
             plan_reasoning_effort: None,
             context_length: None,
@@ -629,8 +875,8 @@ mod tests {
             claude_models: None,
             claude_lock_effort_env: None,
             claude_auth_mode: None,
+            claude_behaves_as: None,
             grok_web_search: None,
-            agy_mode: None,
         }
     }
 
@@ -939,18 +1185,99 @@ migrated_from_v1: true
     }
 
     #[test]
-    fn roundtrips_v5_config() {
+    fn roundtrips_v6_config() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
-        let mut cfg = Config::default();
+        let mut cfg = Config {
+            proxy: ProxyConfig::with_generated_token(),
+            ..Config::default()
+        };
         cfg.agents.codex.windows = Some(AgentSlot {
-            active: Some("b1".to_string()),
+            connected: true,
+            default_binding_id: Some("b1".to_string()),
+            antigravity_wire_protocol: None,
             bindings: vec![binding("b1", "gpt-5")],
         });
         save_to(&path, &cfg).unwrap();
 
         let loaded = load_from(&path).unwrap();
         assert_eq!(loaded, cfg);
+        assert_eq!(loaded.proxy.port, DEFAULT_PROXY_PORT);
+        assert!(loaded.proxy.token.starts_with("cxc_local_"));
+    }
+
+    #[test]
+    fn upgrades_v5_config_with_backup_and_aliases() {
+        let yaml = r#"
+version: 5
+suppliers:
+  - id: s1
+    name: Relay A
+    base_url: https://api.example.com/v1
+    keys:
+      - id: k1
+        name: 默认
+        api_key: sk-1
+    default_key_id: k1
+    protocols: [responses, genai]
+    models: []
+agents:
+  codex:
+    wsl:
+      active: b1
+      bindings:
+        - id: b1
+          supplier_id: s1
+          protocol: responses
+          model: gpt-5.4
+        - id: b2
+          supplier_id: s1
+          key_id: k1
+          protocol: responses
+          model: gpt-5.4
+  agy:
+    wsl:
+      active: a1
+      bindings:
+        - id: a1
+          supplier_id: s1
+          protocol: genai
+          model: gemini-2.5-pro
+          agy_mode: standalone_gemini
+migrated_from_v1: false
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        fs::write(&path, yaml).unwrap();
+
+        let loaded = load_at(&path, None).unwrap();
+        assert_eq!(loaded.version, CONFIG_VERSION);
+        assert_eq!(loaded.proxy.port, 52033);
+        assert!(loaded.proxy.token.starts_with("cxc_local_"));
+        assert_eq!(loaded.proxy.token.len(), "cxc_local_".len() + 64);
+
+        let codex = loaded.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
+        assert!(!codex.connected);
+        assert_eq!(codex.default_binding_id.as_deref(), Some("b1"));
+        assert_eq!(codex.bindings.len(), 2);
+        assert_eq!(codex.bindings[0].alias, "relay-a/gpt-5.4");
+        assert_ne!(codex.bindings[0].alias, codex.bindings[1].alias);
+        assert!(codex.bindings[0].enabled);
+
+        let agy = loaded.agent(AgentKind::Agy).get(Env::Wsl).unwrap();
+        assert!(!agy.connected);
+        assert_eq!(agy.bindings[0].alias, "relay-a/gemini-2.5-pro");
+
+        let backups: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("config.yaml.backup.")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
     }
 
     #[test]

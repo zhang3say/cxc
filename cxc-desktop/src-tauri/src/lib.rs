@@ -478,7 +478,7 @@ fn edit_binding(
     let was_active = cfg
         .agent(kind)
         .get(env)
-        .and_then(|slot| slot.active.as_deref())
+        .and_then(|slot| slot.default_binding_id.as_deref())
         == Some(id.as_str());
     let adapter = target::adapter_for(kind);
     agent::edit_binding(&mut cfg, kind, env, &id, input, adapter.as_ref())

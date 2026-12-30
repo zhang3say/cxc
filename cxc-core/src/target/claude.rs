@@ -469,7 +469,9 @@ mod tests {
             claude_lock_effort_env: None,
             claude_auth_mode: None,
             grok_web_search: None,
-            agy_mode: None,
+            alias: "relay/claude-sonnet-4".to_string(),
+            enabled: true,
+            claude_behaves_as: None,
         }
     }
 
