@@ -99,14 +99,14 @@
 **Description:** 在 `target/mod.rs` 新增 `ProxyRouteView`、`ProxySlotView` 与 `apply_slot` / `preview_slot` / `inspect_slot` 契约方法（保持与后续 Task 5/6 渐进衔接）；将 Codex 适配器改写为指向 `/a/codex/{env}/v1`（`model_provider = "cxc"`, `supports_websockets = false`, `model_catalog_url`, `auth.json` 仅写本地 Token）；将 Claude Code 适配器改写为指向 `/a/claude/{env}`（本地 Token、`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = "1"`、`modelPicker` 含 `behavesAs`、保留 Desktop 告警）。补全 `tempfile` 单元测试。
 
 **Acceptance criteria:**
-- [ ] Codex 写入/预览/漂移检测/断开还原完全基于 `ProxySlotView`，`auth.json` 不含真实上游 Key，预览中 Token 脱敏展示。
-- [ ] Claude Code 写入/预览/漂移检测/断开还原包含 `modelPicker.replaceBuiltInOptions = true`、`options[].behavesAs` 与 `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = "1"`；断开时精准清理托管项且保留用户自有设置与 `.cxc-origin.bak`。
-- [ ] 所有单测均使用 `tempfile` 隔离目录，绝不触碰真实 `~/.codex` / `~/.claude`。
+- [x] Codex 写入/预览/漂移检测/断开还原完全基于 `ProxySlotView`，`auth.json` 不含真实上游 Key，预览中 Token 脱敏展示。
+- [x] Claude Code 写入/预览/漂移检测/断开还原包含 `modelPicker.replaceBuiltInOptions = true`、`options[].behavesAs` 与 `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = "1"`；断开时精准清理托管项且保留用户自有设置与 `.cxc-origin.bak`。
+- [x] 所有单测均使用 `tempfile` 隔离目录，绝不触碰真实 `~/.codex` / `~/.claude`。
 
 **Verification:**
-- [ ] Tests pass: `cargo test -p cxc-core target::codex target::claude`
-- [ ] Build succeeds: `cargo check -p cxc-core`
-- [ ] Manual check: 检查生成配置中无任何真实上游 API Key。
+- [x] Tests pass: `cargo test -p cxc-core target::codex target::claude`
+- [x] Build succeeds: `cargo check -p cxc-core`
+- [x] Manual check: 检查生成配置中无任何真实上游 API Key。
 
 **Dependencies:** Task 1, Task 3
 

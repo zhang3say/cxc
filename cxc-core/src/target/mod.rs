@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use url::Url;
 
-use crate::agent::{AgentConfig, AgentKind};
-use crate::config::Env;
+use crate::agent::{AgentConfig, AgentKind, ClaudeAuthMode, ClaudeModels, GrokWebSearch};
+use crate::config::{Config, Env};
 use crate::detect::{ConfigSource, ManagedState};
+use crate::protocol::Protocol;
 use crate::supplier::{Supplier, SupplierKey};
 
 #[derive(Error, Debug)]
@@ -63,6 +64,198 @@ pub struct ApplyPreview {
     pub notes: Vec<String>,
 }
 
+/// 单条暴露给 Agent 配置文件的代理路由视图（绝不含真实上游 API Key）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProxyRouteView {
+    pub binding_id: String,
+    pub alias: String,
+    pub display_name: String,
+    pub protocol: Protocol,
+    pub reasoning_effort: Option<String>,
+    pub plan_reasoning_effort: Option<String>,
+    pub context_tokens: Option<u64>,
+    pub compact_ratio: Option<u8>,
+    pub compact_token_limit: Option<u64>,
+    pub claude_models: Option<ClaudeModels>,
+    pub claude_lock_effort_env: Option<bool>,
+    pub claude_auth_mode: Option<ClaudeAuthMode>,
+    pub claude_behaves_as: Option<String>,
+    pub grok_web_search: Option<GrokWebSearch>,
+}
+
+/// 单个 `(Agent, Env)` 槽位写入本地代理配置所需的完整视图。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProxySlotView {
+    pub kind: AgentKind,
+    pub env: Env,
+    pub port: u16,
+    pub token: String,
+    pub default_route: Option<ProxyRouteView>,
+    /// 仅包含 `enabled == true` 且配置有效的路由。
+    pub routes: Vec<ProxyRouteView>,
+    /// 仅 Antigravity / agy 槽位使用。
+    pub antigravity_wire_protocol: Option<Protocol>,
+}
+
+impl ProxySlotView {
+    pub fn codex_base_url(&self) -> String {
+        format!("http://127.0.0.1:{}/a/codex/{}/v1", self.port, self.env.as_str())
+    }
+
+    pub fn codex_catalog_url(&self) -> String {
+        format!("{}/models", self.codex_base_url())
+    }
+
+    pub fn claude_base_url(&self) -> String {
+        format!("http://127.0.0.1:{}/a/claude/{}", self.port, self.env.as_str())
+    }
+
+    pub fn protocol_base_url(&self, protocol: Protocol) -> String {
+        let agent = self.kind.as_str();
+        let env = self.env.as_str();
+        match protocol {
+            Protocol::ChatCompletions => {
+                format!("http://127.0.0.1:{}/a/{agent}/{env}/chat/v1", self.port)
+            }
+            Protocol::Responses => {
+                format!("http://127.0.0.1:{}/a/{agent}/{env}/responses/v1", self.port)
+            }
+            Protocol::Messages => {
+                format!("http://127.0.0.1:{}/a/{agent}/{env}/anthropic", self.port)
+            }
+            Protocol::Genai => {
+                format!("http://127.0.0.1:{}/a/{agent}/{env}/genai/v1beta", self.port)
+            }
+        }
+    }
+
+    pub fn antigravity_gateway_url(&self, wire: Protocol) -> String {
+        let env = self.env.as_str();
+        match wire {
+            Protocol::Genai => format!("http://127.0.0.1:{}/a/antigravity/{env}/genai", self.port),
+            _ => format!("http://127.0.0.1:{}/a/antigravity/{env}/openai/v1", self.port),
+        }
+    }
+}
+
+fn route_view_from_binding(cfg: &Config, binding: &AgentConfig) -> Option<ProxyRouteView> {
+    if !binding.enabled {
+        return None;
+    }
+    let supplier = cfg.supplier(&binding.supplier_id)?;
+    crate::supplier::effective_key(supplier, binding.key_id.as_deref())?;
+    let alias = if binding.alias.trim().is_empty() {
+        crate::agent::default_alias(supplier, &binding.model)
+    } else {
+        binding.alias.trim().to_string()
+    };
+    Some(ProxyRouteView {
+        binding_id: binding.id.clone(),
+        alias,
+        display_name: format!("{} ({})", binding.model.trim(), supplier.name.trim()),
+        protocol: binding.protocol,
+        reasoning_effort: binding.reasoning_effort_level().map(str::to_string),
+        plan_reasoning_effort: binding.plan_reasoning_effort_level().map(str::to_string),
+        context_tokens: binding.context_tokens(),
+        compact_ratio: binding.compact_ratio_percent(),
+        compact_token_limit: binding.compact_token_limit(),
+        claude_models: binding.claude_models.clone(),
+        claude_lock_effort_env: binding.claude_lock_effort_env,
+        claude_auth_mode: binding.claude_auth_mode,
+        claude_behaves_as: binding.claude_behaves_as.clone(),
+        grok_web_search: binding.grok_web_search.clone(),
+    })
+}
+
+/// 从完整配置构建某个 `(Agent, Env)` 槽位的代理视图。
+/// 对于 Antigravity / `agy`，会按共享线协议合并同环境两者的启用模型，避免互相覆盖。
+pub fn build_slot_view(cfg: &Config, kind: AgentKind, env: Env) -> Result<ProxySlotView, TargetError> {
+    let token = cfg.proxy.token.trim().to_string();
+    if token.is_empty() {
+        return Err(TargetError::ParseError(
+            "本地代理访问令牌尚未初始化，请重新保存或重置令牌".to_string(),
+        ));
+    }
+    let port = if cfg.proxy.port == 0 {
+        crate::config::DEFAULT_PROXY_PORT
+    } else {
+        cfg.proxy.port
+    };
+
+    if matches!(kind, AgentKind::Antigravity | AgentKind::Agy) {
+        let wire = crate::proxy::route_table::resolve_antigravity_wire_protocol(cfg, env);
+        let mut routes = Vec::new();
+        let mut push_from = |k: AgentKind| {
+            if let Some(slot) = cfg.agent(k).get(env) {
+                for binding in &slot.bindings {
+                    if binding.protocol != wire {
+                        continue;
+                    }
+                    if let Some(view) = route_view_from_binding(cfg, binding)
+                        && !routes.iter().any(|r: &ProxyRouteView| r.alias == view.alias)
+                    {
+                        routes.push(view);
+                    }
+                }
+            }
+        };
+        push_from(kind);
+        let partner = if kind == AgentKind::Antigravity {
+            AgentKind::Agy
+        } else {
+            AgentKind::Antigravity
+        };
+        if cfg
+            .agent(partner)
+            .get(env)
+            .is_some_and(|slot| slot.connected)
+        {
+            push_from(partner);
+        }
+
+        let default_route = cfg
+            .agent(kind)
+            .get(env)
+            .and_then(|slot| slot.default_binding_id.as_deref())
+            .and_then(|id| routes.iter().find(|r| r.binding_id == id).cloned())
+            .or_else(|| routes.first().cloned());
+
+        return Ok(ProxySlotView {
+            kind,
+            env,
+            port,
+            token,
+            default_route,
+            routes,
+            antigravity_wire_protocol: Some(wire),
+        });
+    }
+
+    let slot = cfg.agent(kind).get(env);
+    let routes: Vec<ProxyRouteView> = slot
+        .map(|s| {
+            s.bindings
+                .iter()
+                .filter_map(|b| route_view_from_binding(cfg, b))
+                .collect()
+        })
+        .unwrap_or_default();
+    let default_route = slot
+        .and_then(|s| s.default_binding_id.as_deref())
+        .and_then(|id| routes.iter().find(|r| r.binding_id == id).cloned())
+        .or_else(|| routes.first().cloned());
+
+    Ok(ProxySlotView {
+        kind,
+        env,
+        port,
+        token,
+        default_route,
+        routes,
+        antigravity_wire_protocol: None,
+    })
+}
+
 pub trait AgentAdapter {
     fn kind(&self) -> AgentKind;
     fn config_path(&self, env: Env, custom_dir: Option<&Path>) -> Result<PathBuf, TargetError>;
@@ -89,6 +282,34 @@ pub trait AgentAdapter {
         custom_dir: Option<&Path>,
         env: Env,
     ) -> Result<ApplyPreview, TargetError>;
+
+    /// 新版代理槽位写入（Task 6 全面切换后将取代 `apply`）。
+    fn apply_slot(
+        &self,
+        _slot: &ProxySlotView,
+        _custom_dir: Option<&Path>,
+    ) -> Result<(), TargetError> {
+        Err(TargetError::ParseError("该适配器尚未实现代理槽位写入".to_string()))
+    }
+
+    /// 新版代理槽位漂移检测（Task 6 全面切换后将取代 `inspect_state`）。
+    fn inspect_slot(
+        &self,
+        _expected: Option<&ProxySlotView>,
+        _custom_dir: Option<&Path>,
+        _env: Env,
+    ) -> (ManagedState, Option<String>, Vec<String>) {
+        (ManagedState::Disconnected, None, Vec::new())
+    }
+
+    /// 新版代理槽位脱敏预览（Task 6 全面切换后将取代 `preview_apply`）。
+    fn preview_slot(
+        &self,
+        _slot: &ProxySlotView,
+        _custom_dir: Option<&Path>,
+    ) -> Result<ApplyPreview, TargetError> {
+        Err(TargetError::ParseError("该适配器尚未实现代理槽位预览".to_string()))
+    }
 }
 
 pub fn adapter_for(kind: AgentKind) -> Box<dyn AgentAdapter> {

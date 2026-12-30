@@ -10,11 +10,11 @@ use crate::detect::ManagedState;
 use crate::supplier::{Supplier, SupplierKey};
 
 use super::{
-    AgentAdapter, ApplyPreview, PreviewChange, PreviewFile, TargetError, backup, mask_secret,
-    read_to_string, resolve_config_dir, write_secure_file,
+    AgentAdapter, ApplyPreview, PreviewChange, PreviewFile, ProxyRouteView, ProxySlotView,
+    TargetError, backup, mask_secret, read_to_string, resolve_config_dir, write_secure_file,
 };
 
-const CLAUDE_MANAGED_ENV_KEYS: [&str; 12] = [
+const CLAUDE_MANAGED_ENV_KEYS: [&str; 13] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_API_KEY",
@@ -27,6 +27,7 @@ const CLAUDE_MANAGED_ENV_KEYS: [&str; 12] = [
     "CLAUDE_CODE_EFFORT_LEVEL",
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
 ];
 
 pub struct ClaudeAdapter;
@@ -177,6 +178,7 @@ impl AgentAdapter for ClaudeAdapter {
             .map_err(|error| TargetError::ParseError(format!("settings.json 解析失败: {error}")))?;
         if let Some(obj) = settings.as_object_mut() {
             obj.remove("effortLevel");
+            obj.remove("modelPicker");
         }
         if let Some(env_obj) = settings.get_mut("env").and_then(Value::as_object_mut) {
             for key in CLAUDE_MANAGED_ENV_KEYS {
@@ -326,6 +328,322 @@ impl AgentAdapter for ClaudeAdapter {
             notes,
         })
     }
+
+    fn apply_slot(
+        &self,
+        slot: &ProxySlotView,
+        custom_dir: Option<&Path>,
+    ) -> Result<(), TargetError> {
+        let default_route = slot.default_route.as_ref().ok_or_else(|| {
+            TargetError::ParseError(
+                "Claude Code 至少需要一条已启用的模型绑定才能接入本地代理".to_string(),
+            )
+        })?;
+        for route in &slot.routes {
+            if route.protocol != crate::protocol::Protocol::Messages {
+                return Err(TargetError::ParseError(
+                    "Claude Code 仅支持 Anthropic Messages 协议".to_string(),
+                ));
+            }
+        }
+
+        let dir = resolve_config_dir(AgentKind::Claude, slot.env, custom_dir)?;
+        fs::create_dir_all(&dir).map_err(|error| TargetError::WriteError {
+            path: dir.clone(),
+            source: error,
+        })?;
+        let settings_path = dir.join("settings.json");
+        backup(&settings_path)?;
+
+        let mut settings: Value = if settings_path.exists() {
+            let data = read_to_string(&settings_path)?;
+            serde_json::from_str(&data).map_err(|error| {
+                TargetError::ParseError(format!("settings.json 解析失败: {error}"))
+            })?
+        } else {
+            json!({})
+        };
+
+        if !settings.get("env").map(Value::is_object).unwrap_or(false) {
+            settings["env"] = json!({});
+        }
+        let env_obj = settings["env"].as_object_mut().unwrap();
+
+        env_obj.insert("ANTHROPIC_BASE_URL".to_string(), json!(slot.claude_base_url()));
+        env_obj.insert(
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY".to_string(),
+            json!("1"),
+        );
+        match default_route.claude_auth_mode.unwrap_or_default() {
+            ClaudeAuthMode::AuthToken => {
+                env_obj.insert("ANTHROPIC_AUTH_TOKEN".to_string(), json!(slot.token));
+                env_obj.remove("ANTHROPIC_API_KEY");
+            }
+            ClaudeAuthMode::ApiKey => {
+                env_obj.insert("ANTHROPIC_API_KEY".to_string(), json!(slot.token));
+                env_obj.remove("ANTHROPIC_AUTH_TOKEN");
+            }
+        }
+
+        let context = default_route.context_tokens;
+        let main = default_route.alias.as_str();
+        let opus = tier_model(
+            default_route.claude_models.as_ref(),
+            |models| models.opus.as_ref(),
+            main,
+            context,
+        );
+        let sonnet = tier_model(
+            default_route.claude_models.as_ref(),
+            |models| models.sonnet.as_ref(),
+            main,
+            context,
+        );
+        let haiku = tier_model(
+            default_route.claude_models.as_ref(),
+            |models| models.haiku.as_ref(),
+            main,
+            context,
+        );
+        let fable = tier_model(
+            default_route.claude_models.as_ref(),
+            |models| models.fable.as_ref(),
+            main,
+            context,
+        );
+        let subagent = tier_model(
+            default_route.claude_models.as_ref(),
+            |models| models.subagent.as_ref(),
+            main,
+            context,
+        );
+
+        env_obj.insert(
+            "ANTHROPIC_MODEL".to_string(),
+            json!(claude_model_for_context(main, context)),
+        );
+        env_obj.insert("ANTHROPIC_DEFAULT_OPUS_MODEL".to_string(), json!(opus));
+        env_obj.insert("ANTHROPIC_DEFAULT_SONNET_MODEL".to_string(), json!(sonnet));
+        env_obj.insert("ANTHROPIC_DEFAULT_HAIKU_MODEL".to_string(), json!(haiku));
+        env_obj.insert("ANTHROPIC_DEFAULT_FABLE_MODEL".to_string(), json!(fable));
+        env_obj.insert("CLAUDE_CODE_SUBAGENT_MODEL".to_string(), json!(subagent));
+
+        // 写入 Claude Code v2.1.242+ 原生 modelPicker，支持任意别名与 behavesAs 能力映射。
+        let picker_options: Vec<Value> = slot
+            .routes
+            .iter()
+            .map(|r| {
+                let mut item = json!({
+                    "model": claude_model_for_context(&r.alias, r.context_tokens),
+                    "label": r.display_name,
+                });
+                if let Some(behaves) = r
+                    .claude_behaves_as
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    item["behavesAs"] = json!(behaves);
+                }
+                item
+            })
+            .collect();
+        settings["modelPicker"] = json!({
+            "replaceBuiltInOptions": true,
+            "options": picker_options,
+        });
+
+        apply_reasoning_effort_view(&mut settings, default_route);
+        apply_compact_window_view(&mut settings, default_route);
+
+        let output = serde_json::to_string_pretty(&settings)
+            .map_err(|error| TargetError::SerializeError(error.to_string()))?;
+        write_secure_file(&settings_path, output.as_bytes()).map_err(|error| {
+            TargetError::WriteError {
+                path: settings_path.clone(),
+                source: error,
+            }
+        })?;
+        Ok(())
+    }
+
+    fn inspect_slot(
+        &self,
+        expected: Option<&ProxySlotView>,
+        custom_dir: Option<&Path>,
+        env: Env,
+    ) -> (ManagedState, Option<String>, Vec<String>) {
+        let mut warnings = Vec::new();
+        if let Some(warning) =
+            format_claude_desktop_warning(env, crate::detect::has_claude_desktop_in_env(env))
+        {
+            warnings.push(warning);
+        }
+        let Some(slot) = expected else {
+            return (ManagedState::Disconnected, None, warnings);
+        };
+        let Ok(path) = self.config_path(env, custom_dir) else {
+            return (
+                ManagedState::Drifted,
+                Some("无法定位 settings.json".to_string()),
+                warnings,
+            );
+        };
+        let Ok(data) = fs::read_to_string(&path) else {
+            return (
+                ManagedState::Drifted,
+                Some("settings.json 不存在".to_string()),
+                warnings,
+            );
+        };
+        let Ok(settings) = serde_json::from_str::<Value>(&data) else {
+            return (
+                ManagedState::Drifted,
+                Some("settings.json 解析失败".to_string()),
+                warnings,
+            );
+        };
+        let expected_url = slot.claude_base_url();
+        let actual_url = settings
+            .pointer("/env/ANTHROPIC_BASE_URL")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if actual_url != expected_url {
+            return (
+                ManagedState::Drifted,
+                Some(format!("ANTHROPIC_BASE_URL 已变更为 \"{actual_url}\"")),
+                warnings,
+            );
+        }
+        let auth_mode = slot
+            .default_route
+            .as_ref()
+            .and_then(|r| r.claude_auth_mode)
+            .unwrap_or_default();
+        let token_ptr = match auth_mode {
+            ClaudeAuthMode::AuthToken => "/env/ANTHROPIC_AUTH_TOKEN",
+            ClaudeAuthMode::ApiKey => "/env/ANTHROPIC_API_KEY",
+        };
+        let actual_token = settings
+            .pointer(token_ptr)
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if actual_token != slot.token {
+            return (
+                ManagedState::Drifted,
+                Some("settings.json 中的本地代理令牌不匹配".to_string()),
+                warnings,
+            );
+        }
+        let discovery = settings
+            .pointer("/env/CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if discovery != "1" {
+            return (
+                ManagedState::Drifted,
+                Some("未开启 CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY".to_string()),
+                warnings,
+            );
+        }
+        let actual_picker: Vec<&str> = settings
+            .pointer("/modelPicker/options")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.get("model").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let expected_picker: Vec<String> = slot
+            .routes
+            .iter()
+            .map(|r| claude_model_for_context(&r.alias, r.context_tokens))
+            .collect();
+        if actual_picker.len() != expected_picker.len()
+            || !expected_picker
+                .iter()
+                .all(|m| actual_picker.contains(&m.as_str()))
+        {
+            return (
+                ManagedState::Drifted,
+                Some("modelPicker 模型清单与当前 CXC 绑定不一致".to_string()),
+                warnings,
+            );
+        }
+        (ManagedState::Active, None, warnings)
+    }
+
+    fn preview_slot(
+        &self,
+        slot: &ProxySlotView,
+        custom_dir: Option<&Path>,
+    ) -> Result<ApplyPreview, TargetError> {
+        let default_route = slot.default_route.as_ref().ok_or_else(|| {
+            TargetError::ParseError(
+                "Claude Code 至少需要一条已启用的模型绑定才能接入本地代理".to_string(),
+            )
+        })?;
+        let path = self.config_path(slot.env, custom_dir)?;
+        let main = claude_model_for_context(&default_route.alias, default_route.context_tokens);
+        let auth_key = match default_route.claude_auth_mode.unwrap_or_default() {
+            ClaudeAuthMode::AuthToken => "env.ANTHROPIC_AUTH_TOKEN（本地代理令牌）",
+            ClaudeAuthMode::ApiKey => "env.ANTHROPIC_API_KEY（本地代理令牌）",
+        };
+        let mut changes = vec![
+            PreviewChange {
+                key: "env.ANTHROPIC_BASE_URL".to_string(),
+                value: slot.claude_base_url(),
+            },
+            PreviewChange {
+                key: auth_key.to_string(),
+                value: mask_secret(&slot.token),
+            },
+            PreviewChange {
+                key: "env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY".to_string(),
+                value: "1".to_string(),
+            },
+            PreviewChange {
+                key: "env.ANTHROPIC_MODEL".to_string(),
+                value: main,
+            },
+            PreviewChange {
+                key: "modelPicker.options".to_string(),
+                value: slot
+                    .routes
+                    .iter()
+                    .map(|r| r.alias.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、"),
+            },
+        ];
+        if let Some(level) = default_route.reasoning_effort.as_deref() {
+            let key = if default_route.claude_lock_effort_env == Some(true) {
+                "env.CLAUDE_CODE_EFFORT_LEVEL"
+            } else {
+                "effortLevel"
+            };
+            changes.push(PreviewChange {
+                key: key.to_string(),
+                value: level.to_string(),
+            });
+        }
+        let mut notes = Vec::new();
+        if let Some(warning) = format_claude_desktop_warning(
+            slot.env,
+            crate::detect::has_claude_desktop_in_env(slot.env),
+        ) {
+            notes.push(warning);
+        }
+        Ok(ApplyPreview {
+            files: vec![PreviewFile {
+                path: path.to_string_lossy().to_string(),
+                exists: path.exists(),
+                changes,
+            }],
+            notes,
+        })
+    }
 }
 
 fn format_claude_desktop_warning(env: Env, has_desktop: bool) -> Option<String> {
@@ -354,6 +672,66 @@ fn tier_model(
         .map(|value| value.trim())
         .filter(|value| !value.is_empty());
     claude_model_for_context(explicit.unwrap_or(main), context)
+}
+
+fn apply_compact_window_view(settings: &mut Value, route: &ProxyRouteView) {
+    let Some(env_obj) = settings.get_mut("env").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if let Some(tokens) = route.compact_token_limit {
+        env_obj.insert(
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+            json!(tokens.to_string()),
+        );
+        env_obj.remove("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE");
+    } else if let Some(ratio) = route.compact_ratio {
+        env_obj.insert(
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
+            json!(ratio.to_string()),
+        );
+        env_obj.remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+    } else {
+        env_obj.remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+        env_obj.remove("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE");
+    }
+}
+
+fn apply_reasoning_effort_view(settings: &mut Value, route: &ProxyRouteView) {
+    let Some(level) = route.reasoning_effort.as_deref() else {
+        if let Some(object) = settings.as_object_mut() {
+            object.remove("effortLevel");
+        }
+        if let Some(env_obj) = settings.get_mut("env").and_then(Value::as_object_mut) {
+            env_obj.remove("CLAUDE_CODE_EFFORT_LEVEL");
+        }
+        return;
+    };
+
+    if route.claude_lock_effort_env == Some(true) {
+        if let Some(object) = settings.as_object_mut() {
+            object.remove("effortLevel");
+        }
+        if let Some(env_obj) = settings.get_mut("env").and_then(Value::as_object_mut) {
+            env_obj.insert("CLAUDE_CODE_EFFORT_LEVEL".to_string(), json!(level));
+        }
+        if let Some(models) = settings
+            .get_mut("modelSettings")
+            .and_then(Value::as_object_mut)
+        {
+            for entry in models.values_mut() {
+                if let Some(object) = entry.as_object_mut() {
+                    object.remove("effortLevel");
+                }
+            }
+        }
+    } else {
+        if let Some(object) = settings.as_object_mut() {
+            object.insert("effortLevel".to_string(), json!(level));
+        }
+        if let Some(env_obj) = settings.get_mut("env").and_then(Value::as_object_mut) {
+            env_obj.remove("CLAUDE_CODE_EFFORT_LEVEL");
+        }
+    }
 }
 
 fn apply_compact_window(settings: &mut Value, config: &AgentConfig) {
@@ -572,5 +950,98 @@ mod tests {
                 .apply(&supplier(), &key(), &config, Some(dir.path()), Env::Wsl)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn proxy_slot_writes_model_picker_behaves_as_and_disconnects() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"theme":"light"}"#).unwrap();
+        let r1 = ProxyRouteView {
+            binding_id: "c1".to_string(),
+            alias: "relay-a/claude-sonnet-4-6".to_string(),
+            display_name: "claude-sonnet-4-6 (Relay A)".to_string(),
+            protocol: Protocol::Messages,
+            reasoning_effort: Some("high".to_string()),
+            plan_reasoning_effort: None,
+            context_tokens: Some(1_000_000),
+            compact_ratio: Some(80),
+            compact_token_limit: Some(800_000),
+            claude_models: None,
+            claude_lock_effort_env: None,
+            claude_auth_mode: Some(ClaudeAuthMode::AuthToken),
+            claude_behaves_as: Some("claude-sonnet-4-6".to_string()),
+            grok_web_search: None,
+        };
+        let r2 = ProxyRouteView {
+            binding_id: "c2".to_string(),
+            alias: "relay-b/my-opus".to_string(),
+            display_name: "my-opus (Relay B)".to_string(),
+            protocol: Protocol::Messages,
+            reasoning_effort: None,
+            plan_reasoning_effort: None,
+            context_tokens: None,
+            compact_ratio: None,
+            compact_token_limit: None,
+            claude_models: None,
+            claude_lock_effort_env: None,
+            claude_auth_mode: None,
+            claude_behaves_as: Some("claude-opus-4-6".to_string()),
+            grok_web_search: None,
+        };
+        let slot = ProxySlotView {
+            kind: AgentKind::Claude,
+            env: Env::Wsl,
+            port: 52033,
+            token: "cxc_local_claude_tok".to_string(),
+            default_route: Some(r1.clone()),
+            routes: vec![r1, r2],
+            antigravity_wire_protocol: None,
+        };
+
+        let adapter = ClaudeAdapter::new();
+        let preview = adapter.preview_slot(&slot, Some(dir.path())).unwrap();
+        assert!(!format!("{preview:?}").contains("cxc_local_claude_tok"));
+
+        adapter.apply_slot(&slot, Some(dir.path())).unwrap();
+        let settings: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(settings["theme"], "light");
+        assert_eq!(
+            settings["env"]["ANTHROPIC_BASE_URL"],
+            "http://127.0.0.1:52033/a/claude/wsl"
+        );
+        assert_eq!(
+            settings["env"]["ANTHROPIC_AUTH_TOKEN"],
+            "cxc_local_claude_tok"
+        );
+        assert_eq!(
+            settings["env"]["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"],
+            "1"
+        );
+        assert_eq!(
+            settings["env"]["ANTHROPIC_MODEL"],
+            "relay-a/claude-sonnet-4-6[1m]"
+        );
+        assert_eq!(settings["modelPicker"]["replaceBuiltInOptions"], true);
+        assert_eq!(
+            settings["modelPicker"]["options"][0]["behavesAs"],
+            "claude-sonnet-4-6"
+        );
+        assert_eq!(
+            settings["modelPicker"]["options"][1]["model"],
+            "relay-b/my-opus"
+        );
+
+        let (state, reason, _) = adapter.inspect_slot(Some(&slot), Some(dir.path()), Env::Wsl);
+        assert_eq!(state, ManagedState::Active, "reason: {reason:?}");
+
+        adapter.disconnect(Some(dir.path()), Env::Wsl).unwrap();
+        let after: Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(after["theme"], "light");
+        assert!(after.get("modelPicker").is_none());
+        assert!(after.get("env").is_none());
     }
 }
