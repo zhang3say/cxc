@@ -50,7 +50,7 @@ Task 1 (config/agent/sync v6)
 - [x] Checkpoint 2: `cargo fmt --all -- --check && cargo clippy -p cxc-core --all-targets -- -D warnings && cargo test -p cxc-core`
 
 ### Phase 3: Windows ↔ WSL 互通与 Tauri 桌面后台生命周期
-- [ ] Task 7: 实现 Windows ↔ WSL 回环探测与 NAT 模式 stdio 多路复用转发桥（依赖：Task 2）
+- [x] Task 7: 实现 Windows ↔ WSL 回环探测与 NAT 模式 stdio 多路复用转发桥（依赖：Task 2）
 - [ ] Task 8: 集成 Tauri 后台代理随启停、动态托盘状态、开机自启与新版 Tauri 命令（依赖：Task 6, Task 7）
 - [ ] Checkpoint 3: `cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test -p cxc-core && cargo build -p cxc-desktop`
 

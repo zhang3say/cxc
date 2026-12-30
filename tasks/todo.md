@@ -185,14 +185,14 @@
 **Description:** 在 `cxc-core/src/proxy/wsl_bridge.rs` 实现 `WslBridgeStatus`（`NotApplicable` / `DirectMirrored` / `Bridged { distro }` / `Unavailable { reason }`）、WSL 内 `http://127.0.0.1:<port>/health` `instance_id` 探测、二进制多路复用帧协议 `[channel_id: u32 BE][kind: u8][len: u32 BE][payload]`、内嵌轻量 Python 3 `asyncio` 回环转发器（仅绑 WSL `127.0.0.1:<port>`，stdio EOF 自动退出）及 Windows 端异步多路复用管理与端口切换重探/优雅停止。
 
 **Acceptance criteria:**
-- [ ] 帧协议编解码与异常截断/未知帧类型处理通过完整单元测试。
-- [ ] 使用本地回环 TCP mock 端到端验证双向流式多路复用转发（多并发连接、大帧与正常关闭）。
-- [ ] 非 Windows 宿主稳定返回 `NotApplicable`；Windows Mirrored 探测命中同一 `instance_id` 返回 `DirectMirrored` 且不拉起子进程；`python3` 缺失时返回可操作中文 `Unavailable`。
+- [x] 帧协议编解码与异常截断/未知帧类型处理通过完整单元测试。
+- [x] 使用本地回环 TCP mock 端到端验证双向流式多路复用转发（多并发连接、大帧与正常关闭）。
+- [x] 非 Windows 宿主稳定返回 `NotApplicable`；Windows Mirrored 探测命中同一 `instance_id` 返回 `DirectMirrored` 且不拉起子进程；`python3` 缺失时返回可操作中文 `Unavailable`。
 
 **Verification:**
-- [ ] Tests pass: `cargo test -p cxc-core proxy::wsl_bridge`
-- [ ] Build succeeds: `cargo check -p cxc-core`
-- [ ] Manual check: 检查桥接子进程在 `Drop`/stop 时关闭 stdin 并回收句柄，无僵尸进程。
+- [x] Tests pass: `cargo test -p cxc-core proxy::wsl_bridge`
+- [x] Build succeeds: `cargo check -p cxc-core`
+- [x] Manual check: 检查桥接子进程在 `Drop`/stop 时关闭 stdin 并回收句柄，无僵尸进程。
 
 **Dependencies:** Task 2
 

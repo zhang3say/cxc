@@ -2,6 +2,7 @@ pub mod auth;
 pub mod catalog;
 pub mod forward;
 pub mod route_table;
+pub mod wsl_bridge;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
