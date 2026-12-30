@@ -71,62 +71,271 @@ function OpenCodeLogo() {
   );
 }
 
-function AgyLogo() {
-  const grad = `agy-${useId().replace(/:/g, "")}`;
+function AntigravityGlyph({ className = "size-5" }: { className?: string }) {
+  const uid = useId().replace(/:/g, "");
+  const maskId = `ag-${uid}-m`;
+  const f = (i: number) => `ag-${uid}-f${i}`;
+  const archPath =
+    "M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z";
   return (
-    <svg viewBox="0 0 24 24" className="size-6" xmlns="http://www.w3.org/2000/svg">
-      <rect width="24" height="24" rx="6" fill={`url(#${grad})`} />
-      <path
-        d="M6.5 8.2L10.3 12L6.5 15.8"
-        stroke="white"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        fill="none"
-      />
-      <path
-        d="M15.8 7.5L16.7 10.1L19.3 11L16.7 11.9L15.8 14.5L14.9 11.9L12.3 11L14.9 10.1L15.8 7.5Z"
-        fill="white"
-      />
-      <line
-        x1="11.5"
-        y1="16"
-        x2="17.5"
-        y2="16"
-        stroke="white"
-        strokeOpacity="0.85"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
+    <svg
+      viewBox="10 14 92 86"
+      className={className}
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d={archPath} fill="#3186FF" />
+      <mask
+        id={maskId}
+        style={{ maskType: "alpha" }}
+        maskUnits="userSpaceOnUse"
+        x="13"
+        y="18"
+        width="85"
+        height="78"
+      >
+        <path d={archPath} fill="white" />
+      </mask>
+      <g mask={`url(#${maskId})`}>
+        <g filter={`url(#${f(0)})`}>
+          <ellipse
+            cx="22.7873"
+            cy="26.8098"
+            rx="22.7873"
+            ry="26.8098"
+            transform="matrix(-0.112784 0.99362 -0.99362 -0.112781 66.2473 -15.5344)"
+            fill="#FFE432"
+          />
+        </g>
+        <g filter={`url(#${f(1)})`}>
+          <ellipse
+            cx="96.491"
+            cy="35.1231"
+            rx="29.5007"
+            ry="30.1492"
+            transform="rotate(76.9243 96.491 35.1231)"
+            fill="#FC413D"
+          />
+        </g>
+        <g filter={`url(#${f(2)})`}>
+          <ellipse
+            cx="9.02988"
+            cy="41.6647"
+            rx="30.832"
+            ry="39.9417"
+            transform="rotate(74.1257 9.02988 41.6647)"
+            fill="#00B95C"
+          />
+        </g>
+        <g filter={`url(#${f(3)})`}>
+          <ellipse
+            cx="11.2212"
+            cy="42.8915"
+            rx="30.22"
+            ry="33.2695"
+            transform="rotate(45.6065 11.2212 42.8915)"
+            fill="#00B95C"
+          />
+        </g>
+        <g filter={`url(#${f(4)})`}>
+          <ellipse
+            cx="75.7546"
+            cy="104.822"
+            rx="29.0177"
+            ry="27.943"
+            transform="rotate(76.9243 75.7546 104.822)"
+            fill="#3186FF"
+          />
+        </g>
+        <g filter={`url(#${f(5)})`}>
+          <ellipse
+            cx="33.5661"
+            cy="35.4043"
+            rx="33.5661"
+            ry="35.4043"
+            transform="matrix(-0.409539 0.912293 -0.912294 -0.409537 101.25 -15.1674)"
+            fill="#FBBC04"
+          />
+        </g>
+        <g filter={`url(#${f(6)})`}>
+          <path
+            d="M2.56802 149.695C-15.8116 142.48 15.5987 83.1163 23.4093 63.2203C31.22 43.3244 52.4514 33.0447 70.831 40.26C89.2107 47.4753 110.996 87.2162 103.185 107.112C95.3742 127.008 20.9477 156.91 2.56802 149.695Z"
+            fill="#3186FF"
+          />
+        </g>
+        <g filter={`url(#${f(7)})`}>
+          <path
+            d="M113.934 75.8079C109.013 81.5509 96.1724 78.6224 85.253 69.2667C74.3335 59.911 69.4704 47.6711 74.391 41.928C79.3116 36.185 92.1525 39.1136 103.072 48.4692C113.991 57.8249 118.855 70.0648 113.934 75.8079Z"
+            fill="#749BFF"
+          />
+        </g>
+        <g filter={`url(#${f(8)})`}>
+          <ellipse
+            cx="92.611"
+            cy="23.7962"
+            rx="44.2411"
+            ry="27.5016"
+            transform="rotate(34.0763 92.611 23.7962)"
+            fill="#FC413D"
+          />
+        </g>
+        <g filter={`url(#${f(9)})`}>
+          <ellipse
+            cx="23.4949"
+            cy="29.5887"
+            rx="23.7071"
+            ry="13.7869"
+            transform="rotate(112.516 23.4949 29.5887)"
+            fill="#FFEE48"
+          />
+        </g>
+      </g>
       <defs>
-        <linearGradient id={grad} x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#0ea5e9" />
-          <stop offset="1" stopColor="#2563eb" />
-        </linearGradient>
+        <filter
+          id={f(0)}
+          x="2.49348"
+          y="-26.5423"
+          width="69.0899"
+          height="61.2525"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="3.89034" />
+        </filter>
+        <filter
+          id={f(1)}
+          x="28.7524"
+          y="-32.0333"
+          width="135.477"
+          height="134.313"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="18.8078" />
+        </filter>
+        <filter
+          id={f(2)}
+          x="-62.2884"
+          y="-21.9253"
+          width="142.637"
+          height="127.18"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="15.9884" />
+        </filter>
+        <filter
+          id={f(3)}
+          x="-52.5697"
+          y="-20.8346"
+          width="127.582"
+          height="127.452"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="15.9884" />
+        </filter>
+        <filter
+          id={f(4)}
+          x="17.3619"
+          y="45.4646"
+          width="116.786"
+          height="118.715"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="15.1937" />
+        </filter>
+        <filter
+          id={f(5)}
+          x="-7.44765"
+          y="-60.4737"
+          width="125.303"
+          height="122.858"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="13.7698" />
+        </filter>
+        <filter
+          id={f(6)}
+          x="-27.7086"
+          y="13.3597"
+          width="157.119"
+          height="162.029"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="12.297" />
+        </filter>
+        <filter
+          id={f(7)}
+          x="50.4638"
+          y="16.981"
+          width="87.3973"
+          height="83.7738"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="11.0036" />
+        </filter>
+        <filter
+          id={f(8)}
+          x="34.2604"
+          y="-28.457"
+          width="116.701"
+          height="104.506"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="9.29385" />
+        </filter>
+        <filter
+          id={f(9)}
+          x="-15.1522"
+          y="-15.9493"
+          width="77.2941"
+          height="91.076"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="11.5027" />
+        </filter>
       </defs>
     </svg>
   );
 }
 
-function AntigravityLogo() {
-  const grad = `ag-app-${useId().replace(/:/g, "")}`;
+function AgyLogo() {
   return (
-    <svg viewBox="0 0 24 24" className="size-6" xmlns="http://www.w3.org/2000/svg">
-      <rect width="24" height="24" rx="6" fill={`url(#${grad})`} />
-      <path
-        d="M12 4.5C13.1 8.8 15.2 10.9 19.5 12C15.2 13.1 13.1 15.2 12 19.5C10.9 15.2 8.8 13.1 4.5 12C8.8 10.9 10.9 8.8 12 4.5Z"
-        fill="white"
-      />
-      <circle cx="17.5" cy="6.5" r="1.4" fill="white" fillOpacity="0.85" />
-      <defs>
-        <linearGradient id={grad} x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#10b981" />
-          <stop offset="0.5" stopColor="#0ea5e9" />
-          <stop offset="1" stopColor="#6366f1" />
-        </linearGradient>
-      </defs>
-    </svg>
+    <span className="relative inline-flex size-6 items-center justify-center">
+      <AntigravityGlyph className="size-5" />
+      <span className="absolute -bottom-0.5 -right-0.5 flex h-[11px] w-[13px] items-center justify-center rounded-[3px] border border-card bg-[#18181b] dark:border-card dark:bg-[#27272a]">
+        <svg viewBox="0 0 12 10" className="h-[7px] w-[9px]" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path
+            d="M1.5 2L4.8 5L1.5 8"
+            stroke="#FFFFFF"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <line
+            x1="6"
+            y1="8"
+            x2="10.5"
+            y2="8"
+            stroke="#FFFFFF"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+        </svg>
+      </span>
+    </span>
   );
+}
+
+function AntigravityLogo() {
+  return <AntigravityGlyph className="size-5" />;
 }
 
 export function AgentMark({ agent }: { agent: AgentKind }) {
