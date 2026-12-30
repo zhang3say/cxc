@@ -1,15 +1,23 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDownToLine,
   ArrowUpFromLine,
+  Check,
   ChevronDown,
   ChevronRight,
   Cloud,
+  Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   Loader2,
   Moon,
+  Network,
   RefreshCw,
+  RotateCcw,
+  ShieldAlert,
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
@@ -29,7 +37,14 @@ import { CxcSelect } from "@/components/ui/select";
 import { errorText } from "@/lib/utils";
 import { isTauri } from "@/lib/api";
 import type { Lang, Messages } from "@/lib/i18n";
-import type { Config, SyncConfig, UpdateInfo, UpdateStatus } from "@/lib/types";
+import type {
+  Config,
+  ProxyStatusSnapshot,
+  SyncConfig,
+  UpdateInfo,
+  UpdateStatus,
+} from "@/lib/types";
+import { maskToken } from "@/lib/types";
 
 const GITHUB_TOKEN_URL =
   "https://github.com/settings/tokens/new?scopes=gist&description=CXC%20Config%20Sync";
@@ -42,17 +57,25 @@ function openExternal(url: string) {
   }
 }
 
-type SettingsTab = "general" | "sync";
+export type SettingsTab = "general" | "proxy" | "sync";
 
 interface SettingsDialogProps {
   open: boolean;
+  initialTab?: SettingsTab;
   config: Config;
+  proxyStatus: ProxyStatusSnapshot | null;
+  autostartEnabled: boolean;
   t: Messages;
   lang: Lang;
   onLang: (lang: Lang) => void;
   theme: "light" | "dark";
   onTheme: (theme: "light" | "dark") => void;
   onClose: () => void;
+  onSaveProxyPort: (port: number) => Promise<void>;
+  onResetProxyToken: () => Promise<void>;
+  onToggleWslBridge: (enabled: boolean) => Promise<void>;
+  onReprobeWslBridge: () => Promise<void>;
+  onToggleAutostart: (enabled: boolean) => Promise<void>;
   onSyncSave: (sync: SyncConfig) => Promise<void>;
   onTestGist: (token: string, gistId: string) => Promise<string>;
   onSyncAction: (action: "push" | "pull" | "merge") => Promise<SyncConfig | undefined>;
@@ -66,15 +89,37 @@ interface SettingsDialogProps {
   onRedetect: () => Promise<void>;
 }
 
+function wslStatusText(status: ProxyStatusSnapshot | null, t: Messages): string {
+  if (!status) return t.wslNotApplicable;
+  switch (status.wsl_bridge.kind) {
+    case "not_applicable":
+      return t.wslNotApplicable;
+    case "direct_mirrored":
+      return t.wslMirrored;
+    case "bridged":
+      return t.wslBridged(status.wsl_bridge.distro);
+    case "unavailable":
+      return `${t.wslUnavailable}：${status.wsl_bridge.reason}`;
+  }
+}
+
 export function SettingsDialog({
   open,
+  initialTab = "general",
   config,
+  proxyStatus,
+  autostartEnabled,
   t,
   lang,
   onLang,
   theme,
   onTheme,
   onClose,
+  onSaveProxyPort,
+  onResetProxyToken,
+  onToggleWslBridge,
+  onReprobeWslBridge,
+  onToggleAutostart,
   onSyncSave,
   onTestGist,
   onSyncAction,
@@ -87,10 +132,21 @@ export function SettingsDialog({
   pathEnv,
   onRedetect,
 }: SettingsDialogProps) {
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [sync, setSync] = useState<SyncConfig>(
     config.sync ?? { gist_token: "", gist_id: "" },
   );
+  const [portInput, setPortInput] = useState(String(config.proxy.port));
+  const [confirmPort, setConfirmPort] = useState(false);
+  const [confirmResetToken, setConfirmResetToken] = useState(false);
+  const [showToken, setShowToken] = useState(false);
+  const [copiedToken, setCopiedToken] = useState(false);
+  const [proxyBusy, setProxyBusy] = useState(false);
+  const [reprobing, setReprobing] = useState(false);
+  const [proxyNotice, setProxyNotice] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
   const [showPath, setShowPath] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -104,16 +160,86 @@ export function SettingsDialog({
   useEffect(() => {
     if (!open) {
       setConfirmPull(false);
+      setConfirmPort(false);
+      setConfirmResetToken(false);
+      setShowToken(false);
       return;
     }
+    setTab(initialTab);
     setSync(config.sync ?? { gist_token: "", gist_id: "" });
+    setPortInput(String(config.proxy.port));
     setSyncNotice(null);
+    setProxyNotice(null);
     setConfirmPull(false);
-  }, [open, config.sync]);
+    setConfirmPort(false);
+    setConfirmResetToken(false);
+  }, [open, initialTab, config.sync, config.proxy.port]);
 
   const updateSync = (patch: Partial<SyncConfig>) => {
     setSync((current) => ({ ...current, ...patch }));
     setSyncNotice(null);
+  };
+
+  const requestSavePort = () => {
+    const parsed = Number(portInput.trim());
+    if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
+      setProxyNotice({ kind: "error", text: t.proxyPortInvalid });
+      return;
+    }
+    setProxyNotice(null);
+    setConfirmPort(true);
+  };
+
+  const applySavePort = async () => {
+    const parsed = Number(portInput.trim());
+    setConfirmPort(false);
+    setProxyBusy(true);
+    setProxyNotice(null);
+    try {
+      await onSaveProxyPort(parsed);
+      setProxyNotice({ kind: "success", text: t.proxyPortSaved });
+    } catch (err) {
+      setProxyNotice({ kind: "error", text: errorText(err) });
+    } finally {
+      setProxyBusy(false);
+    }
+  };
+
+  const applyResetToken = async () => {
+    setConfirmResetToken(false);
+    setProxyBusy(true);
+    setProxyNotice(null);
+    try {
+      await onResetProxyToken();
+      setProxyNotice({ kind: "success", text: t.tokenResetDone });
+    } catch (err) {
+      setProxyNotice({ kind: "error", text: errorText(err) });
+    } finally {
+      setProxyBusy(false);
+    }
+  };
+
+  const copyToken = async () => {
+    if (!config.proxy.token || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(config.proxy.token);
+      setCopiedToken(true);
+      window.setTimeout(() => setCopiedToken(false), 1600);
+    } catch {
+      // 剪贴板不可用时静默忽略
+    }
+  };
+
+  const reprobe = async () => {
+    setReprobing(true);
+    setProxyNotice(null);
+    try {
+      await onReprobeWslBridge();
+    } catch (err) {
+      setProxyNotice({ kind: "error", text: errorText(err) });
+    } finally {
+      setReprobing(false);
+    }
   };
 
   const saveSync = async () => {
@@ -171,8 +297,11 @@ export function SettingsDialog({
 
   const tabs: { id: SettingsTab; icon: typeof Cloud; label: string }[] = [
     { id: "general", icon: SlidersHorizontal, label: t.tabGeneral },
+    { id: "proxy", icon: Network, label: t.tabProxy },
     { id: "sync", icon: Cloud, label: t.tabSync },
   ];
+
+  const running = proxyStatus?.running ?? false;
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
@@ -351,6 +480,225 @@ export function SettingsDialog({
               </div>
             ) : null}
 
+            {tab === "proxy" ? (
+              <div className="space-y-4">
+                <div
+                  className={`rounded-lg border px-3.5 py-3 ${
+                    running
+                      ? "border-emerald-200 bg-emerald-50/70 dark:border-emerald-500/30 dark:bg-emerald-500/10"
+                      : "border-red-200 bg-red-50/70 dark:border-red-500/30 dark:bg-red-500/10"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`size-2 rounded-full ${
+                          running ? "bg-emerald-500" : "bg-red-500"
+                        }`}
+                      />
+                      <span className="text-xs font-semibold text-foreground">
+                        {running ? t.proxyRunning : t.proxyStopped}
+                      </span>
+                    </div>
+                    <code className="font-mono text-[11px] text-foreground">
+                      127.0.0.1:{proxyStatus?.port ?? config.proxy.port}
+                    </code>
+                  </div>
+                  {proxyStatus?.error ? (
+                    <p className="mt-1.5 flex items-start gap-1.5 text-[11px] text-red-700 dark:text-red-300">
+                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                      <span>{proxyStatus.error}</span>
+                    </p>
+                  ) : null}
+                  <p className="mt-1.5 text-[11px] text-muted-foreground">
+                    WSL：{wslStatusText(proxyStatus, t)}
+                  </p>
+                </div>
+
+                <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3.5">
+                  <Label className="text-xs font-semibold text-foreground">
+                    {t.proxyPortLabel}
+                  </Label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      type="number"
+                      min={1024}
+                      max={65535}
+                      value={portInput}
+                      onChange={(event) => {
+                        setPortInput(event.target.value);
+                        setConfirmPort(false);
+                      }}
+                      className="h-8 w-32 rounded-md border-border bg-card font-mono text-xs"
+                    />
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={proxyBusy || portInput.trim() === String(config.proxy.port)}
+                      onClick={requestSavePort}
+                    >
+                      {t.save}
+                    </Button>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">{t.proxyPortHint}</p>
+                  {confirmPort ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
+                      <span>{t.proxyPortConfirm}</span>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => setConfirmPort(false)}
+                        >
+                          {t.cancel}
+                        </Button>
+                        <Button
+                          size="xs"
+                          disabled={proxyBusy}
+                          onClick={() => void applySavePort()}
+                        >
+                          {t.save}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3.5">
+                  <Label className="text-xs font-semibold text-foreground">
+                    {t.proxyTokenLabel}
+                  </Label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <code className="min-w-0 flex-1 truncate rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+                      {showToken ? config.proxy.token : maskToken(config.proxy.token)}
+                    </code>
+                    <Button
+                      size="icon-xs"
+                      variant="outline"
+                      onClick={() => setShowToken((v) => !v)}
+                      aria-label={showToken ? t.hideKey : t.showKey}
+                      title={showToken ? t.hideKey : t.showKey}
+                    >
+                      {showToken ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void copyToken()}
+                    >
+                      {copiedToken ? (
+                        <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <Copy className="size-3" />
+                      )}
+                      {copiedToken ? t.copied : t.copyToken}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={proxyBusy}
+                      onClick={() => setConfirmResetToken(true)}
+                      className="text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-500/15"
+                    >
+                      <RotateCcw className="size-3" />
+                      {t.resetToken}
+                    </Button>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">{t.proxyTokenHint}</p>
+                  {confirmResetToken ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
+                      <span>{t.resetTokenConfirm}</span>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => setConfirmResetToken(false)}
+                        >
+                          {t.cancel}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="destructive"
+                          disabled={proxyBusy}
+                          onClick={() => void applyResetToken()}
+                        >
+                          {t.resetToken}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="space-y-2.5 rounded-lg border border-border bg-muted/25 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">
+                      {t.wslBridgeTitle}
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={reprobing}
+                      onClick={() => void reprobe()}
+                    >
+                      {reprobing ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="size-3" />
+                      )}
+                      {t.wslBridgeReprobe}
+                    </Button>
+                  </div>
+                  <label className="flex cursor-pointer items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={config.proxy.auto_start_wsl_bridge}
+                      onChange={(event) => void onToggleWslBridge(event.target.checked)}
+                      className="mt-0.5 size-4 rounded border-border accent-primary"
+                    />
+                    <span className="space-y-0.5">
+                      <span className="block text-xs font-medium text-foreground">
+                        {t.wslBridgeAutoLabel}
+                      </span>
+                      <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                        {t.wslBridgeAutoHint}
+                      </span>
+                    </span>
+                  </label>
+                </div>
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/25 p-3.5">
+                  <input
+                    type="checkbox"
+                    checked={autostartEnabled}
+                    onChange={(event) => void onToggleAutostart(event.target.checked)}
+                    className="mt-0.5 size-4 rounded border-border accent-primary"
+                  />
+                  <span className="space-y-0.5">
+                    <span className="block text-xs font-semibold text-foreground">
+                      {t.autostartLabel}
+                    </span>
+                    <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                      {t.autostartHint}
+                    </span>
+                  </span>
+                </label>
+
+                {proxyNotice ? (
+                  <p
+                    role="status"
+                    aria-live="polite"
+                    className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                      proxyNotice.kind === "success"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                        : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300"
+                    }`}
+                  >
+                    {proxyNotice.text}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
             {tab === "sync" ? (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -369,6 +717,11 @@ export function SettingsDialog({
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   {t.syncHint}
                 </p>
+
+                <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] leading-relaxed text-sky-900 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200">
+                  <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
+                  <span>{t.syncPrivacyNote}</span>
+                </div>
 
                 <div className="space-y-1.5">
                   <Label className="text-xs font-medium text-muted-foreground">
@@ -477,7 +830,7 @@ export function SettingsDialog({
 
                 {confirmPull ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
-                    <span>覆盖拉取会替换本地全部中转站与绑定，确认继续？</span>
+                    <span>覆盖拉取会替换本地全部中转站与路由（保留本机代理与接入状态），确认继续？</span>
                     <div className="flex items-center gap-1.5">
                       <Button
                         size="xs"

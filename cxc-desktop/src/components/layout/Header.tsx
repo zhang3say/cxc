@@ -2,7 +2,15 @@ import { useEffect, useRef } from "react";
 import { Bot, Moon, Plus, RefreshCw, Search, Server, Settings2, Sun, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import type { Messages } from "@/lib/i18n";
+import type { ProxyStatusSnapshot } from "@/lib/types";
+import { DEFAULT_PROXY_PORT } from "@/lib/types";
 import { WindowControls, WindowsWindowControls, isMac } from "./WindowControls";
 
 export type Section = "suppliers" | "agents";
@@ -16,6 +24,8 @@ interface HeaderProps {
   addLabel: string;
   onRedetect: () => void;
   onSettings: () => void;
+  onOpenProxySettings: () => void;
+  proxyStatus: ProxyStatusSnapshot | null;
   theme: "light" | "dark";
   onToggleTheme: () => void;
   t: Messages;
@@ -26,6 +36,20 @@ const sections: { key: Section; icon: typeof Server; label: (t: Messages) => str
   { key: "agents", icon: Bot, label: (t) => t.sectionAgents },
 ];
 
+function wslLabel(status: ProxyStatusSnapshot | null, t: Messages): string | null {
+  if (!status) return null;
+  switch (status.wsl_bridge.kind) {
+    case "direct_mirrored":
+      return t.wslMirrored;
+    case "bridged":
+      return t.wslBridged(status.wsl_bridge.distro);
+    case "unavailable":
+      return `${t.wslUnavailable}: ${status.wsl_bridge.reason}`;
+    default:
+      return null;
+  }
+}
+
 export function Header({
   section,
   onSection,
@@ -35,6 +59,8 @@ export function Header({
   addLabel,
   onRedetect,
   onSettings,
+  onOpenProxySettings,
+  proxyStatus,
   theme,
   onToggleTheme,
   t,
@@ -56,6 +82,13 @@ export function Header({
     section === "suppliers"
       ? t.searchSuppliersPlaceholder
       : t.searchBindingsPlaceholder;
+
+  const running = proxyStatus?.running ?? false;
+  const port = proxyStatus?.port ?? DEFAULT_PROXY_PORT;
+  const wslNote = wslLabel(proxyStatus, t);
+  const statusDetail = running
+    ? `127.0.0.1:${port}${wslNote ? ` · ${wslNote}` : ""}`
+    : (proxyStatus?.error ?? `${t.proxyStopped} · :${port}`);
 
   return (
     <header
@@ -124,6 +157,36 @@ export function Header({
       </div>
 
       <div data-tauri-drag-region className="flex min-w-0 items-center justify-end gap-1.5">
+        <TooltipProvider delayDuration={150}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={onOpenProxySettings}
+                aria-label={statusDetail}
+                className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2 font-mono text-[11px] font-semibold transition-colors ${
+                  running
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+                    : "border-red-200 bg-red-50 text-red-700 hover:bg-red-100/80 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/25"
+                }`}
+              >
+                <span
+                  className={`size-2 rounded-full ${
+                    running ? "bg-emerald-500" : "bg-red-500"
+                  }`}
+                />
+                <span>:{port}</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" align="end" className="max-w-xs">
+              <p className="font-semibold">
+                {running ? t.proxyRunning : t.proxyStopped}
+              </p>
+              <p className="mt-0.5 font-mono text-[11px] opacity-85">{statusDetail}</p>
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+
         {section === "suppliers" ? (
           <Button
             onClick={onAdd}

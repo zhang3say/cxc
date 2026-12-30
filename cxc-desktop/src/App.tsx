@@ -15,7 +15,7 @@ import { Header, type Section } from "@/components/layout/Header";
 import { SupplierPage } from "@/components/suppliers/SupplierPage";
 import { SupplierDialog } from "@/components/suppliers/SupplierDialog";
 import { AgentPage } from "@/components/agents/AgentPage";
-import { SettingsDialog } from "@/components/settings/SettingsDialog";
+import { SettingsDialog, type SettingsTab } from "@/components/settings/SettingsDialog";
 import { UpdateDialog } from "@/components/settings/UpdateDialog";
 import { api, isTauri } from "@/lib/api";
 import { messages, type Lang } from "@/lib/i18n";
@@ -24,18 +24,25 @@ import type {
   AgentConfigInput,
   AgentKind,
   Config,
+  ConfigActionResponse,
   DetectedAgent,
   Env,
   EnvInfo,
   ModelTestResult,
   Protocol,
+  ProxyStatusSnapshot,
   Supplier,
   SupplierInput,
   SyncConfig,
   UpdateInfo,
   UpdateStatus,
 } from "@/lib/types";
-import { AGENT_LABELS, PROTOCOL_LABELS, emptyAgents } from "@/lib/types";
+import {
+  AGENT_LABELS,
+  DEFAULT_PROXY_PORT,
+  PROTOCOL_LABELS,
+  emptyAgents,
+} from "@/lib/types";
 import { errorText } from "@/lib/utils";
 
 type ToastKind = "success" | "error" | "info";
@@ -53,8 +60,22 @@ interface ConfirmState {
   onConfirm: () => Promise<void>;
 }
 
+const FALLBACK_CONFIG: Config = {
+  version: 6,
+  suppliers: [],
+  agents: emptyAgents(),
+  proxy: {
+    port: DEFAULT_PROXY_PORT,
+    token: "",
+    auto_start_wsl_bridge: true,
+  },
+  migrated_from_v1: false,
+};
+
 export default function App() {
   const [config, setConfig] = useState<Config | null>(null);
+  const [proxyStatus, setProxyStatus] = useState<ProxyStatusSnapshot | null>(null);
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [detected, setDetected] = useState<DetectedAgent[]>([]);
   const [envInfos, setEnvInfos] = useState<EnvInfo[]>([]);
   const envInitialized = useRef(false);
@@ -69,11 +90,12 @@ export default function App() {
     supplier: Supplier | null;
   }>({ open: false, supplier: null });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [busy, setBusy] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
-  const [version, setVersion] = useState("0.1.0");
+  const [version, setVersion] = useState("1.0.0");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -96,31 +118,71 @@ export default function App() {
     setToasts((current) => [...current, { id, message, kind }]);
     window.setTimeout(() => {
       setToasts((current) => current.filter((toast) => toast.id !== id));
-    }, 4000);
+    }, 4500);
   }, []);
+
+  const refreshDetected = useCallback(async () => {
+    try {
+      const next = await api.detectAgents();
+      setDetected(next);
+    } catch {
+      // 探测刷新失败时不阻断主流程
+    }
+  }, []);
+
+  const applyActionResponse = useCallback(
+    async (res: ConfigActionResponse, toastMessage?: string) => {
+      setConfig(res.config);
+      await refreshDetected();
+      if (res.warnings.length > 0) {
+        for (const warning of res.warnings) {
+          showToast(warning, "error");
+        }
+      } else if (toastMessage) {
+        showToast(toastMessage, "success");
+      }
+    },
+    [refreshDetected, showToast],
+  );
 
   const selectAgent = useCallback((nextAgent: AgentKind, nextEnv: Env) => {
     setAgent(nextAgent);
     setEnv(nextEnv);
   }, []);
 
+  const openSettings = useCallback((tab: SettingsTab = "general") => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
   const reload = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const [nextConfig, nextEnvInfos, nextDetected, nextVersion, nextPath] =
-        await Promise.all([
-          api.getConfig(),
-          api.getEnvInfos(),
-          api.detectAgents(),
-          api.getAppVersion(),
-          api.getPathEnv(),
-        ]);
+      const [
+        nextConfig,
+        nextEnvInfos,
+        nextDetected,
+        nextVersion,
+        nextPath,
+        nextProxyStatus,
+        nextAutostart,
+      ] = await Promise.all([
+        api.getConfig(),
+        api.getEnvInfos(),
+        api.detectAgents(),
+        api.getAppVersion(),
+        api.getPathEnv(),
+        api.getProxyStatus().catch(() => null),
+        api.getAutostartEnabled().catch(() => false),
+      ]);
       setConfig(nextConfig);
       setEnvInfos(nextEnvInfos);
       setDetected(nextDetected);
       setVersion(nextVersion);
       setPathEnv(nextPath);
+      setProxyStatus(nextProxyStatus);
+      setAutostartEnabled(nextAutostart);
       setEnv((current) =>
         nextEnvInfos.some((info) => info.env === current)
           ? current
@@ -140,7 +202,9 @@ export default function App() {
   useEffect(() => {
     if (!isTauri) return;
     let active = true;
-    let unlisten: (() => void) | undefined;
+    let unlistenConfig: (() => void) | undefined;
+    let unlistenProxy: (() => void) | undefined;
+
     void listen<Config>("config-updated", (event) => {
       if (!active) return;
       setConfig(event.payload);
@@ -151,19 +215,25 @@ export default function App() {
         })
         .catch(() => {});
     }).then((fn) => {
-      if (active) {
-        unlisten = fn;
-      } else {
-        fn();
-      }
+      if (active) unlistenConfig = fn;
+      else fn();
     });
+
+    void listen<ProxyStatusSnapshot>("proxy-status-updated", (event) => {
+      if (!active) return;
+      setProxyStatus(event.payload);
+    }).then((fn) => {
+      if (active) unlistenProxy = fn;
+      else fn();
+    });
+
     return () => {
       active = false;
-      unlisten?.();
+      unlistenConfig?.();
+      unlistenProxy?.();
     };
   }, []);
 
-  // 首次加载默认选中宿主机环境；之后保留用户的选择。
   useEffect(() => {
     if (envInitialized.current || envInfos.length === 0) return;
     envInitialized.current = true;
@@ -184,14 +254,18 @@ export default function App() {
     setSaving(true);
     try {
       const isNew = !supplierDialog.supplier;
-      const updated = supplierDialog.supplier
-        ? await api.editSupplier(supplierDialog.supplier.id, input)
-        : await api.addSupplier(input);
+      if (supplierDialog.supplier) {
+        const res = await api.editSupplier(supplierDialog.supplier.id, input);
+        setSupplierDialog({ open: false, supplier: null });
+        await applyActionResponse(res, t.editSupplier);
+        return;
+      }
+
+      const updated = await api.addSupplier(input);
       setConfig(updated);
       setSupplierDialog({ open: false, supplier: null });
-      showToast(supplierDialog.supplier ? t.editSupplier : t.addSupplier, "success");
+      showToast(t.addSupplier, "success");
 
-      // 新建的中转站协议完全由探测决定，保存后在后台探测并拉取模型。
       if (isNew) {
         const saved = updated.suppliers.find(
           (supplier) => supplier.name === input.name.trim(),
@@ -252,9 +326,8 @@ export default function App() {
       confirmLabel: t.delete,
       blocked: referenced,
       onConfirm: async () => {
-        const updated = await api.deleteSupplier(supplier.id);
-        setConfig(updated);
-        showToast(t.delete, "success");
+        const res = await api.deleteSupplier(supplier.id);
+        await applyActionResponse(res, t.delete);
       },
     });
   };
@@ -347,10 +420,6 @@ export default function App() {
     return result.result;
   };
 
-  /**
-   * 逐协议测试同一个模型。忙碌状态由调用它的那一行自己维护，
-   * 这里不写全局 busy，否则所有行会一起转圈、看起来像全测了。
-   */
   const testModelAllProtocols = async (
     supplier: Supplier,
     model: string,
@@ -386,16 +455,11 @@ export default function App() {
     }
   };
 
-  const addBinding = async (input: AgentConfigInput, activate: boolean) => {
+  const addBinding = async (input: AgentConfigInput, setDefault: boolean) => {
     setSaving(true);
     try {
-      const updated = await api.addBinding(agent, env, input, activate);
-      setConfig(updated);
-      if (activate) {
-        const nextDetected = await api.detectAgents().catch(() => null);
-        if (nextDetected) setDetected(nextDetected);
-      }
-      showToast(activate ? t.bindingActivated : t.bindingSaved, "success");
+      const res = await api.addBinding(agent, env, input, setDefault);
+      await applyActionResponse(res, t.bindingSaved);
     } catch (error) {
       showToast(errorText(error), "error");
       throw error;
@@ -407,14 +471,8 @@ export default function App() {
   const editBinding = async (id: string, input: AgentConfigInput) => {
     setSaving(true);
     try {
-      const wasActive = config?.agents[agent]?.[env]?.active === id;
-      const updated = await api.editBinding(agent, env, id, input);
-      setConfig(updated);
-      if (wasActive) {
-        const nextDetected = await api.detectAgents().catch(() => null);
-        if (nextDetected) setDetected(nextDetected);
-      }
-      showToast(t.bindingSaved, "success");
+      const res = await api.editBinding(agent, env, id, input);
+      await applyActionResponse(res, t.bindingSaved);
     } catch (error) {
       showToast(errorText(error), "error");
       throw error;
@@ -423,14 +481,54 @@ export default function App() {
     }
   };
 
-  const activateBinding = async (binding: { id: string }) => {
+  const setDefaultBinding = async (binding: AgentConfig) => {
     setSaving(true);
     try {
-      const updated = await api.activateBinding(agent, env, binding.id);
+      const res = await api.setDefaultBinding(agent, env, binding.id);
+      await applyActionResponse(res, t.bindingDefaultUpdated);
+    } catch (error) {
+      showToast(errorText(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleBindingEnabled = async (binding: AgentConfig) => {
+    setSaving(true);
+    try {
+      const res = await api.setBindingEnabled(
+        agent,
+        env,
+        binding.id,
+        !binding.enabled,
+      );
+      await applyActionResponse(res, t.bindingEnabledUpdated);
+    } catch (error) {
+      showToast(errorText(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const setAntigravityWireProtocol = async (protocol: Protocol) => {
+    setSaving(true);
+    try {
+      const res = await api.setAntigravityWireProtocol(agent, env, protocol);
+      await applyActionResponse(res, t.settingsSaved);
+    } catch (error) {
+      showToast(errorText(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const connectCurrentAgent = async () => {
+    setSaving(true);
+    try {
+      const updated = await api.connectAgent(agent, env);
       setConfig(updated);
-      const nextDetected = await api.detectAgents();
-      setDetected(nextDetected);
-      showToast(t.bindingActivated, "success");
+      await refreshDetected();
+      showToast(t.connectedToast, "success");
     } catch (error) {
       showToast(errorText(error), "error");
     } finally {
@@ -441,9 +539,9 @@ export default function App() {
   const rewriteCurrentAgent = async () => {
     setSaving(true);
     try {
-      await api.rewriteAgent(agent, env);
-      const nextDetected = await api.detectAgents();
-      setDetected(nextDetected);
+      const updated = await api.rewriteAgent(agent, env);
+      setConfig(updated);
+      await refreshDetected();
       showToast(t.rewritten, "success");
     } catch (error) {
       showToast(errorText(error), "error");
@@ -472,15 +570,14 @@ export default function App() {
       onConfirm: async () => {
         const updated = await api.disconnectAgent(agent, env);
         setConfig(updated);
-        const nextDetected = await api.detectAgents();
-        setDetected(nextDetected);
+        await refreshDetected();
         showToast(t.disconnected, "success");
       },
     });
   };
 
-  const previewBinding = async (binding: AgentConfig) => {
-    return api.previewBindingApply(agent, env, binding.id);
+  const previewCurrentAgent = async () => {
+    return api.previewAgentApply(agent, env);
   };
 
   const deleteBinding = async (binding: AgentConfig) => {
@@ -498,8 +595,8 @@ export default function App() {
         <>
           <span className="block">{t.deleteBindingConfirm}</span>
           <span className="mt-2 block rounded-md border border-border/40 bg-muted/20 px-2.5 py-2">
-            <span className="block font-semibold text-foreground">
-              {binding.model || "—"}
+            <span className="block font-mono font-semibold text-foreground">
+              {binding.alias || binding.model || "—"}
             </span>
             <span className="mt-0.5 block">
               {agentLabel} · {supplier?.name ?? binding.supplier_id}
@@ -515,11 +612,54 @@ export default function App() {
       ),
       confirmLabel: t.delete,
       onConfirm: async () => {
-        const updated = await api.deleteBinding(agent, env, binding.id);
-        setConfig(updated);
-        showToast(t.bindingDeleted, "success");
+        const res = await api.deleteBinding(agent, env, binding.id);
+        await applyActionResponse(res, t.bindingDeleted);
       },
     });
+  };
+
+  const saveProxyPort = async (port: number) => {
+    const res = await api.saveProxyPort(port);
+    await applyActionResponse(res, t.proxyPortSaved);
+    const nextStatus = await api.getProxyStatus().catch(() => null);
+    if (nextStatus) setProxyStatus(nextStatus);
+  };
+
+  const resetProxyToken = async () => {
+    const res = await api.resetProxyToken();
+    await applyActionResponse(res, t.tokenResetDone);
+  };
+
+  const toggleWslBridge = async (enabled: boolean) => {
+    try {
+      const nextStatus = await api.setWslBridgeEnabled(enabled);
+      setProxyStatus(nextStatus);
+      setConfig((current) =>
+        current
+          ? {
+              ...current,
+              proxy: { ...current.proxy, auto_start_wsl_bridge: enabled },
+            }
+          : current,
+      );
+    } catch (error) {
+      showToast(errorText(error), "error");
+    }
+  };
+
+  const reprobeWslBridge = async () => {
+    const nextStatus = await api.reprobeWslBridge();
+    setProxyStatus(nextStatus);
+  };
+
+  const toggleAutostart = async (enabled: boolean) => {
+    try {
+      const actual = await api.setAutostartEnabled(enabled);
+      setAutostartEnabled(actual);
+      showToast(actual ? t.autostartEnabled : t.autostartDisabled, "success");
+    } catch (error) {
+      showToast(errorText(error), "error");
+    }
   };
 
   const saveSync = async (sync: SyncConfig) => {
@@ -534,10 +674,9 @@ export default function App() {
         : action === "pull"
           ? await api.syncPull()
           : await api.syncMerge();
-    setConfig(result.config);
-    showToast(
+    await applyActionResponse(
+      { config: result.config, warnings: result.warnings },
       `${t.syncDone} · +${result.report.suppliers_added} / ~${result.report.bindings_updated}`,
-      "success",
     );
     return result.config.sync;
   };
@@ -611,10 +750,13 @@ export default function App() {
           onAdd={addBinding}
           onEdit={editBinding}
           onDelete={deleteBinding}
-          onActivate={activateBinding}
+          onSetDefault={setDefaultBinding}
+          onToggleEnabled={toggleBindingEnabled}
+          onSetWireProtocol={setAntigravityWireProtocol}
+          onConnect={connectCurrentAgent}
           onRewrite={rewriteCurrentAgent}
           onDisconnect={disconnectCurrentAgent}
-          onPreview={previewBinding}
+          onPreview={previewCurrentAgent}
           onTest={testModel}
           onRefreshModels={refreshModels}
         />
@@ -648,7 +790,9 @@ export default function App() {
         onAdd={() => setSupplierDialog({ open: true, supplier: null })}
         addLabel={t.addSupplier}
         onRedetect={() => void reload()}
-        onSettings={() => setSettingsOpen(true)}
+        onSettings={() => openSettings("general")}
+        onOpenProxySettings={() => openSettings("proxy")}
+        proxyStatus={proxyStatus}
         theme={theme}
         onToggleTheme={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
         t={t}
@@ -669,20 +813,21 @@ export default function App() {
 
       <SettingsDialog
         open={settingsOpen}
-        config={
-          config ?? {
-            version: 5,
-            suppliers: [],
-            agents: emptyAgents(),
-            migrated_from_v1: false,
-          }
-        }
+        initialTab={settingsTab}
+        config={config ?? FALLBACK_CONFIG}
+        proxyStatus={proxyStatus}
+        autostartEnabled={autostartEnabled}
         t={t}
         lang={lang}
         onLang={setLang}
         theme={theme}
         onTheme={setTheme}
         onClose={closeSettings}
+        onSaveProxyPort={saveProxyPort}
+        onResetProxyToken={resetProxyToken}
+        onToggleWslBridge={toggleWslBridge}
+        onReprobeWslBridge={reprobeWslBridge}
+        onToggleAutostart={toggleAutostart}
         onSyncSave={saveSync}
         onTestGist={(token, gistId) => api.testGistConnection(token, gistId || undefined)}
         onSyncAction={syncAction}
