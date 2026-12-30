@@ -38,14 +38,14 @@
 **Description:** 在 `cxc-core` 引入 `axum 0.8`、`tower 0.5`、`futures-util 0.3` 并为 `reqwest` 开启 `stream` feature；创建 `cxc-core/src/proxy/` 模块骨架，实现仅绑定 `127.0.0.1:<port>` 的 `ProxyManager` / `ProxyHandle`、进程级随机 `instance_id`、`GET /health` 免鉴权端点、`Arc<RwLock<RouteTable>>` 原子热更新（含 Antigravity 与 `agy` 同环境同协议路由合并）、以及支持 `Authorization: Bearer` / `x-api-key` / `x-goog-api-key` / `?key=` 的常量时间本地 Token 鉴权中间件。
 
 **Acceptance criteria:**
-- [ ] 仅监听 `127.0.0.1:<port>`，端口冲突时返回明确中文 `ProxyError::BindFailed`（不随机换端口）。
-- [ ] `GET /health` 免鉴权且仅返回 `{ ok, instance_id, port }`，零敏感信息。
-- [ ] `/a/...` 缺失或错误 Token 一律返回协议对应的 `401 Unauthorized`；校验使用常量时间字节比对；`RouteTable` 支持热更新且锁不跨越网络 `.await`。
+- [x] 仅监听 `127.0.0.1:<port>`，端口冲突时返回明确中文 `ProxyError::BindFailed`（不随机换端口）。
+- [x] `GET /health` 免鉴权且仅返回 `{ ok, instance_id, port }`，零敏感信息。
+- [x] `/a/...` 缺失或错误 Token 一律返回协议对应的 `401 Unauthorized`；校验使用常量时间字节比对；`RouteTable` 支持热更新且锁不跨越网络 `.await`。
 
 **Verification:**
-- [ ] Tests pass: `cargo test -p cxc-core proxy`
-- [ ] Build succeeds: `cargo check -p cxc-core`
-- [ ] Manual check: 确认 `ProxyManager` 支持优雅关闭与重新绑定新端口。
+- [x] Tests pass: `cargo test -p cxc-core proxy`
+- [x] Build succeeds: `cargo check -p cxc-core`
+- [x] Manual check: 确认 `ProxyManager` 支持优雅关闭与重新绑定新端口。
 
 **Dependencies:** Task 1
 

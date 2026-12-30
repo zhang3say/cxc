@@ -39,7 +39,7 @@ Task 1 (config/agent/sync v6)
 
 ### Phase 1: 配置 v6 与本地代理引擎（Foundation）
 - [x] Task 1: 配置结构 `v5 → v6` 升级、别名生成与校验、`sync` v6 适配（依赖：无）
-- [ ] Task 2: 代理核心骨架、路由表热更新与本地 Token 鉴权中间件（依赖：Task 1）
+- [x] Task 2: 代理核心骨架、路由表热更新与本地 Token 鉴权中间件（依赖：Task 1）
 - [ ] Task 3: 无损同协议流式转发与 6 Agent 协议模型发现端点（依赖：Task 2）
 - [ ] Checkpoint 1: `cargo fmt --all -- --check && cargo clippy -p cxc-core --all-targets -- -D warnings && cargo test -p cxc-core`
 

@@ -5,6 +5,7 @@ pub mod detect;
 pub mod migration;
 pub mod process;
 pub mod protocol;
+pub mod proxy;
 pub mod supplier;
 pub mod sync;
 pub mod target;
