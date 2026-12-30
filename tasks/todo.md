@@ -124,14 +124,14 @@
 **Description:** 解锁 OpenCode 的 `Protocol::Genai` 支持；将 OpenCode 适配器改写为按启用路由实际协议动态生成最多 4 个 `cxc-*` provider（`cxc-chat`、`cxc-responses`、`cxc-anthropic`、`cxc-genai`），兼容 V2 `providers` + `discovery` + `models`/`variants` 与 V1 `provider`；将 Grok CLI 适配器改写为按协议写入 `[model_providers.cxc-<proto>]` 并为每条启用绑定写入 `[model."<alias>"]` 与 `[models].default`。补全 `tempfile` 单元测试。
 
 **Acceptance criteria:**
-- [ ] OpenCode 按绑定协议动态生成 provider，兼容 V2 与 V1 不混写，正确写入 `cxc-<proto>/<default_alias>`，断开时精准移除 `cxc-*`。
-- [ ] Grok CLI 按协议写 provider 且 `api_key` 仅含本地 Token，列出全部启用 `[model."<alias>"]`，断开时精准移除托管项。
-- [ ] `AgentKind::OpenCode.capabilities().protocols` 包含 `Protocol::Genai`。
+- [x] OpenCode 按绑定协议动态生成 provider，兼容 V2 与 V1 不混写，正确写入 `cxc-<proto>/<default_alias>`，断开时精准移除 `cxc-*`。
+- [x] Grok CLI 按协议写 provider 且 `api_key` 仅含本地 Token，列出全部启用 `[model."<alias>"]`，断开时精准移除托管项。
+- [x] `AgentKind::OpenCode.capabilities().protocols` 包含 `Protocol::Genai`。
 
 **Verification:**
-- [ ] Tests pass: `cargo test -p cxc-core target::opencode target::grok`
-- [ ] Build succeeds: `cargo check -p cxc-core`
-- [ ] Manual check: 检查 V1/V2 OpenCode 预览均提示 JSONC 注释损耗且 Token 脱敏。
+- [x] Tests pass: `cargo test -p cxc-core target::opencode target::grok`
+- [x] Build succeeds: `cargo check -p cxc-core`
+- [x] Manual check: 检查 V1/V2 OpenCode 预览均提示 JSONC 注释损耗且 Token 脱敏。
 
 **Dependencies:** Task 4
 

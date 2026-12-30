@@ -118,6 +118,7 @@ impl AgentKind {
                     Protocol::ChatCompletions,
                     Protocol::Messages,
                     Protocol::Responses,
+                    Protocol::Genai,
                 ],
                 reasoning_effort: true,
                 plan_reasoning_effort: false,
@@ -558,7 +559,9 @@ pub fn supplier_slug(name: &str, supplier_id: &str) -> String {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
             prev_dash = false;
-        } else if (ch == '-' || ch == '_' || ch.is_ascii_whitespace()) && !slug.is_empty() && !prev_dash
+        } else if (ch == '-' || ch == '_' || ch.is_ascii_whitespace())
+            && !slug.is_empty()
+            && !prev_dash
         {
             slug.push('-');
             prev_dash = true;
@@ -588,7 +591,9 @@ pub fn validate_alias(raw: &str) -> Result<String, AgentError> {
         return Err(AgentError::InvalidAlias("别名不能为空".to_string()));
     }
     if alias.chars().count() > 128 {
-        return Err(AgentError::InvalidAlias("别名长度不能超过 128 个字符".to_string()));
+        return Err(AgentError::InvalidAlias(
+            "别名长度不能超过 128 个字符".to_string(),
+        ));
     }
     if alias.chars().any(char::is_whitespace) {
         return Err(AgentError::InvalidAlias("别名不能包含空白字符".to_string()));
@@ -597,10 +602,14 @@ pub fn validate_alias(raw: &str) -> Result<String, AgentError> {
         return Err(AgentError::InvalidAlias("别名不能包含 # 或 :".to_string()));
     }
     if alias.starts_with('/') || alias.ends_with('/') {
-        return Err(AgentError::InvalidAlias("别名不能以 / 开头或结尾".to_string()));
+        return Err(AgentError::InvalidAlias(
+            "别名不能以 / 开头或结尾".to_string(),
+        ));
     }
     if alias.matches('/').count() > 1 {
-        return Err(AgentError::InvalidAlias("别名最多允许包含一个 /".to_string()));
+        return Err(AgentError::InvalidAlias(
+            "别名最多允许包含一个 /".to_string(),
+        ));
     }
     Ok(alias.to_string())
 }
@@ -675,10 +684,7 @@ pub fn add_binding(
     activate: bool,
     adapter: &dyn AgentAdapter,
 ) -> Result<AgentConfig, AgentError> {
-    let explicit_alias = input
-        .alias
-        .as_deref()
-        .is_some_and(|a| !a.trim().is_empty());
+    let explicit_alias = input.alias.as_deref().is_some_and(|a| !a.trim().is_empty());
     let mut binding = build_binding(cfg, kind, input)?;
     let existing: Vec<String> = cfg
         .agent(kind)
@@ -691,7 +697,8 @@ pub fn add_binding(
             return Err(AgentError::DuplicateAlias(binding.alias));
         }
     } else {
-        binding.alias = ensure_unique_alias(&binding.alias, &existing_refs, binding.key_id.as_deref());
+        binding.alias =
+            ensure_unique_alias(&binding.alias, &existing_refs, binding.key_id.as_deref());
     }
 
     if activate {
@@ -716,10 +723,7 @@ pub fn edit_binding(
     input: AgentConfigInput,
     adapter: &dyn AgentAdapter,
 ) -> Result<AgentConfig, AgentError> {
-    let explicit_alias = input
-        .alias
-        .as_deref()
-        .is_some_and(|a| !a.trim().is_empty());
+    let explicit_alias = input.alias.as_deref().is_some_and(|a| !a.trim().is_empty());
     let mut updated = normalize_config(cfg, kind, input)?;
     updated.id = id.to_string();
 
@@ -970,7 +974,12 @@ fn normalize_config(
     } else {
         None
     };
-    let alias = match input.alias.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+    let alias = match input
+        .alias
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    {
         Some(raw) => validate_alias(raw)?,
         None => default_alias(supplier, model),
     };
@@ -1246,7 +1255,10 @@ mod tests {
         )
         .unwrap();
         let slot = cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
-        assert_eq!(slot.default_binding_id.as_deref(), Some(binding.id.as_str()));
+        assert_eq!(
+            slot.default_binding_id.as_deref(),
+            Some(binding.id.as_str())
+        );
         assert!(slot.connected);
     }
 
@@ -1528,7 +1540,10 @@ mod tests {
         let mut cfg = Config::default();
         let sup = supplier(&mut cfg, vec![Protocol::Responses]);
         assert_eq!(default_alias(&sup, "gpt-5.4"), "relay/gpt-5.4");
-        assert_eq!(validate_alias("relay-a/gpt-5.4").unwrap(), "relay-a/gpt-5.4");
+        assert_eq!(
+            validate_alias("relay-a/gpt-5.4").unwrap(),
+            "relay-a/gpt-5.4"
+        );
         assert_eq!(validate_alias("relay@gpt-5.4").unwrap(), "relay@gpt-5.4");
         assert!(validate_alias("").is_err());
         assert!(validate_alias("a b").is_err());
