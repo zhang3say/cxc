@@ -119,45 +119,122 @@ pub(crate) fn disconnect_shared_gateway(dir: &Path) -> Result<(), TargetError> {
         .map_err(|source| TargetError::WriteError { path, source })
 }
 
-pub(crate) fn admin_override_warnings() -> Vec<String> {
+pub(crate) fn admin_override_warnings(env: Env) -> Vec<String> {
     let mut warnings = Vec::new();
-    let admin_paths: &[&str] = if cfg!(target_os = "macos") {
-        &["/Library/Application Support/Antigravity/admin_settings.json"]
-    } else if cfg!(target_os = "windows") {
-        &[]
-    } else {
-        &["/etc/antigravity/admin_settings.json"]
-    };
-    for p in admin_paths {
-        if Path::new(p).exists() {
-            warnings.push(format!(
-                "检测到管理员配置文件 {p}，优先级高于用户 config.json"
-            ));
+    match env {
+        Env::Windows => {
+            #[cfg(target_os = "windows")]
+            if let Ok(program_data) = std::env::var("ProgramData") {
+                let p = Path::new(&program_data).join("Antigravity/admin_settings.json");
+                if p.exists() {
+                    warnings.push(format!(
+                        "检测到管理员配置文件 {}，优先级高于用户 config.json",
+                        p.display()
+                    ));
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let p = Path::new("/mnt/c/ProgramData/Antigravity/admin_settings.json");
+                if p.exists() {
+                    warnings.push(format!(
+                        "检测到管理员配置文件 {}，优先级高于用户 config.json",
+                        p.display()
+                    ));
+                }
+            }
+        }
+        Env::Wsl => {
+            #[cfg(target_os = "macos")]
+            {
+                let p = "/Library/Application Support/Antigravity/admin_settings.json";
+                if Path::new(p).exists() {
+                    warnings.push(format!(
+                        "检测到管理员配置文件 {p}，优先级高于用户 config.json"
+                    ));
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let p = "/etc/antigravity/admin_settings.json";
+                if Path::new(p).exists() {
+                    warnings.push(format!(
+                        "检测到管理员配置文件 {p}，优先级高于用户 config.json"
+                    ));
+                }
+            }
+            #[cfg(target_os = "windows")]
+            if let Some(distro) = super::windows_antigravity_wsl_distro() {
+                let p = format!(r"\\wsl.localhost\{distro}\etc\antigravity\admin_settings.json");
+                if Path::new(&p).exists() {
+                    warnings.push(format!(
+                        "检测到管理员配置文件 {p}，优先级高于用户 config.json"
+                    ));
+                }
+            }
         }
     }
-    #[cfg(target_os = "windows")]
-    if let Ok(program_data) = std::env::var("ProgramData") {
-        let p = Path::new(&program_data).join("Antigravity/admin_settings.json");
-        if p.exists() {
-            warnings.push(format!(
-                "检测到管理员配置文件 {}，优先级高于用户 config.json",
-                p.display()
-            ));
-        }
-    }
-    for var in [
-        "AGY_LLM_GATEWAY_API_KEY",
-        "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
-        "AGY_LLM_GATEWAY_MODELS",
-    ] {
-        if std::env::var(var)
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty())
-        {
-            warnings.push(format!("检测到环境变量 {var}，可能覆盖用户 gateway 设置"));
+    if crate::detect::is_host_env(env) {
+        for var in [
+            "AGY_LLM_GATEWAY_URL",
+            "AGY_LLM_GATEWAY_API_KEY",
+            "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+            "AGY_LLM_GATEWAY_MODELS",
+        ] {
+            if std::env::var(var)
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty())
+            {
+                warnings.push(format!("检测到环境变量 {var}，可能覆盖用户 gateway 设置"));
+            }
         }
     }
     warnings
+}
+
+fn format_wsl_connection_notices(
+    env: Env,
+    linked_distro: Option<&str>,
+    current_wsl_distro: Option<&str>,
+) -> (Vec<String>, bool) {
+    let Some(distro) = linked_distro.map(str::trim).filter(|d| !d.is_empty()) else {
+        return (Vec::new(), false);
+    };
+    match env {
+        Env::Windows => (
+            vec![format!(
+                "检测到 Windows 版 Antigravity 当前已连接 WSL（{distro}），实际生效的是 WSL 侧 ~/.gemini/config/config.json；此处配置仅在切回本地 Windows 模式后生效"
+            )],
+            false,
+        ),
+        Env::Wsl => {
+            if let Some(cur) = current_wsl_distro.map(str::trim).filter(|d| !d.is_empty())
+                && !cur.eq_ignore_ascii_case(distro)
+            {
+                return (
+                    vec![format!(
+                        "检测到 Windows 版 Antigravity 当前连接的是 WSL 发行版 {distro}，与当前发行版（{cur}）不一致，此处修改不会作用于 Windows 桌面端"
+                    )],
+                    false,
+                );
+            }
+            (
+                vec![format!(
+                    "Windows 版 Antigravity 当前已连接此 WSL（{distro}），此处 ~/.gemini/config/config.json 直接作用于桌面端与 WSL 内 agy CLI，修改后需重启 Antigravity 生效"
+                )],
+                true,
+            )
+        }
+    }
+}
+
+fn wsl_connection_notices(env: Env) -> (Vec<String>, bool) {
+    let linked = super::windows_antigravity_wsl_distro();
+    #[cfg(target_os = "linux")]
+    let current = std::env::var("WSL_DISTRO_NAME").ok();
+    #[cfg(not(target_os = "linux"))]
+    let current: Option<String> = None;
+    format_wsl_connection_notices(env, linked.as_deref(), current.as_deref())
 }
 
 impl AgentAdapter for AntigravityAdapter {
@@ -192,8 +269,12 @@ impl AgentAdapter for AntigravityAdapter {
         custom_dir: Option<&Path>,
         env: Env,
     ) -> (ManagedState, Option<String>, Vec<String>) {
-        let mut warnings = admin_override_warnings();
-        warnings.push("修改共享 ~/.gemini/config/config.json 会同时影响 Antigravity 桌面端与 agy CLI，且需重启 Antigravity 生效".to_string());
+        let mut warnings = admin_override_warnings(env);
+        let (wsl_notices, covers_shared_note) = wsl_connection_notices(env);
+        warnings.extend(wsl_notices);
+        if !covers_shared_note {
+            warnings.push("修改共享 ~/.gemini/config/config.json 会同时影响 Antigravity 桌面端与 agy CLI，且需重启 Antigravity 生效".to_string());
+        }
 
         let Some((supplier, config)) = expected else {
             return (ManagedState::Disconnected, None, warnings);
@@ -296,16 +377,19 @@ impl AgentAdapter for AntigravityAdapter {
                 value: tokens.to_string(),
             });
         }
+        let (wsl_notices, covers_shared_note) = wsl_connection_notices(env);
+        let mut notes = wsl_notices;
+        if !covers_shared_note {
+            notes.push("此配置与 agy CLI 共享同一份 ~/.gemini/config/config.json".to_string());
+            notes.push("写入后需重启 Antigravity 桌面端生效".to_string());
+        }
         Ok(ApplyPreview {
             files: vec![PreviewFile {
                 path: path.to_string_lossy().to_string(),
                 exists: path.exists(),
                 changes,
             }],
-            notes: vec![
-                "此配置与 agy CLI 共享同一份 ~/.gemini/config/config.json".to_string(),
-                "写入后需重启 Antigravity 桌面端生效".to_string(),
-            ],
+            notes,
         })
     }
 }
@@ -407,6 +491,32 @@ mod tests {
             Env::Wsl,
         );
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn formats_wsl_connection_notices() {
+        let (none_notices, none_covers) = format_wsl_connection_notices(Env::Windows, None, None);
+        assert!(none_notices.is_empty());
+        assert!(!none_covers);
+
+        let (win_notices, win_covers) =
+            format_wsl_connection_notices(Env::Windows, Some("Ubuntu"), Some("Ubuntu"));
+        assert!(!win_covers);
+        assert_eq!(win_notices.len(), 1);
+        assert!(win_notices[0].contains("WSL（Ubuntu）"));
+        assert!(win_notices[0].contains("切回本地 Windows 模式"));
+
+        let (wsl_match, wsl_match_covers) =
+            format_wsl_connection_notices(Env::Wsl, Some("Ubuntu"), Some("ubuntu"));
+        assert!(wsl_match_covers);
+        assert_eq!(wsl_match.len(), 1);
+        assert!(wsl_match[0].contains("直接作用于桌面端与 WSL 内 agy CLI"));
+
+        let (wsl_mismatch, wsl_mismatch_covers) =
+            format_wsl_connection_notices(Env::Wsl, Some("Ubuntu"), Some("Debian"));
+        assert!(!wsl_mismatch_covers);
+        assert_eq!(wsl_mismatch.len(), 1);
+        assert!(wsl_mismatch[0].contains("不一致"));
     }
 
     #[test]

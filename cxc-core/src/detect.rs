@@ -273,6 +273,15 @@ fn resolve_dir_with_snapshot(
     if env == Env::Wsl
         && let Some(snap) = wsl_snap
     {
+        if kind == AgentKind::Antigravity
+            && let Some(linked_distro) = target::windows_antigravity_wsl_distro()
+            && !snap
+                .distro
+                .as_deref()
+                .is_some_and(|cur| cur.eq_ignore_ascii_case(&linked_distro))
+        {
+            return target::resolve_config_dir_with_source(kind, env, None).ok();
+        }
         let env_pair = match kind {
             AgentKind::Codex => snap.env_vars.get("CODEX_HOME").map(|v| (v, "CODEX_HOME")),
             AgentKind::Claude => snap
@@ -319,6 +328,34 @@ fn find_binary_and_version(
     }
     #[cfg(target_os = "windows")]
     if env == Env::Wsl {
+        if kind == AgentKind::Antigravity {
+            let wsl_state_distro = target::windows_antigravity_wsl_distro();
+            let same_distro = match (
+                &wsl_state_distro,
+                wsl_snap.and_then(|s| s.distro.as_deref()),
+            ) {
+                (Some(linked), Some(snap_distro)) => linked.eq_ignore_ascii_case(snap_distro),
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            if same_distro
+                && let Some(snap) = wsl_snap
+                && let Some((path, version)) = snap.binaries.get(&kind)
+            {
+                return (Some(path.clone()), version.clone());
+            }
+            let wsl_home = if same_distro {
+                wsl_snap.and_then(|s| s.home.clone())
+            } else {
+                target::wsl_home_for_distro(wsl_state_distro.as_deref())
+            };
+            if let Some(home) = wsl_home
+                && let Some((path, version)) = find_antigravity_wsl_server(&home)
+            {
+                return (Some(path), Some(version));
+            }
+            return (None, None);
+        }
         if let Some(snap) = wsl_snap
             && let Some((path, version)) = snap.binaries.get(&kind)
         {
@@ -329,7 +366,17 @@ fn find_binary_and_version(
     let _ = (env, wsl_snap);
 
     if kind == AgentKind::Antigravity {
-        return (find_antigravity_desktop(), None);
+        if let Some(path) = find_antigravity_desktop() {
+            return (Some(path), None);
+        }
+        #[cfg(target_os = "linux")]
+        if env == Env::Wsl
+            && let Some(home) = dirs::home_dir()
+            && let Some((server_path, version)) = find_antigravity_wsl_server(&home)
+        {
+            return (Some(server_path), Some(version));
+        }
+        return (None, None);
     }
 
     let name = kind.binary_name();
@@ -338,6 +385,49 @@ fn find_binary_and_version(
         find_in_candidates(name, &home)
     });
     (path, None)
+}
+
+fn parse_version_key(raw: &str) -> Vec<u64> {
+    raw.split('.')
+        .map(|part| {
+            let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse::<u64>().unwrap_or(0)
+        })
+        .collect()
+}
+
+fn find_antigravity_wsl_server(home: &Path) -> Option<(PathBuf, String)> {
+    let bin_root = home.join(".antigravity-server/bin");
+    let entries = std::fs::read_dir(bin_root).ok()?;
+    let mut best: Option<(Vec<u64>, String, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let server_path = dir.join("language_server");
+        if !is_executable(&server_path) {
+            continue;
+        }
+        let Some(ver) = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let key = parse_version_key(&ver);
+        let replace = match &best {
+            None => true,
+            Some((best_key, best_ver, _)) => (&key, &ver) > (best_key, best_ver),
+        };
+        if replace {
+            best = Some((key, ver, server_path));
+        }
+    }
+    best.map(|(_, ver, path)| (path, ver))
 }
 
 fn find_antigravity_desktop() -> Option<PathBuf> {
@@ -506,8 +596,13 @@ fn is_executable(path: &Path) -> bool {
 }
 
 pub fn infer_install_source(path: &Path) -> String {
-    let raw = path.to_string_lossy().to_ascii_lowercase();
-    if raw.ends_with(".app")
+    let raw = path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('\\', "/");
+    if raw.contains("/.antigravity-server/") {
+        "wsl_remote".to_string()
+    } else if raw.ends_with(".app")
         || raw.contains("programs/antigravity")
         || raw.contains("antigravity.desktop")
     {
@@ -580,7 +675,58 @@ fn read_antigravity_desktop_version(path: &Path) -> Option<String> {
             return Some(ver.trim().to_string());
         }
     }
+    let asar_candidates = [
+        path.parent().map(|d| d.join("resources/app.asar")),
+        Some(path.join("Contents/Resources/app.asar")),
+    ];
+    for asar in asar_candidates.into_iter().flatten() {
+        if let Some(ver) = read_asar_package_version(&asar) {
+            return Some(ver);
+        }
+    }
     None
+}
+
+fn read_asar_package_version(asar_path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const MAX_MANIFEST_LEN: usize = 16 * 1024 * 1024;
+    const MAX_PACKAGE_JSON_LEN: usize = 256 * 1024;
+
+    let mut file = std::fs::File::open(asar_path).ok()?;
+    let mut header = [0u8; 16];
+    file.read_exact(&mut header).ok()?;
+
+    let _pickle_size = u32::from_le_bytes(header[0..4].try_into().ok()?);
+    let payload_size = u32::from_le_bytes(header[4..8].try_into().ok()?);
+    let _string_pickle_size = u32::from_le_bytes(header[8..12].try_into().ok()?);
+    let json_len = u32::from_le_bytes(header[12..16].try_into().ok()?) as usize;
+    if json_len == 0 || json_len > MAX_MANIFEST_LEN {
+        return None;
+    }
+
+    let mut manifest_buf = vec![0u8; json_len];
+    file.read_exact(&mut manifest_buf).ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_buf).ok()?;
+    let entry = manifest.pointer("/files/package.json")?;
+    let offset = entry.get("offset")?.as_str()?.parse::<u64>().ok()?;
+    let size = entry.get("size")?.as_u64()? as usize;
+    if size == 0 || size > MAX_PACKAGE_JSON_LEN {
+        return None;
+    }
+
+    let data_start = 8u64.checked_add(u64::from(payload_size))?;
+    let pkg_pos = data_start.checked_add(offset)?;
+    file.seek(SeekFrom::Start(pkg_pos)).ok()?;
+
+    let mut pkg_buf = vec![0u8; size];
+    file.read_exact(&mut pkg_buf).ok()?;
+    let pkg: serde_json::Value = serde_json::from_slice(&pkg_buf).ok()?;
+    pkg.get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
 }
 
 #[cfg(target_os = "linux")]
@@ -816,8 +962,72 @@ mod tests {
             "app_bundle"
         );
         assert_eq!(
+            infer_install_source(Path::new(
+                r"C:\Users\u\AppData\Local\Programs\Antigravity\Antigravity.exe"
+            )),
+            "app_bundle"
+        );
+        assert_eq!(
+            infer_install_source(Path::new(
+                "/home/u/.antigravity-server/bin/2.43.1/language_server"
+            )),
+            "wsl_remote"
+        );
+        assert_eq!(
             infer_install_source(Path::new("/home/u/.grok/bin/grok")),
             "native"
+        );
+    }
+
+    #[test]
+    fn finds_latest_antigravity_wsl_server_by_semver() {
+        let temp = tempfile::tempdir().unwrap();
+        for ver in ["2.9.0", "2.43.1"] {
+            let dir = temp.path().join(".antigravity-server/bin").join(ver);
+            std::fs::create_dir_all(&dir).unwrap();
+            let bin = dir.join("language_server");
+            std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let (path, version) = find_antigravity_wsl_server(temp.path()).unwrap();
+        assert_eq!(version, "2.43.1");
+        assert_eq!(
+            path,
+            temp.path()
+                .join(".antigravity-server/bin/2.43.1/language_server")
+        );
+    }
+
+    #[test]
+    fn reads_version_from_minimal_asar() {
+        let temp = tempfile::tempdir().unwrap();
+        let pkg_bytes = br#"{"name":"antigravity","version":"2.43.1"}"#;
+        let manifest = format!(
+            r#"{{"files":{{"package.json":{{"size":{},"offset":"0"}}}}}}"#,
+            pkg_bytes.len()
+        );
+        let manifest_bytes = manifest.as_bytes();
+        let pad = (4 - (manifest_bytes.len() % 4)) % 4;
+        let string_pickle_size = 4u32 + manifest_bytes.len() as u32 + pad as u32;
+        let payload_size = 4u32 + string_pickle_size;
+        let asar_path = temp.path().join("app.asar");
+        let mut data = Vec::new();
+        data.extend_from_slice(&4u32.to_le_bytes());
+        data.extend_from_slice(&payload_size.to_le_bytes());
+        data.extend_from_slice(&string_pickle_size.to_le_bytes());
+        data.extend_from_slice(&(manifest_bytes.len() as u32).to_le_bytes());
+        data.extend_from_slice(manifest_bytes);
+        data.extend(std::iter::repeat_n(0u8, pad));
+        data.extend_from_slice(pkg_bytes);
+        std::fs::write(&asar_path, data).unwrap();
+
+        assert_eq!(
+            read_asar_package_version(&asar_path),
+            Some("2.43.1".to_string())
         );
     }
 

@@ -213,7 +213,7 @@ impl AgentAdapter for AgyAdapter {
         custom_dir: Option<&Path>,
         env: Env,
     ) -> (ManagedState, Option<String>, Vec<String>) {
-        let mut warnings = antigravity::admin_override_warnings();
+        let mut warnings = antigravity::admin_override_warnings(env);
         let Some((supplier, config)) = expected else {
             return (ManagedState::Disconnected, None, warnings);
         };

@@ -166,12 +166,18 @@ pub fn resolve_config_dir_with_source(
                 ))
             }
             Env::Wsl => {
-                let home =
-                    wsl_home_from_windows().ok_or_else(|| TargetError::ConfigDirNotFound {
-                        agent: kind.display_name(),
-                        env: env.label(),
-                        path: "WSL 用户目录".to_string(),
-                    })?;
+                let home = if kind == AgentKind::Antigravity
+                    && let Some(distro) = windows_antigravity_wsl_distro()
+                {
+                    wsl_home_for_distro(Some(&distro)).or_else(wsl_home_from_windows)
+                } else {
+                    wsl_home_from_windows()
+                }
+                .ok_or_else(|| TargetError::ConfigDirNotFound {
+                    agent: kind.display_name(),
+                    env: env.label(),
+                    path: "WSL 用户目录".to_string(),
+                })?;
                 Ok((
                     default_dir_in_home(kind, &home),
                     ConfigSource::Default,
@@ -295,9 +301,44 @@ pub(crate) fn windows_path_to_wsl(win_path: &str) -> Option<PathBuf> {
     None
 }
 
+/// 解析 Windows Antigravity 的 `wsl_state.json`，提取当前连接的 WSL 发行版名称。
+pub(crate) fn parse_wsl_state_distro(content: &str) -> Option<String> {
+    let doc: Value = serde_json::from_str(content).ok()?;
+    doc.get("distro")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// 读取 Windows 侧 `%APPDATA%\Antigravity\wsl_state.json` 中记录的 WSL 发行版。
+pub(crate) fn windows_antigravity_wsl_distro() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    let path = non_empty_env("APPDATA")
+        .map(|v| PathBuf::from(v).join("Antigravity").join("wsl_state.json"))
+        .or_else(|| {
+            dirs::home_dir().map(|home| home.join("AppData/Roaming/Antigravity/wsl_state.json"))
+        })?;
+    #[cfg(target_os = "linux")]
+    let path = windows_home_from_wsl()?.join("AppData/Roaming/Antigravity/wsl_state.json");
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        return None;
+    }
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        let content = fs::read_to_string(path).ok()?;
+        parse_wsl_state_distro(&content)
+    }
+}
+
 #[cfg(target_os = "windows")]
-pub(crate) fn wsl_home_from_windows() -> Option<PathBuf> {
-    let output = crate::process::command("wsl")
+pub(crate) fn wsl_home_for_distro(distro: Option<&str>) -> Option<PathBuf> {
+    let mut cmd = crate::process::command("wsl");
+    if let Some(d) = distro.map(str::trim).filter(|d| !d.is_empty()) {
+        cmd.args(["-d", d]);
+    }
+    let output = cmd
         .args(["-e", "sh", "-lc", "wslpath -w \"$HOME\""])
         .output()
         .ok()?;
@@ -310,6 +351,11 @@ pub(crate) fn wsl_home_from_windows() -> Option<PathBuf> {
     } else {
         Some(PathBuf::from(path))
     }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn wsl_home_from_windows() -> Option<PathBuf> {
+    wsl_home_for_distro(None)
 }
 
 /// 首次接管前保存一份只读原始备份 `.cxc-origin.bak`，此后不再覆盖。
@@ -593,6 +639,21 @@ mod tests {
         let latest = fs::read_to_string(temp.path().join("config.json.bak")).unwrap();
         assert_eq!(origin, r#"{"origin":true}"#);
         assert_eq!(latest, r#"{"changed":true}"#);
+    }
+
+    #[test]
+    fn parses_wsl_state_distro() {
+        assert_eq!(
+            parse_wsl_state_distro(r#"{"distro":"Ubuntu"}"#),
+            Some("Ubuntu".to_string())
+        );
+        assert_eq!(
+            parse_wsl_state_distro(r#"{"distro":"  Debian  "}"#),
+            Some("Debian".to_string())
+        );
+        assert_eq!(parse_wsl_state_distro(r#"{"distro":""}"#), None);
+        assert_eq!(parse_wsl_state_distro(r#"{"distro":null}"#), None);
+        assert_eq!(parse_wsl_state_distro(r#"{invalid json"#), None);
     }
 
     #[test]
