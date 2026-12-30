@@ -3,6 +3,8 @@ use cxc_core::config::{self, Config, Env};
 use cxc_core::connectivity::{self, ModelTestOutcome, ModelTestResult};
 use cxc_core::detect::{self, DetectedAgent};
 use cxc_core::protocol::{self, ProbeReport, Protocol};
+use cxc_core::proxy::wsl_bridge::{WslBridgeManager, WslBridgeStatus};
+use cxc_core::proxy::ProxyManager;
 use cxc_core::supplier::{self, SupplierInput};
 use cxc_core::sync::{self, merge::MergeReport, SyncConfig};
 use cxc_core::target;
@@ -10,10 +12,31 @@ use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartManagerExt};
 
 struct AppState {
     config_lock: tokio::sync::Mutex<()>,
     http: reqwest::Client,
+    proxy: ProxyManager,
+    wsl_bridge: WslBridgeManager,
+    tray_status_item: std::sync::Mutex<Option<MenuItem<tauri::Wry>>>,
+}
+
+#[derive(Serialize, Clone)]
+struct ProxyStatusSnapshot {
+    running: bool,
+    port: u16,
+    instance_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    wsl_bridge: WslBridgeStatus,
+    auto_start_wsl_bridge: bool,
+}
+
+#[derive(Serialize)]
+struct ConfigActionResponse {
+    config: Config,
+    warnings: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -44,6 +67,7 @@ struct BulkTestResponse {
 struct SyncResponse {
     config: Config,
     report: MergeReport,
+    warnings: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -221,6 +245,62 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|error| error.to_string())
 }
 
+fn format_tray_status_text(snapshot: &ProxyStatusSnapshot) -> String {
+    if !snapshot.running {
+        return match snapshot.error.as_deref() {
+            Some(err) if !err.trim().is_empty() => {
+                format!("代理未启动 · 端口 {} 异常", snapshot.port)
+            }
+            _ => format!("代理未启动 · 127.0.0.1:{}", snapshot.port),
+        };
+    }
+
+    let wsl_suffix = match &snapshot.wsl_bridge {
+        WslBridgeStatus::NotApplicable => String::new(),
+        WslBridgeStatus::DirectMirrored => " · WSL Mirrored".to_string(),
+        WslBridgeStatus::Bridged { distro } => format!(" · WSL 已桥接 ({distro})"),
+        WslBridgeStatus::Unavailable { .. } => " · WSL 未连通".to_string(),
+    };
+    format!("代理运行中 · 127.0.0.1:{}{wsl_suffix}", snapshot.port)
+}
+
+async fn current_proxy_snapshot(state: &AppState) -> ProxyStatusSnapshot {
+    let runtime = state.proxy.status().await;
+    let wsl_bridge = state.wsl_bridge.status().await;
+    let auto_start_wsl_bridge = load_config()
+        .map(|cfg| cfg.proxy.auto_start_wsl_bridge)
+        .unwrap_or(true);
+    ProxyStatusSnapshot {
+        running: runtime.running,
+        port: runtime.port,
+        instance_id: runtime.instance_id,
+        error: runtime.error,
+        wsl_bridge,
+        auto_start_wsl_bridge,
+    }
+}
+
+fn refresh_tray_status_text(app: &tauri::AppHandle, snapshot: &ProxyStatusSnapshot) {
+    let text = format_tray_status_text(snapshot);
+    let state = app.state::<AppState>();
+    let item = state
+        .tray_status_item
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    if let Some(item) = item {
+        let _ = item.set_text(text);
+    }
+}
+
+async fn emit_proxy_status(app: &tauri::AppHandle) -> ProxyStatusSnapshot {
+    let state = app.state::<AppState>();
+    let snapshot = current_proxy_snapshot(&state).await;
+    refresh_tray_status_text(app, &snapshot);
+    let _ = app.emit("proxy-status-updated", &snapshot);
+    snapshot
+}
+
 #[tauri::command]
 fn get_config() -> Result<Config, String> {
     load_config()
@@ -256,34 +336,197 @@ fn get_path_env() -> String {
 }
 
 #[tauri::command]
-fn add_supplier(app: tauri::AppHandle, input: SupplierInput) -> Result<Config, String> {
+async fn get_proxy_status(
+    state: tauri::State<'_, AppState>,
+) -> Result<ProxyStatusSnapshot, String> {
+    Ok(current_proxy_snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn save_proxy_port(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    port: u16,
+) -> Result<ConfigActionResponse, String> {
+    if port < 1024 {
+        return Err("代理端口必须大于等于 1024（推荐使用 1024–65535）".to_string());
+    }
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let old_port = cfg.proxy.port;
+
+    if let Err(err) = state.proxy.start(port, &cfg).await {
+        // 新端口绑定失败时尽力恢复旧端口监听，避免代理彻底中断。
+        if old_port != port {
+            let _ = state.proxy.start(old_port, &cfg).await;
+        }
+        let _ = emit_proxy_status(&app).await;
+        return Err(err.to_string());
+    }
+
+    cfg.proxy.port = port;
+    save_config(&cfg)?;
+
+    let runtime = state.proxy.status().await;
+    if runtime.running {
+        let _ = state
+            .wsl_bridge
+            .sync(
+                runtime.port,
+                &runtime.instance_id,
+                cfg.proxy.auto_start_wsl_bridge,
+            )
+            .await;
+    }
+
+    let warnings = agent::sync_all_connected_slots(&cfg);
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = emit_proxy_status(&app).await;
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
+}
+
+#[tauri::command]
+async fn reset_proxy_token(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    cfg.proxy.token = config::generate_proxy_token();
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_all_connected_slots(&cfg);
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
+}
+
+#[tauri::command]
+async fn set_wsl_bridge_enabled(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<ProxyStatusSnapshot, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    cfg.proxy.auto_start_wsl_bridge = enabled;
+    save_config(&cfg)?;
+
+    let runtime = state.proxy.status().await;
+    if runtime.running {
+        let _ = state
+            .wsl_bridge
+            .sync(runtime.port, &runtime.instance_id, enabled)
+            .await;
+    } else {
+        state.wsl_bridge.stop().await;
+    }
+    let _ = app.emit("config-updated", &cfg);
+    Ok(emit_proxy_status(&app).await)
+}
+
+#[tauri::command]
+async fn reprobe_wsl_bridge(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<ProxyStatusSnapshot, String> {
+    let _guard = state.config_lock.lock().await;
+    let cfg = load_config()?;
+    let runtime = state.proxy.status().await;
+    if runtime.running {
+        let _ = state
+            .wsl_bridge
+            .sync(
+                runtime.port,
+                &runtime.instance_id,
+                cfg.proxy.auto_start_wsl_bridge,
+            )
+            .await;
+    } else {
+        state.wsl_bridge.stop().await;
+    }
+    Ok(emit_proxy_status(&app).await)
+}
+
+#[tauri::command]
+fn get_autostart_enabled(app: tauri::AppHandle) -> Result<bool, String> {
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn set_autostart_enabled(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    let autolaunch = app.autolaunch();
+    if enabled {
+        autolaunch.enable().map_err(|error| error.to_string())?;
+    } else {
+        autolaunch.disable().map_err(|error| error.to_string())?;
+    }
+    autolaunch.is_enabled().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn add_supplier(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    input: SupplierInput,
+) -> Result<Config, String> {
+    let _guard = state.config_lock.lock().await;
     let mut cfg = load_config()?;
     supplier::add_supplier(&mut cfg, input).map_err(|error| error.to_string())?;
     save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
     Ok(cfg)
 }
 
 #[tauri::command]
-fn edit_supplier(
+async fn edit_supplier(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     id: String,
     input: SupplierInput,
-) -> Result<Config, String> {
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
     let mut cfg = load_config()?;
     supplier::edit_supplier(&mut cfg, &id, input).map_err(|error| error.to_string())?;
     save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_all_connected_slots(&cfg);
     let _ = update_tray_menu_with_config(&app, &cfg);
-    Ok(cfg)
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
 }
 
 #[tauri::command]
-fn delete_supplier(app: tauri::AppHandle, id: String) -> Result<Config, String> {
+async fn delete_supplier(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
     let mut cfg = load_config()?;
     supplier::remove_supplier(&mut cfg, &id).map_err(|error| error.to_string())?;
     save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_all_connected_slots(&cfg);
     let _ = update_tray_menu_with_config(&app, &cfg);
-    Ok(cfg)
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
 }
 
 #[tauri::command]
@@ -442,87 +685,174 @@ async fn test_supplier_models(
 }
 
 #[tauri::command]
-fn add_binding(
+async fn add_binding(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     agent: String,
     env: String,
     input: AgentConfigInput,
-    activate: bool,
-) -> Result<Config, String> {
+    set_default: bool,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
     let mut cfg = load_config()?;
     let kind = parse_agent(&agent)?;
     let env = Env::parse(&env);
-    let adapter = target::adapter_for(kind);
-    agent::add_binding(&mut cfg, kind, env, input, activate, adapter.as_ref())
+    agent::add_binding(&mut cfg, kind, env, input, set_default)
         .map_err(|error| error.to_string())?;
     save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
     let _ = update_tray_menu_with_config(&app, &cfg);
-    if activate {
-        notify_written(kind, env, &cfg);
-    }
     let _ = app.emit("config-updated", &cfg);
-    Ok(cfg)
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
 }
 
 #[tauri::command]
-fn edit_binding(
+async fn edit_binding(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     agent: String,
     env: String,
     id: String,
     input: AgentConfigInput,
-) -> Result<Config, String> {
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
     let mut cfg = load_config()?;
     let kind = parse_agent(&agent)?;
     let env = Env::parse(&env);
-    let was_active = cfg
-        .agent(kind)
-        .get(env)
-        .and_then(|slot| slot.default_binding_id.as_deref())
-        == Some(id.as_str());
-    let adapter = target::adapter_for(kind);
-    agent::edit_binding(&mut cfg, kind, env, &id, input, adapter.as_ref())
-        .map_err(|error| error.to_string())?;
+    agent::edit_binding(&mut cfg, kind, env, &id, input).map_err(|error| error.to_string())?;
     save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
     let _ = update_tray_menu_with_config(&app, &cfg);
-    if was_active {
-        notify_written(kind, env, &cfg);
-    }
     let _ = app.emit("config-updated", &cfg);
-    Ok(cfg)
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
 }
 
 #[tauri::command]
-fn delete_binding(
+async fn delete_binding(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     agent: String,
     env: String,
     id: String,
-) -> Result<Config, String> {
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
     let mut cfg = load_config()?;
     let kind = parse_agent(&agent)?;
     let env = Env::parse(&env);
     agent::delete_binding(&mut cfg, kind, env, &id).map_err(|error| error.to_string())?;
     save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
     let _ = update_tray_menu_with_config(&app, &cfg);
     let _ = app.emit("config-updated", &cfg);
-    Ok(cfg)
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
 }
 
 #[tauri::command]
-fn activate_binding(
+async fn set_default_binding(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     agent: String,
     env: String,
     id: String,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    agent::set_default_binding(&mut cfg, kind, env, &id).map_err(|error| error.to_string())?;
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
+}
+
+#[tauri::command]
+async fn set_binding_enabled(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: String,
+    env: String,
+    id: String,
+    enabled: bool,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    agent::set_binding_enabled(&mut cfg, kind, env, &id, enabled)
+        .map_err(|error| error.to_string())?;
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
+}
+
+#[tauri::command]
+async fn set_antigravity_wire_protocol(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: String,
+    env: String,
+    protocol: String,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    let protocol = parse_protocol(&protocol)?;
+    agent::set_antigravity_wire_protocol(&mut cfg, kind, env, protocol)
+        .map_err(|error| error.to_string())?;
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
+}
+
+#[tauri::command]
+async fn connect_agent(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: String,
+    env: String,
 ) -> Result<Config, String> {
+    let _guard = state.config_lock.lock().await;
     let mut cfg = load_config()?;
     let kind = parse_agent(&agent)?;
     let env = Env::parse(&env);
-    let adapter = target::adapter_for(kind);
-    agent::activate_binding(&mut cfg, kind, env, &id, adapter.as_ref())
-        .map_err(|error| error.to_string())?;
+    {
+        let adapter = target::adapter_for(kind);
+        agent::connect_agent(&mut cfg, kind, env, adapter.as_ref())
+            .map_err(|error| error.to_string())?;
+    }
     save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
     let _ = update_tray_menu_with_config(&app, &cfg);
     notify_written(kind, env, &cfg);
     let _ = app.emit("config-updated", &cfg);
@@ -530,42 +860,56 @@ fn activate_binding(
 }
 
 #[tauri::command]
-fn rewrite_agent(agent: String, env: String) -> Result<Config, String> {
-    let cfg = load_config()?;
-    let kind = parse_agent(&agent)?;
-    let env = Env::parse(&env);
-    let adapter = target::adapter_for(kind);
-    agent::rewrite(&cfg, kind, env, adapter.as_ref()).map_err(|error| error.to_string())?;
-    notify_written(kind, env, &cfg);
-    Ok(cfg)
-}
-
-#[tauri::command]
-fn disconnect_agent(app: tauri::AppHandle, agent: String, env: String) -> Result<Config, String> {
-    let mut cfg = load_config()?;
-    let kind = parse_agent(&agent)?;
-    let env = Env::parse(&env);
-    let adapter = target::adapter_for(kind);
-    agent::disconnect_agent(&mut cfg, kind, env, adapter.as_ref())
-        .map_err(|error| error.to_string())?;
-    save_config(&cfg)?;
-    let _ = update_tray_menu_with_config(&app, &cfg);
-    let _ = app.emit("config-updated", &cfg);
-    Ok(cfg)
-}
-
-#[tauri::command]
-fn preview_binding_apply(
+async fn rewrite_agent(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     agent: String,
     env: String,
-    id: String,
-) -> Result<target::ApplyPreview, String> {
+) -> Result<Config, String> {
+    let _guard = state.config_lock.lock().await;
+    let cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    {
+        let adapter = target::adapter_for(kind);
+        agent::rewrite(&cfg, kind, env, adapter.as_ref()).map_err(|error| error.to_string())?;
+    }
+    state.proxy.reload(&cfg).await;
+    notify_written(kind, env, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(cfg)
+}
+
+#[tauri::command]
+async fn disconnect_agent(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: String,
+    env: String,
+) -> Result<Config, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    {
+        let adapter = target::adapter_for(kind);
+        agent::disconnect_agent(&mut cfg, kind, env, adapter.as_ref())
+            .map_err(|error| error.to_string())?;
+    }
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn preview_agent_apply(agent: String, env: String) -> Result<target::ApplyPreview, String> {
     let cfg = load_config()?;
     let kind = parse_agent(&agent)?;
     let env = Env::parse(&env);
     let adapter = target::adapter_for(kind);
-    agent::preview_binding(&cfg, kind, env, &id, adapter.as_ref())
-        .map_err(|error| error.to_string())
+    agent::preview_slot(&cfg, kind, env, adapter.as_ref()).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -610,6 +954,7 @@ async fn sync_push(
     Ok(SyncResponse {
         config: cfg,
         report: MergeReport::default(),
+        warnings: Vec::new(),
     })
 }
 
@@ -626,11 +971,14 @@ async fn sync_pull(
         .map_err(|error| error.to_string())?;
     config::update_sync_config(&mut cfg, sync_config);
     save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_all_connected_slots(&cfg);
     let _ = update_tray_menu_with_config(&app, &cfg);
     let _ = app.emit("config-updated", &cfg);
     Ok(SyncResponse {
         config: cfg,
         report,
+        warnings,
     })
 }
 
@@ -647,11 +995,14 @@ async fn sync_merge(
         .map_err(|error| error.to_string())?;
     config::update_sync_config(&mut cfg, sync_config);
     save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_all_connected_slots(&cfg);
     let _ = update_tray_menu_with_config(&app, &cfg);
     let _ = app.emit("config-updated", &cfg);
     Ok(SyncResponse {
         config: cfg,
         report,
+        warnings,
     })
 }
 
@@ -673,18 +1024,57 @@ fn agent_label(kind: AgentKind, env: Env) -> String {
 fn update_tray_menu_with_config(app: &tauri::AppHandle, cfg: &Config) -> Result<(), String> {
     let menu = Menu::new(app).map_err(|error| error.to_string())?;
 
+    let state = app.state::<AppState>();
+    let existing_status_text = state
+        .tray_status_item
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().and_then(|item| item.text().ok()))
+        .unwrap_or_else(|| format!("代理启动中 · 127.0.0.1:{}", cfg.proxy.port));
+    let status_item = MenuItem::with_id(
+        app,
+        "proxy_status",
+        existing_status_text,
+        false,
+        None::<&str>,
+    )
+    .map_err(|error| error.to_string())?;
+    menu.append(&status_item)
+        .map_err(|error| error.to_string())?;
+    if let Ok(mut guard) = state.tray_status_item.lock() {
+        *guard = Some(status_item);
+    }
+
+    let top_sep = PredefinedMenuItem::separator(app).map_err(|error| error.to_string())?;
+    menu.append(&top_sep).map_err(|error| error.to_string())?;
+
+    let mut has_connected = false;
     for env in detect::reachable_envs() {
         for kind in AgentKind::ALL {
-            let Some(config) = cfg.config_of(kind, env) else {
+            let Some(slot) = cfg.slot_of(kind, env) else {
                 continue;
             };
-            let label = format!("{} · {}", agent_label(kind, env), config.model);
+            if !slot.connected {
+                continue;
+            }
+            has_connected = true;
+            let alias = slot
+                .default_binding()
+                .map(|b| {
+                    if b.alias.is_empty() {
+                        b.model.as_str()
+                    } else {
+                        b.alias.as_str()
+                    }
+                })
+                .unwrap_or("无启用模型");
+            let label = format!("{} · {}", agent_label(kind, env), alias);
             let item = CheckMenuItem::with_id(
                 app,
                 format!("rewrite:{}:{}", kind.as_str(), env.as_str()),
                 label,
                 true,
-                false,
+                true,
                 None::<&str>,
             )
             .map_err(|error| error.to_string())?;
@@ -692,8 +1082,11 @@ fn update_tray_menu_with_config(app: &tauri::AppHandle, cfg: &Config) -> Result<
         }
     }
 
-    let separator = PredefinedMenuItem::separator(app).map_err(|error| error.to_string())?;
-    menu.append(&separator).map_err(|error| error.to_string())?;
+    if has_connected {
+        let separator = PredefinedMenuItem::separator(app).map_err(|error| error.to_string())?;
+        menu.append(&separator).map_err(|error| error.to_string())?;
+    }
+
     let show = MenuItem::with_id(
         app,
         "show_window",
@@ -724,7 +1117,12 @@ fn notify_written(kind: AgentKind, env: Env, cfg: &Config) {
         return;
     };
     let title = agent_label(kind, env);
-    let body = format!("已写入 {}", config.model);
+    let display = if config.alias.is_empty() {
+        config.model.as_str()
+    } else {
+        config.alias.as_str()
+    };
+    let body = format!("已接入本地代理 · 默认 {display}");
     std::thread::spawn(move || {
         let _ = notify_rust::Notification::new()
             .summary(&title)
@@ -741,7 +1139,6 @@ fn show_main_window(app: &tauri::AppHandle) {
 }
 
 // 与 tauri.conf.json 的 identifier 保持一致，供任务栏分组与系统通知使用。
-// 快捷方式不再写入 AppUserModel.ID（避免 MSI 警告），改由进程显式声明身份。
 #[cfg(target_os = "windows")]
 fn set_app_user_model_id() {
     #[link(name = "shell32")]
@@ -763,7 +1160,6 @@ fn apply_taskbar_icon(window: &tauri::WebviewWindow) {
     const IMAGE_ICON: u32 = 1;
     const LR_DEFAULTSIZE: u32 = 0x0040;
     const LR_SHARED: u32 = 0x8000;
-    // tauri-build 以 IDI_APPLICATION(32512) 的编号把 icon.ico 写入 exe 资源。
     const ICON_RESOURCE_ID: usize = 32512;
 
     #[link(name = "kernel32")]
@@ -832,11 +1228,18 @@ pub fn run() {
         .manage(AppState {
             config_lock: tokio::sync::Mutex::new(()),
             http,
+            proxy: ProxyManager::new(),
+            wsl_bridge: WslBridgeManager::new(),
+            tray_status_item: std::sync::Mutex::new(None),
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--autostart"]),
+        ))
         .setup(|app| {
             let handle = app.handle().clone();
 
@@ -864,7 +1267,13 @@ pub fn run() {
                 .on_menu_event(|app, event| {
                     let id = event.id.as_ref();
                     if id == "quit" {
-                        app.exit(0);
+                        let app_handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = app_handle.state::<AppState>();
+                            state.wsl_bridge.stop().await;
+                            state.proxy.stop().await;
+                            app_handle.exit(0);
+                        });
                     } else if id == "show_window" {
                         show_main_window(app);
                     } else if let Some(rest) = id.strip_prefix("rewrite:") {
@@ -878,13 +1287,36 @@ pub fn run() {
 
             let _ = update_tray_menu(&handle);
 
-            // 无边框窗口在 Windows 上偶尔拿不到任务栏图标，显式再设一次。
+            // 启动时自动拉起本地代理与 WSL 探测/桥接；端口冲突绝不 panic。
+            let boot_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = boot_handle.state::<AppState>();
+                let cfg = load_config().unwrap_or_default();
+                if let Ok(runtime) = state.proxy.start(cfg.proxy.port, &cfg).await {
+                    let _ = state
+                        .wsl_bridge
+                        .sync(
+                            runtime.port,
+                            &runtime.instance_id,
+                            cfg.proxy.auto_start_wsl_bridge,
+                        )
+                        .await;
+                }
+                let _ = emit_proxy_status(&boot_handle).await;
+            });
+
+            // 仅非开机自启模式显示主窗口；开机自启静默驻留托盘。
+            let is_autostart = std::env::args().any(|arg| arg == "--autostart");
             if let Some(window) = app.get_webview_window("main") {
                 if let Some(icon) = app.default_window_icon() {
                     let _ = window.set_icon(icon.clone());
                 }
                 #[cfg(target_os = "windows")]
                 apply_taskbar_icon(&window);
+                if !is_autostart {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
             }
 
             Ok(())
@@ -901,6 +1333,13 @@ pub fn run() {
             get_env_infos,
             detect_agents,
             get_path_env,
+            get_proxy_status,
+            save_proxy_port,
+            reset_proxy_token,
+            set_wsl_bridge_enabled,
+            reprobe_wsl_bridge,
+            get_autostart_enabled,
+            set_autostart_enabled,
             add_supplier,
             edit_supplier,
             delete_supplier,
@@ -911,10 +1350,13 @@ pub fn run() {
             add_binding,
             edit_binding,
             delete_binding,
-            activate_binding,
+            set_default_binding,
+            set_binding_enabled,
+            set_antigravity_wire_protocol,
+            connect_agent,
             rewrite_agent,
             disconnect_agent,
-            preview_binding_apply,
+            preview_agent_apply,
             get_sync_config,
             save_sync_config,
             test_gist_connection,
@@ -1015,7 +1457,6 @@ mod tests {
     #[ignore = "需要网络，手动执行 cargo test -p cxc-desktop live_check_update -- --ignored"]
     async fn live_check_update() {
         let info = fetch_update_info("0.1.1").await.expect("请求 GitHub 失败");
-        // 标签可能是 v1.0.0 或 cxc-desktop-v1.0.0，解析后都应是非空版本号。
         assert!(!info.latest_version.is_empty());
         assert!(info.latest_version.chars().next().unwrap().is_ascii_digit());
         assert!(info.has_update);
