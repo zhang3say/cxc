@@ -250,11 +250,14 @@ fn detect_one_with_snapshot(
     let (managed_state, drift_reason, warnings) = match expected.as_ref() {
         Some(view) if view.routes.is_empty() => {
             let (_, _, warnings) = adapter.inspect_slot(None, config_dir.as_deref(), env);
-            (
-                ManagedState::Drifted,
-                Some("当前没有已启用的模型绑定".to_string()),
-                warnings,
-            )
+            let reason = if matches!(kind, AgentKind::Antigravity | AgentKind::Agy)
+                && !crate::agent::expand_slot_routes(config, kind, env, None).is_empty()
+            {
+                "当前共享线协议下没有匹配的模型路由"
+            } else {
+                "当前没有已启用的模型绑定"
+            };
+            (ManagedState::Drifted, Some(reason.to_string()), warnings)
         }
         other => adapter.inspect_slot(other, config_dir.as_deref(), env),
     };

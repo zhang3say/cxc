@@ -48,6 +48,8 @@ interface ActiveRouteRowProps {
   supplier?: Supplier;
   singleBinding?: AgentConfig;
   isDefault: boolean;
+  wireMismatch?: boolean;
+  activeWireProtocol?: Protocol;
   expanded: boolean;
   busy: boolean;
   testing: boolean;
@@ -103,6 +105,8 @@ export function ActiveRouteRow({
   supplier,
   singleBinding,
   isDefault,
+  wireMismatch = false,
+  activeWireProtocol,
   expanded,
   busy,
   testing,
@@ -275,6 +279,14 @@ export function ActiveRouteRow({
       ? `linear-gradient(to right, var(--primary) ${fillPercent}%, var(--border-strong) ${fillPercent}%)`
       : "var(--border-strong)";
 
+  const wireLabel =
+    activeWireProtocol === "genai"
+      ? t.antigravityWireGenai
+      : t.antigravityWireOpenai;
+  const mismatchTitle = wireMismatch
+    ? t.wireMismatchTooltip(PROTOCOL_LABELS[route.protocol], wireLabel)
+    : undefined;
+
   return (
     <div
       className={
@@ -292,17 +304,33 @@ export function ActiveRouteRow({
       >
         <button
           type="button"
-          disabled={busy || isDefault}
+          disabled={busy || isDefault || wireMismatch}
           onClick={onSetDefault}
-          title={isDefault ? t.defaultBadge : t.setAsDefault}
-          aria-label={isDefault ? t.defaultBadge : t.setAsDefault}
+          title={
+            wireMismatch
+              ? mismatchTitle
+              : isDefault
+                ? t.defaultBadge
+                : t.setAsDefault
+          }
+          aria-label={
+            wireMismatch
+              ? mismatchTitle
+              : isDefault
+                ? t.defaultBadge
+                : t.setAsDefault
+          }
           className={`inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded transition-colors duration-150 disabled:cursor-default ${
-            isDefault
+            isDefault && !wireMismatch
               ? "text-primary"
-              : "text-subtle-foreground/55 hover:text-primary"
+              : wireMismatch
+                ? "text-subtle-foreground/30"
+                : "text-subtle-foreground/55 hover:text-primary"
           }`}
         >
-          <Star className={`size-3.5 ${isDefault ? "fill-current" : ""}`} />
+          <Star
+            className={`size-3.5 ${isDefault && !wireMismatch ? "fill-current" : ""}`}
+          />
         </button>
 
         <div className="min-w-0 flex-1">
@@ -342,6 +370,14 @@ export function ActiveRouteRow({
             <span>{route.supplier_name}</span>
             <span>·</span>
             <span>{PROTOCOL_LABELS[route.protocol]}</span>
+            {wireMismatch ? (
+              <span
+                title={mismatchTitle}
+                className="rounded bg-status-warn-bg px-1.5 py-px text-[11px] font-medium text-status-warn"
+              >
+                {t.wireMismatchBadge}
+              </span>
+            ) : null}
             {hasTest ? (
               <>
                 <span>·</span>

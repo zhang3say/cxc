@@ -778,6 +778,13 @@ pub enum AgentError {
     DuplicateAlias(String),
     #[error("没有已启用的模型绑定，请先添加并启用至少一条模型")]
     NoEnabledBindings,
+    #[error(
+        "当前共享线协议（{wire}）下没有匹配的模型路由（已有 {mismatched} 条其他协议路由），请切换共享线协议或添加支持 {wire} 的模型"
+    )]
+    NoMatchingWireProtocolRoutes {
+        wire: &'static str,
+        mismatched: usize,
+    },
     #[error("该绑定已禁用，无法设为默认模型")]
     DisabledBinding,
     #[error("该 Agent 已绑定中转站：{0}")]
@@ -1220,6 +1227,33 @@ fn eligible_supplier_models(supplier: &Supplier) -> Vec<String> {
         .collect()
 }
 
+fn wire_protocol_display(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Genai => "Google GenAI",
+        _ => "OpenAI Chat",
+    }
+}
+
+fn mismatched_wire_routes(cfg: &Config, kind: AgentKind, env: Env) -> Option<(&'static str, usize)> {
+    if !matches!(kind, AgentKind::Antigravity | AgentKind::Agy) {
+        return None;
+    }
+    let mismatched = expand_slot_routes(cfg, kind, env, None).len();
+    if mismatched == 0 {
+        return None;
+    }
+    let wire = crate::proxy::route_table::resolve_antigravity_wire_protocol(cfg, env);
+    Some((wire_protocol_display(wire), mismatched))
+}
+
+fn empty_routes_error(cfg: &Config, kind: AgentKind, env: Env) -> AgentError {
+    if let Some((wire, mismatched)) = mismatched_wire_routes(cfg, kind, env) {
+        AgentError::NoMatchingWireProtocolRoutes { wire, mismatched }
+    } else {
+        AgentError::NoEnabledBindings
+    }
+}
+
 /// 原子切换某个中转站下的单个模型在指定 Agent 槽位中的启用状态。
 /// - 复用 `SupplierBinding.excluded_models` 与已有默认别名 `AgentConfig`，不破坏 v6 Schema。
 /// - 开启单个模型时，若尚无整站绑定（且无对应默认别名单模型绑定），自动创建整站绑定并仅暴露该模型。
@@ -1249,6 +1283,7 @@ pub fn toggle_agent_model(
     let default_model_alias = default_alias(&supplier, model);
     let eligible = eligible_supplier_models(&supplier);
 
+    let is_shared_wire = matches!(kind, AgentKind::Antigravity | AgentKind::Agy);
     let slot = cfg.agent_mut(kind).slot_mut(env);
     let mut matched_default_single = false;
     for binding in &mut slot.bindings {
@@ -1257,6 +1292,9 @@ pub fn toggle_agent_model(
             && (binding.alias.trim().is_empty() || binding.alias.trim() == default_model_alias)
         {
             binding.enabled = enabled;
+            if enabled && is_shared_wire && binding.protocol != proto {
+                binding.protocol = proto;
+            }
             matched_default_single = true;
         }
     }
@@ -1267,6 +1305,9 @@ pub fn toggle_agent_model(
             .iter_mut()
             .find(|sb| sb.supplier_id == supplier_id)
         {
+            if is_shared_wire && sb.protocol != proto {
+                sb.protocol = proto;
+            }
             if !sb.enabled {
                 sb.enabled = true;
                 sb.excluded_models = eligible
@@ -1340,12 +1381,16 @@ pub fn set_agent_supplier_models(
         }
     })?;
 
+    let is_shared_wire = matches!(kind, AgentKind::Antigravity | AgentKind::Agy);
     let slot = cfg.agent_mut(kind).slot_mut(env);
     for binding in &mut slot.bindings {
         if binding.supplier_id == supplier_id {
             let def_alias = default_alias(&supplier, binding.model.trim());
             if binding.alias.trim().is_empty() || binding.alias.trim() == def_alias {
                 binding.enabled = enabled;
+                if enabled && is_shared_wire && binding.protocol != proto {
+                    binding.protocol = proto;
+                }
             }
         }
     }
@@ -1355,6 +1400,9 @@ pub fn set_agent_supplier_models(
         .iter_mut()
         .find(|sb| sb.supplier_id == supplier_id)
     {
+        if enabled && is_shared_wire && sb.protocol != proto {
+            sb.protocol = proto;
+        }
         sb.enabled = enabled;
         sb.excluded_models.clear();
     } else if enabled {
@@ -1752,11 +1800,13 @@ pub fn reconcile_slot_connection(
             AgentKind::Antigravity
         };
         let partner_adapter = crate::target::adapter_for(partner);
-        if let Some(warning) =
-            sync_connected_slot_with_adapter(cfg, partner, env, partner_adapter.as_ref())
-        {
-            warnings.push(warning);
-        }
+        warnings.extend(reconcile_slot_connection_with_adapter(
+            cfg,
+            partner,
+            env,
+            false,
+            partner_adapter.as_ref(),
+        ));
     }
     warnings
 }
@@ -1793,10 +1843,27 @@ pub fn reconcile_slot_connection_with_adapter(
         return Vec::new();
     }
 
+    if !has_routes && !connected && auto_connect
+        && let Some((wire, mismatched)) = mismatched_wire_routes(cfg, kind, env)
+    {
+        return vec![format!(
+            "{}（{}）当前共享线协议为 {wire}，已有 {mismatched} 条其他协议路由未生效，暂未接入；请切换共享线协议或选择支持 {wire} 的模型",
+            kind.display_name(),
+            env.label()
+        )];
+    }
+
     if !has_routes && connected {
         if let Err(error) = disconnect_agent(cfg, kind, env, adapter) {
             return vec![format!(
                 "{}（{}）自动还原配置文件失败：{error}",
+                kind.display_name(),
+                env.label()
+            )];
+        }
+        if let Some((wire, mismatched)) = mismatched_wire_routes(cfg, kind, env) {
+            return vec![format!(
+                "{}（{}）当前共享线协议为 {wire}，没有匹配的模型路由，已暂时断开代理并保留 {mismatched} 条其他协议路由",
                 kind.display_name(),
                 env.label()
             )];
@@ -2242,6 +2309,13 @@ pub fn set_antigravity_wire_protocol(
             protocol: protocol.as_str(),
         });
     }
+    let compatible_suppliers: std::collections::HashSet<String> = cfg
+        .suppliers
+        .iter()
+        .filter(|s| s.protocols.contains(&protocol))
+        .map(|s| s.id.clone())
+        .collect();
+
     cfg.agent_mut(kind).slot_mut(env).antigravity_wire_protocol = Some(protocol);
     let partner = if kind == AgentKind::Antigravity {
         AgentKind::Agy
@@ -2250,6 +2324,22 @@ pub fn set_antigravity_wire_protocol(
     };
     if let Some(partner_slot) = cfg.agent_mut(partner).get_mut(env) {
         partner_slot.antigravity_wire_protocol = Some(protocol);
+    }
+
+    for target_kind in [kind, partner] {
+        if let Some(slot) = cfg.agent_mut(target_kind).get_mut(env) {
+            for sb in &mut slot.supplier_bindings {
+                if compatible_suppliers.contains(&sb.supplier_id) {
+                    sb.protocol = protocol;
+                }
+            }
+            for b in &mut slot.bindings {
+                if compatible_suppliers.contains(&b.supplier_id) {
+                    b.protocol = protocol;
+                }
+            }
+            reconcile_slot_default(cfg, target_kind, env);
+        }
     }
     Ok(())
 }
@@ -2282,7 +2372,7 @@ pub fn connect_agent(
     let view = crate::target::build_slot_view(cfg, kind, env)
         .map_err(|error| AgentError::Write(error.to_string()))?;
     if view.routes.is_empty() || view.default_route.is_none() {
-        return Err(AgentError::NoEnabledBindings);
+        return Err(empty_routes_error(cfg, kind, env));
     }
     adapter
         .apply_slot(&view, None)
@@ -2301,7 +2391,7 @@ pub fn rewrite(
     let view = crate::target::build_slot_view(cfg, kind, env)
         .map_err(|error| AgentError::Write(error.to_string()))?;
     if view.routes.is_empty() || view.default_route.is_none() {
-        return Err(AgentError::NoEnabledBindings);
+        return Err(empty_routes_error(cfg, kind, env));
     }
     adapter
         .apply_slot(&view, None)
@@ -2401,7 +2491,7 @@ pub fn preview_slot(
     let view = crate::target::build_slot_view(cfg, kind, env)
         .map_err(|error| AgentError::Write(error.to_string()))?;
     if view.routes.is_empty() || view.default_route.is_none() {
-        return Err(AgentError::NoEnabledBindings);
+        return Err(empty_routes_error(cfg, kind, env));
     }
     adapter
         .preview_slot(&view, None)
@@ -2452,6 +2542,13 @@ pub fn sync_connected_slot_with_adapter(
         }
     };
     if view.routes.is_empty() || view.default_route.is_none() {
+        if let Some((wire, mismatched)) = mismatched_wire_routes(cfg, kind, env) {
+            return Some(format!(
+                "{}（{}）当前共享线协议为 {wire}，已有 {mismatched} 条其他协议路由未生效，未自动重写配置文件；请切换共享线协议或添加支持 {wire} 的模型",
+                kind.display_name(),
+                env.label()
+            ));
+        }
         return Some(format!(
             "{}（{}）当前没有已启用的模型绑定，未自动重写配置文件；请启用至少一条模型或断开代理",
             kind.display_name(),
@@ -3662,5 +3759,214 @@ mod tests {
         assert!(warn.is_empty());
         assert_eq!(ok.disconnected.get(), 1);
         assert!(!cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap().connected);
+    }
+
+    #[test]
+    fn antigravity_wire_mismatch_returns_specific_error() {
+        let mut cfg = test_config();
+        let sup = supplier(&mut cfg, vec![Protocol::ChatCompletions]);
+        add_binding(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            input(&sup.id, Protocol::ChatCompletions, "deepseek-v4"),
+            true,
+        )
+        .unwrap();
+        set_antigravity_wire_protocol(&mut cfg, AgentKind::Antigravity, Env::Wsl, Protocol::Genai)
+            .unwrap();
+
+        let adapter = StubAdapter::new(false);
+        assert!(matches!(
+            connect_agent(&mut cfg, AgentKind::Antigravity, Env::Wsl, &adapter),
+            Err(AgentError::NoMatchingWireProtocolRoutes {
+                wire: "Google GenAI",
+                mismatched: 1,
+            })
+        ));
+        assert!(matches!(
+            rewrite(&cfg, AgentKind::Antigravity, Env::Wsl, &adapter),
+            Err(AgentError::NoMatchingWireProtocolRoutes {
+                wire: "Google GenAI",
+                mismatched: 1,
+            })
+        ));
+        assert!(matches!(
+            preview_slot(&cfg, AgentKind::Antigravity, Env::Wsl, &adapter),
+            Err(AgentError::NoMatchingWireProtocolRoutes {
+                wire: "Google GenAI",
+                mismatched: 1,
+            })
+        ));
+    }
+
+    #[test]
+    fn set_antigravity_wire_protocol_migrates_only_compatible_suppliers() {
+        let mut cfg = test_config();
+        let dual = supplier(&mut cfg, vec![Protocol::ChatCompletions, Protocol::Genai]);
+        let chat_only = add_supplier(
+            &mut cfg,
+            SupplierInput::single_key(
+                "chat-only".to_string(),
+                "https://chat.example.com/v1".to_string(),
+                "sk-2".to_string(),
+                None,
+                Some(vec![Protocol::ChatCompletions]),
+            ),
+        )
+        .unwrap();
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&dual.id).unwrap(),
+            vec!["gemini-2.5-pro".to_string()],
+        );
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&chat_only.id).unwrap(),
+            vec!["deepseek-v4".to_string()],
+        );
+
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            &dual.id,
+            "gemini-2.5-pro",
+            true,
+        )
+        .unwrap();
+        add_binding(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            input(&dual.id, Protocol::ChatCompletions, "gemini-2.5-flash"),
+            false,
+        )
+        .unwrap();
+        add_binding(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            input(&chat_only.id, Protocol::ChatCompletions, "deepseek-v4"),
+            false,
+        )
+        .unwrap();
+
+        set_antigravity_wire_protocol(&mut cfg, AgentKind::Antigravity, Env::Wsl, Protocol::Genai)
+            .unwrap();
+
+        let slot = cfg.agent(AgentKind::Antigravity).get(Env::Wsl).unwrap();
+        assert_eq!(slot.antigravity_wire_protocol, Some(Protocol::Genai));
+        assert_eq!(
+            slot.supplier_bindings
+                .iter()
+                .find(|sb| sb.supplier_id == dual.id)
+                .unwrap()
+                .protocol,
+            Protocol::Genai
+        );
+        assert_eq!(
+            slot.bindings
+                .iter()
+                .find(|b| b.supplier_id == dual.id)
+                .unwrap()
+                .protocol,
+            Protocol::Genai
+        );
+        assert_eq!(
+            slot.bindings
+                .iter()
+                .find(|b| b.supplier_id == chat_only.id)
+                .unwrap()
+                .protocol,
+            Protocol::ChatCompletions
+        );
+    }
+
+    #[test]
+    fn toggle_agent_model_aligns_existing_supplier_binding_protocol() {
+        let mut cfg = test_config();
+        let dual = supplier(&mut cfg, vec![Protocol::ChatCompletions, Protocol::Genai]);
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&dual.id).unwrap(),
+            vec!["gemini-2.5-pro".to_string(), "gemini-2.5-flash".to_string()],
+        );
+
+        // 先按 ChatCompletions 创建整站绑定，再禁用它
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            &dual.id,
+            "gemini-2.5-pro",
+            true,
+        )
+        .unwrap();
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            &dual.id,
+            "gemini-2.5-pro",
+            false,
+        )
+        .unwrap();
+
+        // 仅修改线协议字段而不迁移历史绑定，模拟旧配置状态
+        cfg.agent_mut(AgentKind::Antigravity)
+            .slot_mut(Env::Wsl)
+            .antigravity_wire_protocol = Some(Protocol::Genai);
+
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            &dual.id,
+            "gemini-2.5-flash",
+            true,
+        )
+        .unwrap();
+
+        let slot = cfg.agent(AgentKind::Antigravity).get(Env::Wsl).unwrap();
+        assert_eq!(
+            slot.supplier_bindings
+                .iter()
+                .find(|sb| sb.supplier_id == dual.id)
+                .unwrap()
+                .protocol,
+            Protocol::Genai
+        );
+    }
+
+    #[test]
+    fn reconcile_warns_when_auto_connect_has_only_mismatched_wire_routes() {
+        let mut cfg = test_config();
+        let sup = supplier(&mut cfg, vec![Protocol::ChatCompletions]);
+        add_binding(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            input(&sup.id, Protocol::ChatCompletions, "deepseek-v4"),
+            true,
+        )
+        .unwrap();
+        set_antigravity_wire_protocol(&mut cfg, AgentKind::Antigravity, Env::Wsl, Protocol::Genai)
+            .unwrap();
+
+        let adapter = StubAdapter::new(false);
+        let warnings = reconcile_slot_connection_with_adapter(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            true,
+            &adapter,
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("Google GenAI"));
+        assert!(warnings[0].contains("1 条其他协议路由"));
+        assert!(
+            !cfg.agent(AgentKind::Antigravity)
+                .get(Env::Wsl)
+                .unwrap()
+                .connected
+        );
     }
 }

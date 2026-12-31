@@ -22,6 +22,7 @@ import {
   CAPABILITIES,
   defaultAlias,
   expandSlotRoutes,
+  resolveAntigravityWireProtocol,
 } from "@/lib/types";
 
 interface ModelPickerDialogProps {
@@ -79,6 +80,15 @@ export function ModelPickerDialog({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [open, agent, env]);
+
+  const isAntigravityShared = agent === "antigravity" || agent === "agy";
+  const activeWireProtocol = isAntigravityShared
+    ? resolveAntigravityWireProtocol(config, env)
+    : undefined;
+  const activeWireLabel =
+    activeWireProtocol === "genai"
+      ? t.antigravityWireGenai
+      : t.antigravityWireOpenai;
 
   const expandedRoutes = useMemo(
     () => expandSlotRoutes(config, agent, env),
@@ -197,6 +207,11 @@ export function ModelPickerDialog({
             <DialogDescription className="mt-0.5 truncate text-xs text-muted-foreground">
               {t.selectModelsHint(AGENT_LABELS[agent])}
             </DialogDescription>
+            {isAntigravityShared ? (
+              <p className="mt-0.5 truncate text-[11px] text-subtle-foreground">
+                {t.pickerWireHint(activeWireLabel)}
+              </p>
+            ) : null}
           </div>
 
           <div className="relative w-44 shrink-0 sm:w-52">
@@ -252,6 +267,10 @@ export function ModelPickerDialog({
                   const active = selectedRelay === group.supplier.id;
                   const allOn = group.enabledCount === group.models.length;
                   const anyOn = group.enabledCount > 0;
+                  const wireIncompatible =
+                    isAntigravityShared &&
+                    activeWireProtocol !== undefined &&
+                    !group.supplier.protocols.includes(activeWireProtocol);
                   return (
                     <div
                       key={group.supplier.id}
@@ -266,8 +285,15 @@ export function ModelPickerDialog({
                         <div className="truncate text-[13px] font-medium">
                           {group.supplier.name}
                         </div>
-                        <div className="text-xs tabular-nums text-subtle-foreground">
-                          {group.enabledCount}/{group.models.length}
+                        <div className="flex items-center gap-1.5 text-xs tabular-nums text-subtle-foreground">
+                          <span>
+                            {group.enabledCount}/{group.models.length}
+                          </span>
+                          {wireIncompatible ? (
+                            <span className="truncate rounded bg-status-warn-bg px-1 py-px text-[10px] font-medium text-status-warn">
+                              {t.pickerWireIncompatible(activeWireLabel)}
+                            </span>
+                          ) : null}
                         </div>
                       </div>
                       <div
@@ -332,6 +358,15 @@ export function ModelPickerDialog({
                               const key = `${group.supplier.id}\0${modelName}`;
                               const isOn = enabledKeySet.has(key);
                               const isOverridden = overriddenKeySet.has(key);
+                              const modelWireIncompatible =
+                                isAntigravityShared &&
+                                activeWireProtocol !== undefined &&
+                                (!group.supplier.protocols.includes(
+                                  activeWireProtocol,
+                                ) ||
+                                  (modelMeta.default_protocol !== undefined &&
+                                    modelMeta.default_protocol !==
+                                      activeWireProtocol));
                               return (
                                 <div
                                   key={modelName}
@@ -357,7 +392,9 @@ export function ModelPickerDialog({
                                     >
                                       {modelName}
                                     </div>
-                                    {modelMeta.context_length || isOverridden ? (
+                                    {modelMeta.context_length ||
+                                    isOverridden ||
+                                    modelWireIncompatible ? (
                                       <div className="mt-0.5 flex items-center gap-2 text-xs text-subtle-foreground">
                                         {modelMeta.context_length ? (
                                           <span className="tabular-nums">
@@ -366,6 +403,13 @@ export function ModelPickerDialog({
                                         ) : null}
                                         {isOverridden ? (
                                           <span>{t.overriddenBadge}</span>
+                                        ) : null}
+                                        {modelWireIncompatible ? (
+                                          <span className="rounded bg-status-warn-bg px-1 py-px text-[10px] font-medium text-status-warn">
+                                            {t.pickerWireIncompatible(
+                                              activeWireLabel,
+                                            )}
+                                          </span>
                                         ) : null}
                                       </div>
                                     ) : null}

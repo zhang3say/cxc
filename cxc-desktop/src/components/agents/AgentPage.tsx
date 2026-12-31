@@ -64,6 +64,7 @@ import {
   defaultAlias,
   defaultRouteAlias,
   expandSlotRoutes,
+  resolveAntigravityWireProtocol,
   slotOf,
   supportsOfficialUsage,
   usageCacheKey,
@@ -293,13 +294,17 @@ export function AgentPage({
         );
         if (!detection?.installed && !detection?.configured) continue;
         const slot = slotOf(config, kind, info.env);
+        const filterProto =
+          kind === "antigravity" || kind === "agy"
+            ? resolveAntigravityWireProtocol(config, info.env)
+            : undefined;
         const routes = expandSlotRoutes(config, kind, info.env);
         envEntries.push({
           info,
           detection,
           connected: Boolean(slot?.connected),
           routeCount: routes.length,
-          defaultAlias: defaultRouteAlias(config, kind, info.env),
+          defaultAlias: defaultRouteAlias(config, kind, info.env, filterProto),
         });
       }
 
@@ -488,7 +493,27 @@ export function AgentPage({
     [config, activeAgent, activeEnv],
   );
   const connected = Boolean(slot?.connected);
-  const currentDefaultAlias = defaultRouteAlias(config, activeAgent, activeEnv);
+  const isAntigravityShared =
+    activeAgent === "antigravity" || activeAgent === "agy";
+  const sharedWireProtocol: Protocol = isAntigravityShared
+    ? resolveAntigravityWireProtocol(config, activeEnv)
+    : "chat_completions";
+  const sharedWireLabel =
+    sharedWireProtocol === "genai"
+      ? t.antigravityWireGenai
+      : t.antigravityWireOpenai;
+  const altWireProtocol: Protocol =
+    sharedWireProtocol === "genai" ? "chat_completions" : "genai";
+  const altWireLabel =
+    altWireProtocol === "genai"
+      ? t.antigravityWireGenai
+      : t.antigravityWireOpenai;
+  const currentDefaultAlias = defaultRouteAlias(
+    config,
+    activeAgent,
+    activeEnv,
+    isAntigravityShared ? sharedWireProtocol : undefined,
+  );
   const detection = activeEnvEntry?.detection;
   const displayPath = detection?.config_path ?? detection?.config_dir ?? "";
 
@@ -540,17 +565,6 @@ export function AgentPage({
     );
   }, [activeGrokWebSearch]);
 
-  const isAntigravityShared =
-    activeAgent === "antigravity" || activeAgent === "agy";
-  const sharedWireProtocol: Protocol =
-    slot?.antigravity_wire_protocol ??
-    slotOf(
-      config,
-      activeAgent === "antigravity" ? "agy" : "antigravity",
-      activeEnv,
-    )?.antigravity_wire_protocol ??
-    "chat_completions";
-
   const sharedEnabledCount = useMemo(() => {
     if (!isAntigravityShared) return 0;
     const ag = expandSlotRoutes(
@@ -564,6 +578,26 @@ export function AgentPage({
     for (const r of [...ag, ...agy]) aliases.add(r.alias);
     return aliases.size;
   }, [isAntigravityShared, config, activeEnv, sharedWireProtocol]);
+
+  const wireMatchedRoutes = useMemo(
+    () =>
+      isAntigravityShared
+        ? expandedRoutes.filter((r) => r.protocol === sharedWireProtocol)
+        : expandedRoutes,
+    [isAntigravityShared, expandedRoutes, sharedWireProtocol],
+  );
+  const wireMismatchedRoutes = useMemo(
+    () =>
+      isAntigravityShared
+        ? expandedRoutes.filter((r) => r.protocol !== sharedWireProtocol)
+        : [],
+    [isAntigravityShared, expandedRoutes, sharedWireProtocol],
+  );
+  const canApplyRoutes = wireMatchedRoutes.length > 0;
+  const applyDisabledTitle =
+    !canApplyRoutes && wireMismatchedRoutes.length > 0
+      ? t.antigravityWireMismatchAll(sharedWireLabel, wireMismatchedRoutes.length)
+      : undefined;
 
   const localProxyUrl = agentProxyUrl(
     activeAgent,
@@ -1112,7 +1146,8 @@ export function AgentPage({
                       <Button
                         size="xs"
                         variant="outline"
-                        disabled={busy || saving}
+                        disabled={busy || saving || !canApplyRoutes}
+                        title={applyDisabledTitle}
                         onClick={() => void onConnect()}
                       >
                         {t.reconnectProxy}
@@ -1219,9 +1254,8 @@ export function AgentPage({
 
                           <button
                             type="button"
-                            disabled={
-                              busy || saving || expandedRoutes.length === 0
-                            }
+                            disabled={busy || saving || !canApplyRoutes}
+                            title={applyDisabledTitle}
                             onClick={() => {
                               setMoreOpen(false);
                               void openPreview();
@@ -1235,9 +1269,8 @@ export function AgentPage({
                           {connected ? (
                             <button
                               type="button"
-                              disabled={
-                                busy || saving || expandedRoutes.length === 0
-                              }
+                              disabled={busy || saving || !canApplyRoutes}
+                              title={applyDisabledTitle}
                               onClick={() => {
                                 setMoreOpen(false);
                                 void onRewrite();
@@ -1293,6 +1326,38 @@ export function AgentPage({
                   {sharedEnabledCount > 32 ? (
                     <p className="w-full text-xs text-status-warn">
                       {t.antigravityLimitWarn(sharedEnabledCount)}
+                    </p>
+                  ) : null}
+                  {wireMismatchedRoutes.length > 0 &&
+                  wireMatchedRoutes.length === 0 ? (
+                    <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-md bg-status-warn-bg px-3 py-2 text-xs text-status-warn">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <AlertTriangle className="size-3.5 shrink-0" />
+                        <span>
+                          {t.antigravityWireMismatchAll(
+                            sharedWireLabel,
+                            wireMismatchedRoutes.length,
+                          )}
+                        </span>
+                      </div>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={busy || saving}
+                        onClick={() => void onSetWireProtocol(altWireProtocol)}
+                      >
+                        {t.antigravitySwitchWire(altWireLabel)}
+                      </Button>
+                    </div>
+                  ) : wireMismatchedRoutes.length > 0 ? (
+                    <p className="flex w-full items-center gap-1.5 text-xs text-status-warn">
+                      <AlertTriangle className="size-3.5 shrink-0" />
+                      <span>
+                        {t.antigravityWireMismatchPartial(
+                          sharedWireLabel,
+                          wireMismatchedRoutes.length,
+                        )}
+                      </span>
                     </p>
                   ) : null}
                 </div>
@@ -1588,6 +1653,13 @@ export function AgentPage({
                           supplier={supplier}
                           singleBinding={singleBinding}
                           isDefault={isRouteDefault}
+                          wireMismatch={
+                            isAntigravityShared &&
+                            route.protocol !== sharedWireProtocol
+                          }
+                          activeWireProtocol={
+                            isAntigravityShared ? sharedWireProtocol : undefined
+                          }
                           expanded={expandedRouteId === route.binding_id}
                           busy={busy || saving}
                           testing={testingId === route.binding_id}

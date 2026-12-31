@@ -1326,9 +1326,9 @@ async fn set_antigravity_wire_protocol(
     let protocol = parse_protocol(&protocol)?;
     agent::set_antigravity_wire_protocol(&mut cfg, kind, env, protocol)
         .map_err(|error| error.to_string())?;
-    save_config(&cfg)?;
     state.proxy.reload(&cfg).await;
-    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let warnings = agent::reconcile_slot_connection(&mut cfg, kind, env, true);
+    save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
     let _ = app.emit("config-updated", &cfg);
     Ok(ConfigActionResponse {

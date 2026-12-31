@@ -263,6 +263,16 @@ export const messages = {
       "Antigravity 桌面端与 agy CLI 共享 ~/.gemini/config/config.json，共用单一线协议（最多 32 个启用模型）。",
     antigravityLimitWarn: (count: number) =>
       `当前合并启用 ${count} 个模型，超出官方 32 个上限；仅前 32 个会写入 config.json。`,
+    antigravityWireMismatchAll: (wire: string, mismatched: number) =>
+      `当前共享线协议为 ${wire}，已有 ${mismatched} 条其他协议路由未生效，暂无法接入本地转发。`,
+    antigravityWireMismatchPartial: (wire: string, mismatched: number) =>
+      `另有 ${mismatched} 条非 ${wire} 协议路由不会写入当前共享配置。`,
+    antigravitySwitchWire: (targetWire: string) => `切换为 ${targetWire}`,
+    wireMismatchBadge: "未生效",
+    wireMismatchTooltip: (routeProto: string, wire: string) =>
+      `该路由使用 ${routeProto} 协议，与当前共享线协议（${wire}）不匹配，不会写入 config.json。`,
+    pickerWireHint: (wire: string) => `当前共享线协议：${wire}`,
+    pickerWireIncompatible: (wire: string) => `不支持 ${wire}`,
     tabProxy: "本地转发",
     tabSync: "Gist 云同步",
     tabGeneral: "通用与更新",
@@ -651,6 +661,16 @@ export const messages = {
       "Antigravity desktop and agy CLI share ~/.gemini/config/config.json with one wire protocol (up to 32 enabled models).",
     antigravityLimitWarn: (count: number) =>
       `${count} enabled models exceed the 32-model limit; only the first 32 will be written to config.json.`,
+    antigravityWireMismatchAll: (wire: string, mismatched: number) =>
+      `Shared wire protocol is ${wire}. ${mismatched} route(s) use another protocol and are inactive, so forwarding cannot connect yet.`,
+    antigravityWireMismatchPartial: (wire: string, mismatched: number) =>
+      `${mismatched} other route(s) do not use ${wire} and will not be written to the shared config.`,
+    antigravitySwitchWire: (targetWire: string) => `Switch to ${targetWire}`,
+    wireMismatchBadge: "Inactive",
+    wireMismatchTooltip: (routeProto: string, wire: string) =>
+      `This route uses ${routeProto}, which does not match the active shared wire protocol (${wire}), so it is excluded from config.json.`,
+    pickerWireHint: (wire: string) => `Shared wire protocol: ${wire}`,
+    pickerWireIncompatible: (wire: string) => `No ${wire}`,
     tabProxy: "Forwarding",
     tabSync: "Gist Sync",
     tabGeneral: "General & Updates",

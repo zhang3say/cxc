@@ -789,15 +789,43 @@ export function expandSlotRoutes(
   return out;
 }
 
+/** 解析 Antigravity / `agy` 共享槽位的当前线协议（与 Rust `resolve_antigravity_wire_protocol` 规则一致）。 */
+export function resolveAntigravityWireProtocol(
+  config: Config,
+  env: Env,
+): Protocol {
+  const agSlot = slotOf(config, "antigravity", env);
+  const agySlot = slotOf(config, "agy", env);
+  const explicit =
+    agSlot?.antigravity_wire_protocol ?? agySlot?.antigravity_wire_protocol;
+  if (explicit === "chat_completions" || explicit === "genai") {
+    return explicit;
+  }
+  const slotDefaultProtocol = (slot?: AgentSlot): Protocol | undefined => {
+    if (!slot) return undefined;
+    const def = slot.default_binding_id
+      ? slot.bindings.find((b) => b.id === slot.default_binding_id && b.enabled)
+      : undefined;
+    if (def) return def.protocol;
+    const firstEnabled = slot.bindings.find((b) => b.enabled);
+    if (firstEnabled) return firstEnabled.protocol;
+    const firstSupplier = slot.supplier_bindings?.find((b) => b.enabled);
+    return firstSupplier?.protocol;
+  };
+  const fallback = slotDefaultProtocol(agSlot) ?? slotDefaultProtocol(agySlot);
+  return fallback === "genai" ? "genai" : "chat_completions";
+}
+
 /** 槽位当前默认模型的别名（兼容单模型与整站展开路由）。 */
 export function defaultRouteAlias(
   config: Config,
   kind: AgentKind,
   env: Env,
+  filterProtocol?: Protocol,
 ): string | undefined {
   const slot = slotOf(config, kind, env);
   if (!slot) return undefined;
-  const routes = expandSlotRoutes(config, kind, env);
+  const routes = expandSlotRoutes(config, kind, env, filterProtocol);
   if (routes.length === 0) return undefined;
   if (slot.default_binding_id) {
     const matched = routes.find((r) => r.binding_id === slot.default_binding_id);

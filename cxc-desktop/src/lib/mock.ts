@@ -35,6 +35,7 @@ import {
   effectiveKey,
   expandSlotRoutes,
   maskToken,
+  resolveAntigravityWireProtocol,
   validateAlias,
 } from "./types";
 
@@ -751,8 +752,21 @@ export async function mockInvoke<T>(
       const kind = agentKey(payload.agent as string);
       const env = envKey(payload.env as string);
       const slot = config.agents[kind]?.[env];
-      const expanded = expandSlotRoutes(config, kind, env);
+      const isShared = kind === "antigravity" || kind === "agy";
+      const wire = isShared
+        ? resolveAntigravityWireProtocol(config, env)
+        : undefined;
+      const expanded = expandSlotRoutes(config, kind, env, wire);
       if (!slot || expanded.length === 0) {
+        if (isShared && wire) {
+          const allRoutes = expandSlotRoutes(config, kind, env);
+          if (allRoutes.length > 0) {
+            const label = wire === "genai" ? "Google GenAI" : "OpenAI Chat";
+            throw new Error(
+              `当前共享线协议（${label}）下没有匹配的模型路由（已有 ${allRoutes.length} 条其他协议路由），请切换共享线协议或添加支持 ${label} 的模型`,
+            );
+          }
+        }
         throw new Error("没有已启用的模型绑定，请先添加并启用至少一条模型");
       }
       slot.connected = true;
@@ -777,8 +791,21 @@ export async function mockInvoke<T>(
       const kind = agentKey(payload.agent as string);
       const env = envKey(payload.env as string);
       const slot = config.agents[kind]?.[env];
-      const enabled = expandSlotRoutes(config, kind, env);
+      const isShared = kind === "antigravity" || kind === "agy";
+      const wire = isShared
+        ? resolveAntigravityWireProtocol(config, env)
+        : undefined;
+      const enabled = expandSlotRoutes(config, kind, env, wire);
       if (!slot || enabled.length === 0) {
+        if (isShared && wire) {
+          const allRoutes = expandSlotRoutes(config, kind, env);
+          if (allRoutes.length > 0) {
+            const label = wire === "genai" ? "Google GenAI" : "OpenAI Chat";
+            throw new Error(
+              `当前共享线协议（${label}）下没有匹配的模型路由（已有 ${allRoutes.length} 条其他协议路由），请切换共享线协议或添加支持 ${label} 的模型`,
+            );
+          }
+        }
         throw new Error("没有已启用的模型绑定，请先添加并启用至少一条模型");
       }
       const def =
@@ -1655,6 +1682,11 @@ export async function mockInvoke<T>(
       const agent = agentKey(payload.agent as string);
       const env = envKey(payload.env as string);
       const protocol = payload.protocol as Protocol;
+      const compatible = new Set(
+        config.suppliers
+          .filter((s) => s.protocols.includes(protocol))
+          .map((s) => s.id),
+      );
       const slot = config.agents[agent]?.[env] ?? {
         connected: false,
         bindings: [],
@@ -1664,8 +1696,37 @@ export async function mockInvoke<T>(
       const partner: AgentKind = agent === "antigravity" ? "agy" : "antigravity";
       const partnerSlot = config.agents[partner]?.[env];
       if (partnerSlot) partnerSlot.antigravity_wire_protocol = protocol;
+
+      const warnings: string[] = [];
+      for (const target of [agent, partner]) {
+        const s = config.agents[target]?.[env];
+        if (!s) continue;
+        for (const sb of s.supplier_bindings ?? []) {
+          if (compatible.has(sb.supplier_id)) sb.protocol = protocol;
+        }
+        for (const b of s.bindings) {
+          if (compatible.has(b.supplier_id)) b.protocol = protocol;
+        }
+        const matched = expandSlotRoutes(config, target, env, protocol);
+        if (matched.length > 0) {
+          if (target === agent) s.connected = true;
+          mockDriftedKeys.delete(`${target}:${env}`);
+        } else {
+          const allRoutes = expandSlotRoutes(config, target, env);
+          if (s.connected) {
+            s.connected = false;
+            mockDriftedKeys.delete(`${target}:${env}`);
+          }
+          if (target === agent && allRoutes.length > 0) {
+            const label = protocol === "genai" ? "Google GenAI" : "OpenAI Chat";
+            warnings.push(
+              `${target === "antigravity" ? "Antigravity" : "Antigravity CLI"}（${env}）当前共享线协议为 ${label}，已有 ${allRoutes.length} 条其他协议路由未生效，暂未接入；请切换共享线协议或选择支持 ${label} 的模型`,
+            );
+          }
+        }
+      }
       save(config);
-      return { config: clone(config), warnings: [] } as T;
+      return { config: clone(config), warnings } as T;
     }
 
     case "rewrite_agent": {

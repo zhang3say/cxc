@@ -126,7 +126,12 @@ export default function App() {
 
   const showToast = useCallback((message: string, kind: ToastKind = "info") => {
     const id = Date.now() + Math.random();
-    setToasts((current) => [...current, { id, message, kind }]);
+    setToasts((current) => [
+      ...current.filter(
+        (toast) => !(toast.kind === kind && toast.message === message),
+      ),
+      { id, message, kind },
+    ]);
     window.setTimeout(() => {
       setToasts((current) => current.filter((toast) => toast.id !== id));
     }, 4500);
