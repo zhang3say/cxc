@@ -2,6 +2,7 @@ import type {
   AgentConfig,
   AgentConfigInput,
   AgentKind,
+  AgentSlotOptionsInput,
   AgentUsageSnapshot,
   ApplyPreview,
   ClaudeModels,
@@ -14,6 +15,7 @@ import type {
   ProbeReport,
   Protocol,
   ProxyStatusSnapshot,
+  RouteOverrideInput,
   Supplier,
   SupplierBinding,
   SupplierBindingInput,
@@ -1086,6 +1088,7 @@ export async function mockInvoke<T>(
         slot.default_binding_id = built.id;
       }
       config.agents[agent] = { ...config.agents[agent], [env]: slot };
+      if (built.enabled) slot.connected = true;
       save(config);
       return { config: clone(config), warnings: [] } as T;
     }
@@ -1116,6 +1119,9 @@ export async function mockInvoke<T>(
       if (!slot) throw new Error("绑定不存在");
       slot.bindings = slot.bindings.filter((item) => item.id !== bindingId);
       reconcileDefault(slot);
+      if (expandSlotRoutes(config, agent, env).length === 0) {
+        slot.connected = false;
+      }
       save(config);
       return { config: clone(config), warnings: [] } as T;
     }
@@ -1325,6 +1331,11 @@ export async function mockInvoke<T>(
           : null;
       }
       reconcileDefault(slot);
+      if (routes.length > 0 && enabled) {
+        slot.connected = true;
+      } else if (routes.length === 0) {
+        slot.connected = false;
+      }
       save(config);
       return { config: clone(config), warnings: [] } as T;
     }
@@ -1368,6 +1379,12 @@ export async function mockInvoke<T>(
       slot.supplier_bindings = sbList;
       config.agents[agent] = { ...config.agents[agent], [env]: slot };
       reconcileDefault(slot);
+      const nextRoutes = expandSlotRoutes(config, agent, env);
+      if (nextRoutes.length > 0 && enabled) {
+        slot.connected = true;
+      } else if (nextRoutes.length === 0) {
+        slot.connected = false;
+      }
       save(config);
       return { config: clone(config), warnings: [] } as T;
     }
@@ -1420,6 +1437,202 @@ export async function mockInvoke<T>(
       slot.supplier_bindings = sbList;
       config.agents[agent] = { ...config.agents[agent], [env]: slot };
       reconcileDefault(slot);
+      const nextRoutes = expandSlotRoutes(config, agent, env);
+      if (nextRoutes.length > 0 && enabled) {
+        slot.connected = true;
+      } else if (nextRoutes.length === 0) {
+        slot.connected = false;
+      }
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "upsert_route_override": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const input = payload.input as RouteOverrideInput;
+      const supplier = supplierOf(config, input.supplier_id);
+      const caps = CAPABILITIES[agent];
+      const slot = config.agents[agent]?.[env] ?? {
+        connected: false,
+        bindings: [],
+        supplier_bindings: [],
+      };
+      const model = input.model.trim();
+      const defAlias = defaultAlias(supplier, model);
+      const currentRoutes = expandSlotRoutes(config, agent, env);
+      const currentExpanded = currentRoutes.find(
+        (r) => r.supplier_id === input.supplier_id && r.real_model === model,
+      );
+      const effectiveProto =
+        input.protocol ??
+        currentExpanded?.protocol ??
+        caps.protocols.find((p) => supplier.protocols.includes(p)) ??
+        caps.protocols[0];
+      const finalAlias = input.alias?.trim()
+        ? input.alias.trim()
+        : defAlias;
+      const aliasErr = validateAlias(finalAlias);
+      if (aliasErr) throw new Error(aliasErr);
+
+      const idx = slot.bindings.findIndex((b) => {
+        if (
+          input.binding_id &&
+          !input.binding_id.startsWith("supplier:") &&
+          b.id === input.binding_id
+        ) {
+          return true;
+        }
+        return (
+          b.supplier_id === input.supplier_id &&
+          b.model.trim() === model &&
+          (!b.alias.trim() || b.alias.trim() === defAlias)
+        );
+      });
+
+      if (idx >= 0) {
+        const cur = slot.bindings[idx];
+        slot.bindings[idx] = {
+          ...cur,
+          protocol: effectiveProto,
+          alias: finalAlias,
+          key_id: input.key_id || undefined,
+          enabled: true,
+          reasoning_effort: caps.reasoning_effort
+            ? input.reasoning_effort || undefined
+            : undefined,
+          supported_reasoning_efforts: caps.reasoning_effort
+            ? (input.supported_reasoning_efforts ?? cur.supported_reasoning_efforts)
+            : undefined,
+          context_length: caps.context_length
+            ? input.context_length?.trim() || undefined
+            : undefined,
+          compact_ratio: caps.compact_ratio ? input.compact_ratio : undefined,
+          claude_behaves_as:
+            agent === "claude" || agent === "claude_desktop"
+              ? input.claude_behaves_as?.trim() || undefined
+              : undefined,
+        };
+      } else {
+        const wasDefault =
+          slot.default_alias === (currentExpanded?.alias ?? defAlias) ||
+          (!slot.default_binding_id &&
+            !slot.default_alias &&
+            currentRoutes[0]?.supplier_id === input.supplier_id &&
+            currentRoutes[0]?.real_model === model);
+        const created: AgentConfig = {
+          id: `bind-${id().slice(0, 8)}`,
+          supplier_id: input.supplier_id,
+          key_id: input.key_id || undefined,
+          protocol: effectiveProto,
+          model,
+          alias: finalAlias,
+          enabled: true,
+          reasoning_effort: caps.reasoning_effort
+            ? input.reasoning_effort || undefined
+            : undefined,
+          supported_reasoning_efforts: caps.reasoning_effort
+            ? input.supported_reasoning_efforts
+            : undefined,
+          context_length: caps.context_length
+            ? input.context_length?.trim() || undefined
+            : undefined,
+          compact_ratio: caps.compact_ratio ? input.compact_ratio : undefined,
+          claude_behaves_as:
+            agent === "claude" || agent === "claude_desktop"
+              ? input.claude_behaves_as?.trim() || undefined
+              : undefined,
+        };
+        slot.bindings = [...slot.bindings, created];
+        if (wasDefault) {
+          slot.default_binding_id = created.id;
+          slot.default_alias = null;
+        }
+      }
+      config.agents[agent] = { ...config.agents[agent], [env]: slot };
+      reconcileDefault(slot);
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "reset_route_override": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const bindingId = String(payload.bindingId ?? "");
+      const slot = config.agents[agent]?.[env];
+      const binding = slot?.bindings.find((b) => b.id === bindingId);
+      if (!slot || !binding) throw new Error("绑定不存在");
+      const supplier = supplierOf(config, binding.supplier_id);
+      const defAlias = defaultAlias(supplier, binding.model);
+      const isCustom = binding.alias.trim() && binding.alias.trim() !== defAlias;
+      if (isCustom) {
+        binding.key_id = undefined;
+        binding.reasoning_effort = undefined;
+        binding.context_length = undefined;
+        binding.compact_ratio = undefined;
+        binding.claude_behaves_as = undefined;
+      } else {
+        const wasDefault = slot.default_binding_id === bindingId;
+        slot.bindings = slot.bindings.filter((b) => b.id !== bindingId);
+        const eligible = supplier.models
+          .filter((m) => m.enabled !== false && m.model.trim())
+          .map((m) => m.model.trim());
+        const sbList = slot.supplier_bindings ?? [];
+        const sb = sbList.find((item) => item.supplier_id === supplier.id);
+        if (sb) {
+          if (!sb.enabled) {
+            sb.enabled = true;
+            sb.excluded_models = eligible.filter((m) => m !== binding.model.trim());
+          } else {
+            sb.excluded_models = (sb.excluded_models ?? []).filter(
+              (m) => m !== binding.model.trim(),
+            );
+          }
+        } else {
+          sbList.push({
+            id: `sb-${id().slice(0, 8)}`,
+            supplier_id: supplier.id,
+            protocol: binding.protocol,
+            enabled: true,
+            excluded_models: eligible.filter((m) => m !== binding.model.trim()),
+          });
+        }
+        slot.supplier_bindings = sbList;
+        if (wasDefault) {
+          slot.default_binding_id = null;
+          slot.default_alias = defAlias;
+        }
+      }
+      reconcileDefault(slot);
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "update_agent_slot_options": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const input = payload.input as AgentSlotOptionsInput;
+      const caps = CAPABILITIES[agent];
+      const slot = config.agents[agent]?.[env] ?? {
+        connected: false,
+        bindings: [],
+      };
+      if (caps.plan_reasoning_effort) {
+        slot.plan_reasoning_effort = input.plan_reasoning_effort || undefined;
+      }
+      if (caps.claude_models) {
+        slot.claude_models = normalizeClaudeModels(input.claude_models);
+      }
+      if (caps.claude_effort_lock) {
+        slot.claude_lock_effort_env = input.claude_lock_effort_env || undefined;
+      }
+      if (caps.claude_auth_mode) {
+        slot.claude_auth_mode = input.claude_auth_mode || undefined;
+      }
+      if (caps.grok_web_search) {
+        slot.grok_web_search = normalizeWebSearch(input.grok_web_search);
+      }
+      config.agents[agent] = { ...config.agents[agent], [env]: slot };
       save(config);
       return { config: clone(config), warnings: [] } as T;
     }

@@ -23,6 +23,7 @@ import type {
   AgentConfig,
   AgentConfigInput,
   AgentKind,
+  AgentSlotOptionsInput,
   BulkTestProgress,
   Config,
   ConfigActionResponse,
@@ -33,9 +34,9 @@ import type {
   Protocol,
   ProxyStatusSnapshot,
   ReasoningProbeReport,
+  RouteOverrideInput,
   Supplier,
   SupplierBinding,
-  SupplierBindingInput,
   SupplierInput,
   SupplierModelDefaultsInput,
   SyncConfig,
@@ -48,6 +49,7 @@ import {
   DEFAULT_PROXY_PORT,
   PROTOCOL_LABELS,
   emptyAgents,
+  expandSlotRoutes,
 } from "@/lib/types";
 import { errorText } from "@/lib/utils";
 
@@ -618,31 +620,6 @@ export default function App() {
     }
   };
 
-  const editBinding = async (id: string, input: AgentConfigInput) => {
-    setSaving(true);
-    try {
-      const res = await api.editBinding(agent, env, id, input);
-      await applyActionResponse(res, t.bindingSaved);
-    } catch (error) {
-      showToast(errorText(error), "error");
-      throw error;
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const setDefaultBinding = async (binding: AgentConfig) => {
-    setSaving(true);
-    try {
-      const res = await api.setDefaultBinding(agent, env, binding.id);
-      await applyActionResponse(res, t.bindingDefaultUpdated);
-    } catch (error) {
-      showToast(errorText(error), "error");
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const setDefaultRouteAlias = async (alias: string) => {
     setSaving(true);
     try {
@@ -655,45 +632,11 @@ export default function App() {
     }
   };
 
-  const addSupplierBinding = async (input: SupplierBindingInput) => {
+  const upsertRouteOverride = async (input: RouteOverrideInput) => {
     setSaving(true);
     try {
-      const res = await api.addSupplierBinding(agent, env, input);
-      await applyActionResponse(res, t.supplierBindingSaved);
-    } catch (error) {
-      showToast(errorText(error), "error");
-      throw error;
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const editSupplierBinding = async (
-    id: string,
-    input: SupplierBindingInput,
-  ) => {
-    setSaving(true);
-    try {
-      const res = await api.editSupplierBinding(agent, env, id, input);
-      await applyActionResponse(res, t.supplierBindingSaved);
-    } catch (error) {
-      showToast(errorText(error), "error");
-      throw error;
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const toggleSupplierBindingEnabled = async (binding: SupplierBinding) => {
-    setSaving(true);
-    try {
-      const res = await api.setSupplierBindingEnabled(
-        agent,
-        env,
-        binding.id,
-        !binding.enabled,
-      );
-      await applyActionResponse(res, t.bindingEnabledUpdated);
+      const res = await api.upsertRouteOverride(agent, env, input);
+      await applyActionResponse(res, undefined);
     } catch (error) {
       showToast(errorText(error), "error");
     } finally {
@@ -701,32 +644,23 @@ export default function App() {
     }
   };
 
-  const deleteSupplierBinding = (binding: SupplierBinding) => {
-    const supplier = config?.suppliers.find(
-      (item) => item.id === binding.supplier_id,
-    );
-    const name = supplier?.name ?? binding.supplier_id;
-    setConfirm({
-      title: t.supplierBindingDeleteTitle,
-      description: t.supplierBindingDeleteConfirm(name),
-      confirmLabel: t.delete,
-      onConfirm: async () => {
-        const res = await api.deleteSupplierBinding(agent, env, binding.id);
-        await applyActionResponse(res, t.supplierBindingDeleted);
-      },
-    });
-  };
-
-  const toggleBindingEnabled = async (binding: AgentConfig) => {
+  const resetRouteOverride = async (bindingId: string) => {
     setSaving(true);
     try {
-      const res = await api.setBindingEnabled(
-        agent,
-        env,
-        binding.id,
-        !binding.enabled,
-      );
-      await applyActionResponse(res, t.bindingEnabledUpdated);
+      const res = await api.resetRouteOverride(agent, env, bindingId);
+      await applyActionResponse(res, t.overrideResetDone);
+    } catch (error) {
+      showToast(errorText(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateAgentSlotOptions = async (input: AgentSlotOptionsInput) => {
+    setSaving(true);
+    try {
+      const res = await api.updateAgentSlotOptions(agent, env, input);
+      await applyActionResponse(res, undefined);
     } catch (error) {
       showToast(errorText(error), "error");
     } finally {
@@ -749,6 +683,34 @@ export default function App() {
         enabled,
       );
       await applyActionResponse(res, undefined);
+
+      // 首次启用未探测过推理档位的模型时，后台静默探测一次以对齐体验。
+      if (enabled && CAPABILITIES[agent].reasoning_effort) {
+        const modelEntry = res.config.suppliers
+          .find((item) => item.id === supplierId)
+          ?.models.find((item) => item.model === model.trim());
+        if (modelEntry && modelEntry.reasoning_efforts === undefined) {
+          const matchedRoute = expandSlotRoutes(res.config, agent, env).find(
+            (r) => r.supplier_id === supplierId && r.real_model === model.trim(),
+          );
+          if (matchedRoute) {
+            void api
+              .probeModelReasoning(
+                supplierId,
+                model.trim(),
+                matchedRoute.protocol,
+                matchedRoute.key_id,
+              )
+              .then(async (probeRes) => {
+                await applyActionResponse(
+                  { config: probeRes.config, warnings: probeRes.warnings },
+                  undefined,
+                );
+              })
+              .catch(() => {});
+          }
+        }
+      }
     } catch (error) {
       showToast(errorText(error), "error");
     } finally {
@@ -1023,21 +985,29 @@ export default function App() {
           env={env}
           search={search}
           onSelect={selectAgent}
+          onRedetect={reload}
           t={t}
           busy={saving}
           onAdd={addBinding}
-          onEdit={editBinding}
           onDelete={deleteBinding}
-          onSetDefault={setDefaultBinding}
+          onSetDefault={async (binding) => {
+            setSaving(true);
+            try {
+              const res = await api.setDefaultBinding(agent, env, binding.id);
+              await applyActionResponse(res, t.bindingDefaultUpdated);
+            } catch (error) {
+              showToast(errorText(error), "error");
+            } finally {
+              setSaving(false);
+            }
+          }}
           onSetDefaultAlias={setDefaultRouteAlias}
-          onToggleEnabled={toggleBindingEnabled}
-          onAddSupplierBinding={addSupplierBinding}
-          onEditSupplierBinding={editSupplierBinding}
-          onDeleteSupplierBinding={deleteSupplierBinding}
-          onToggleSupplierBindingEnabled={toggleSupplierBindingEnabled}
           onToggleAgentModel={toggleAgentModel}
           onSetAgentSupplierModels={setAgentSupplierModels}
           onSetAgentAllModels={setAgentAllModels}
+          onUpsertRouteOverride={upsertRouteOverride}
+          onResetRouteOverride={resetRouteOverride}
+          onUpdateSlotOptions={updateAgentSlotOptions}
           onSetWireProtocol={setAntigravityWireProtocol}
           onConnect={connectCurrentAgent}
           onRewrite={rewriteCurrentAgent}

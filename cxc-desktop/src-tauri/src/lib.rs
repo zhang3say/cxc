@@ -1,4 +1,7 @@
-use cxc_core::agent::{self, AgentConfigInput, AgentKind, SupplierBindingInput};
+use cxc_core::agent::{
+    self, AgentConfigInput, AgentKind, AgentSlotOptionsInput, RouteOverrideInput,
+    SupplierBindingInput,
+};
 use cxc_core::config::{self, Config, Env};
 use cxc_core::connectivity::{self, ModelTestOutcome, ModelTestResult, ReasoningProbeReport};
 use cxc_core::detect::{self, DetectedAgent};
@@ -921,11 +924,12 @@ async fn add_binding(
     let mut cfg = load_config()?;
     let kind = parse_agent(&agent)?;
     let env = Env::parse(&env);
+    let auto_connect = input.enabled.unwrap_or(true);
     agent::add_binding(&mut cfg, kind, env, input, set_default)
         .map_err(|error| error.to_string())?;
-    save_config(&cfg)?;
     state.proxy.reload(&cfg).await;
-    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let warnings = agent::reconcile_slot_connection(&mut cfg, kind, env, auto_connect);
+    save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
     let _ = app.emit("config-updated", &cfg);
     Ok(ConfigActionResponse {
@@ -972,9 +976,9 @@ async fn delete_binding(
     let kind = parse_agent(&agent)?;
     let env = Env::parse(&env);
     agent::delete_binding(&mut cfg, kind, env, &id).map_err(|error| error.to_string())?;
-    save_config(&cfg)?;
     state.proxy.reload(&cfg).await;
-    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let warnings = agent::reconcile_slot_connection(&mut cfg, kind, env, false);
+    save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
     let _ = app.emit("config-updated", &cfg);
     Ok(ConfigActionResponse {
@@ -1132,6 +1136,79 @@ async fn set_supplier_binding_enabled(
 }
 
 #[tauri::command]
+async fn upsert_route_override(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: String,
+    env: String,
+    input: RouteOverrideInput,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    agent::upsert_route_override(&mut cfg, kind, env, input).map_err(|error| error.to_string())?;
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
+}
+
+#[tauri::command]
+async fn reset_route_override(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: String,
+    env: String,
+    binding_id: String,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    agent::reset_route_override(&mut cfg, kind, env, &binding_id)
+        .map_err(|error| error.to_string())?;
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
+}
+
+#[tauri::command]
+async fn update_agent_slot_options(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: String,
+    env: String,
+    input: AgentSlotOptionsInput,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    agent::update_slot_options(&mut cfg, kind, env, input).map_err(|error| error.to_string())?;
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
+}
+
+#[tauri::command]
 async fn toggle_agent_model(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
@@ -1147,9 +1224,9 @@ async fn toggle_agent_model(
     let env = Env::parse(&env);
     agent::toggle_agent_model(&mut cfg, kind, env, &supplier_id, &model, enabled)
         .map_err(|error| error.to_string())?;
-    save_config(&cfg)?;
     state.proxy.reload(&cfg).await;
-    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let warnings = agent::reconcile_slot_connection(&mut cfg, kind, env, enabled);
+    save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
     let _ = app.emit("config-updated", &cfg);
     Ok(ConfigActionResponse {
@@ -1173,9 +1250,9 @@ async fn set_agent_supplier_models(
     let env = Env::parse(&env);
     agent::set_agent_supplier_models(&mut cfg, kind, env, &supplier_id, enabled)
         .map_err(|error| error.to_string())?;
-    save_config(&cfg)?;
     state.proxy.reload(&cfg).await;
-    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let warnings = agent::reconcile_slot_connection(&mut cfg, kind, env, enabled);
+    save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
     let _ = app.emit("config-updated", &cfg);
     Ok(ConfigActionResponse {
@@ -1197,9 +1274,9 @@ async fn set_agent_all_models(
     let kind = parse_agent(&agent)?;
     let env = Env::parse(&env);
     agent::set_agent_all_models(&mut cfg, kind, env, enabled).map_err(|error| error.to_string())?;
-    save_config(&cfg)?;
     state.proxy.reload(&cfg).await;
-    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let warnings = agent::reconcile_slot_connection(&mut cfg, kind, env, enabled);
+    save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
     let _ = app.emit("config-updated", &cfg);
     Ok(ConfigActionResponse {
@@ -1223,9 +1300,9 @@ async fn set_binding_enabled(
     let env = Env::parse(&env);
     agent::set_binding_enabled(&mut cfg, kind, env, &id, enabled)
         .map_err(|error| error.to_string())?;
-    save_config(&cfg)?;
     state.proxy.reload(&cfg).await;
-    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let warnings = agent::reconcile_slot_connection(&mut cfg, kind, env, enabled);
+    save_config(&cfg)?;
     let _ = update_tray_menu_with_config(&app, &cfg);
     let _ = app.emit("config-updated", &cfg);
     Ok(ConfigActionResponse {
@@ -1789,6 +1866,9 @@ pub fn run() {
             toggle_agent_model,
             set_agent_supplier_models,
             set_agent_all_models,
+            upsert_route_override,
+            reset_route_override,
+            update_agent_slot_options,
             set_antigravity_wire_protocol,
             connect_agent,
             rewrite_agent,

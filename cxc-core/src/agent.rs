@@ -563,10 +563,62 @@ pub struct AgentSlot {
     /// 仅 Antigravity / agy 槽位使用：限制为 `ChatCompletions` 或 `Genai`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_wire_protocol: Option<Protocol>,
+    /// 槽位级 Agent 专属配置（向后兼容 v6，优先级高于历史路由级字段）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_models: Option<ClaudeModels>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_lock_effort_env: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_auth_mode: Option<ClaudeAuthMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok_web_search: Option<GrokWebSearch>,
     #[serde(default)]
     pub bindings: Vec<AgentConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supplier_bindings: Vec<SupplierBinding>,
+}
+
+/// 槽位级 Agent 专属参数输入。
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct AgentSlotOptionsInput {
+    #[serde(default)]
+    pub plan_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub claude_models: Option<ClaudeModels>,
+    #[serde(default)]
+    pub claude_lock_effort_env: Option<bool>,
+    #[serde(default)]
+    pub claude_auth_mode: Option<ClaudeAuthMode>,
+    #[serde(default)]
+    pub grok_web_search: Option<GrokWebSearch>,
+}
+
+/// 行内单路由原子覆写输入。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RouteOverrideInput {
+    /// 已有单模型绑定时传其 id；整站展开路由时传 `None`（按 `supplier_id` + `model` 定位）。
+    #[serde(default)]
+    pub binding_id: Option<String>,
+    pub supplier_id: String,
+    pub model: String,
+    #[serde(default)]
+    pub protocol: Option<Protocol>,
+    #[serde(default)]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub key_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub supported_reasoning_efforts: Option<Vec<String>>,
+    #[serde(default)]
+    pub context_length: Option<String>,
+    #[serde(default)]
+    pub compact_ratio: Option<u8>,
+    #[serde(default)]
+    pub claude_behaves_as: Option<String>,
 }
 
 impl AgentSlot {
@@ -1362,6 +1414,397 @@ pub fn set_agent_all_models(
 
     reconcile_slot_default(cfg, kind, env);
     Ok(())
+}
+
+/// 更新槽位级 Agent 专属配置（仅写入该 Agent 能力集支持的字段）。
+pub fn update_slot_options(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    input: AgentSlotOptionsInput,
+) -> Result<(), AgentError> {
+    let caps = kind.capabilities();
+    let slot = cfg.agent_mut(kind).slot_mut(env);
+    if caps.plan_reasoning_effort {
+        slot.plan_reasoning_effort =
+            trimmed_level(input.plan_reasoning_effort.as_deref()).map(str::to_string);
+    }
+    if caps.claude_models {
+        slot.claude_models = input.claude_models.and_then(ClaudeModels::normalize);
+    }
+    if caps.claude_effort_lock {
+        slot.claude_lock_effort_env = input.claude_lock_effort_env.filter(|locked| *locked);
+    }
+    if caps.claude_auth_mode {
+        slot.claude_auth_mode = input.claude_auth_mode;
+    }
+    if caps.grok_web_search {
+        slot.grok_web_search = input.grok_web_search.and_then(GrokWebSearch::normalize);
+    }
+    Ok(())
+}
+
+/// 原子创建或更新一条路由的参数覆写。
+/// - 已有单模型 `AgentConfig` 时原地更新；
+/// - 来自整站绑定展开的路由则新建覆写型 `AgentConfig` 并保持默认模型不跳变。
+pub fn upsert_route_override(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    input: RouteOverrideInput,
+) -> Result<AgentConfig, AgentError> {
+    let model = input.model.trim().to_string();
+    if model.is_empty() {
+        return Err(AgentError::EmptyModel);
+    }
+    let supplier = cfg
+        .supplier(&input.supplier_id)
+        .ok_or_else(|| AgentError::SupplierNotFound(input.supplier_id.clone()))?
+        .clone();
+    let def_alias = default_alias(&supplier, &model);
+    let current_routes = expand_slot_routes(cfg, kind, env, None);
+    let current_expanded = current_routes
+        .iter()
+        .find(|r| r.supplier_id == input.supplier_id && r.real_model == model);
+
+    let effective_proto = input
+        .protocol
+        .or_else(|| current_expanded.map(|r| r.protocol))
+        .or_else(|| preferred_compatible_protocol(cfg, kind, env, &supplier))
+        .ok_or_else(|| AgentError::UnsupportedProtocol {
+            agent: kind.display_name(),
+            protocol: kind.preferred_protocol().as_str(),
+        })?;
+    validate_protocol(kind, &supplier, effective_proto)?;
+
+    let cleaned_key_id = normalize_optional(input.key_id);
+    if let Some(ref kid) = cleaned_key_id
+        && supplier.key(kid).is_none()
+    {
+        return Err(AgentError::KeyNotFound(kid.clone()));
+    }
+
+    let caps = kind.capabilities();
+    let reasoning_effort = if caps.reasoning_effort {
+        trimmed_level(input.reasoning_effort.as_deref()).map(str::to_string)
+    } else {
+        None
+    };
+    let supported_reasoning_efforts = if caps.reasoning_effort {
+        input
+            .supported_reasoning_efforts
+            .map(|levels| normalize_reasoning_efforts(&levels))
+    } else {
+        None
+    };
+    let context_length = if caps.context_length {
+        input
+            .context_length
+            .as_deref()
+            .and_then(canonical_context_length)
+            .filter(|len| {
+                !matches!(kind, AgentKind::Claude | AgentKind::ClaudeDesktop) || len == "1m"
+            })
+    } else {
+        None
+    };
+    let compact_ratio = if caps.compact_ratio {
+        input
+            .compact_ratio
+            .filter(|ratio| (70..=100).contains(ratio))
+    } else {
+        None
+    };
+    let claude_behaves_as = if matches!(kind, AgentKind::Claude | AgentKind::ClaudeDesktop) {
+        normalize_optional(input.claude_behaves_as)
+    } else {
+        None
+    };
+
+    let desired_alias = match input
+        .alias
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    {
+        Some(raw) => validate_alias(raw)?,
+        None => String::new(),
+    };
+
+    let existing_index = cfg.agent(kind).get(env).and_then(|slot| {
+        if let Some(ref bid) = input.binding_id
+            && !bid.starts_with("supplier:")
+            && let Some(idx) = slot.bindings.iter().position(|b| b.id == *bid)
+        {
+            return Some(idx);
+        }
+        slot.bindings.iter().position(|b| {
+            b.supplier_id == input.supplier_id
+                && b.model.trim() == model
+                && (b.alias.trim().is_empty() || b.alias.trim() == def_alias)
+        })
+    });
+
+    if let Some(idx) = existing_index {
+        let current_id = cfg.agent(kind).get(env).unwrap().bindings[idx].id.clone();
+        let final_alias = if desired_alias.is_empty() {
+            let cur = cfg.agent(kind).get(env).unwrap().bindings[idx]
+                .alias
+                .clone();
+            if cur.trim().is_empty() {
+                def_alias.clone()
+            } else {
+                cur
+            }
+        } else {
+            desired_alias
+        };
+        if let Some(slot) = cfg.agent(kind).get(env) {
+            let conflict = slot
+                .bindings
+                .iter()
+                .any(|b| b.enabled && b.id != current_id && b.alias.trim() == final_alias);
+            if conflict {
+                return Err(AgentError::DuplicateAlias(final_alias));
+            }
+        }
+        let slot = cfg.agent_mut(kind).slot_mut(env);
+        let binding = &mut slot.bindings[idx];
+        binding.protocol = effective_proto;
+        binding.alias = final_alias;
+        binding.key_id = cleaned_key_id;
+        binding.enabled = true;
+        binding.reasoning_effort = reasoning_effort;
+        if let Some(efforts) = supported_reasoning_efforts {
+            binding.supported_reasoning_efforts = Some(efforts);
+        }
+        binding.context_length = context_length;
+        binding.compact_ratio = compact_ratio;
+        binding.claude_behaves_as = claude_behaves_as;
+        let updated = binding.clone();
+        reconcile_slot_default(cfg, kind, env);
+        return Ok(updated);
+    }
+
+    let final_alias = if desired_alias.is_empty() {
+        def_alias.clone()
+    } else {
+        desired_alias
+    };
+    if let Some(slot) = cfg.agent(kind).get(env) {
+        let conflict = slot
+            .bindings
+            .iter()
+            .any(|b| b.enabled && b.alias.trim() == final_alias);
+        if conflict {
+            return Err(AgentError::DuplicateAlias(final_alias));
+        }
+    }
+
+    let was_default = cfg.agent(kind).get(env).is_some_and(|slot| {
+        if let Some(alias) = slot.default_alias.as_deref() {
+            alias == current_expanded.map_or(def_alias.as_str(), |r| r.alias.as_str())
+        } else {
+            slot.default_binding_id.is_none()
+                && current_routes
+                    .first()
+                    .is_some_and(|r| r.supplier_id == input.supplier_id && r.real_model == model)
+        }
+    });
+
+    let created = AgentConfig {
+        id: new_id(),
+        supplier_id: input.supplier_id,
+        key_id: cleaned_key_id,
+        protocol: effective_proto,
+        model,
+        alias: final_alias,
+        enabled: true,
+        reasoning_effort,
+        supported_reasoning_efforts,
+        plan_reasoning_effort: None,
+        context_length,
+        compact_ratio,
+        claude_models: None,
+        claude_lock_effort_env: None,
+        claude_auth_mode: None,
+        claude_behaves_as,
+        grok_web_search: None,
+    };
+
+    let slot = cfg.agent_mut(kind).slot_mut(env);
+    slot.bindings.push(created.clone());
+    if was_default {
+        slot.default_binding_id = Some(created.id.clone());
+        slot.default_alias = None;
+    }
+    reconcile_slot_default(cfg, kind, env);
+    Ok(created)
+}
+
+/// 恢复单模型路由为跟随中转站默认参数。
+/// - 默认别名覆写：移除覆写型 `AgentConfig` 并确保对应 `SupplierBinding` 暴露该模型；
+/// - 自定义别名路由：保留该路由与别名，仅清空独立参数覆写字段。
+pub fn reset_route_override(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    binding_id: &str,
+) -> Result<(), AgentError> {
+    let (supplier_id, model, alias, proto, was_default) = {
+        let slot = cfg.agent(kind).get(env).ok_or(AgentError::NotConfigured)?;
+        let binding = slot
+            .binding(binding_id)
+            .ok_or_else(|| AgentError::BindingNotFound(binding_id.to_string()))?;
+        let was_default = slot.default_binding_id.as_deref() == Some(binding_id);
+        (
+            binding.supplier_id.clone(),
+            binding.model.trim().to_string(),
+            binding.alias.trim().to_string(),
+            binding.protocol,
+            was_default,
+        )
+    };
+
+    let supplier = cfg
+        .supplier(&supplier_id)
+        .ok_or_else(|| AgentError::SupplierNotFound(supplier_id.clone()))?
+        .clone();
+    let def_alias = default_alias(&supplier, &model);
+    let is_custom = !alias.is_empty() && alias != def_alias;
+
+    if is_custom {
+        let slot = cfg.agent_mut(kind).slot_mut(env);
+        let binding = slot
+            .binding_mut(binding_id)
+            .ok_or_else(|| AgentError::BindingNotFound(binding_id.to_string()))?;
+        binding.key_id = None;
+        binding.reasoning_effort = None;
+        binding.context_length = None;
+        binding.compact_ratio = None;
+        binding.claude_behaves_as = None;
+        reconcile_slot_default(cfg, kind, env);
+        return Ok(());
+    }
+
+    let eligible = eligible_supplier_models(&supplier);
+    let slot = cfg.agent_mut(kind).slot_mut(env);
+    slot.bindings.retain(|b| b.id != binding_id);
+
+    if let Some(sb) = slot
+        .supplier_bindings
+        .iter_mut()
+        .find(|sb| sb.supplier_id == supplier_id)
+    {
+        if !sb.enabled {
+            sb.enabled = true;
+            sb.excluded_models = eligible.into_iter().filter(|m| m != &model).collect();
+        } else {
+            sb.excluded_models.retain(|m| m != &model);
+        }
+    } else {
+        let excluded_models = eligible.into_iter().filter(|m| m != &model).collect();
+        slot.supplier_bindings.push(SupplierBinding {
+            id: new_id(),
+            supplier_id,
+            key_id: None,
+            protocol: proto,
+            enabled: true,
+            reasoning_effort: None,
+            plan_reasoning_effort: None,
+            context_length: None,
+            compact_ratio: None,
+            claude_models: None,
+            claude_lock_effort_env: None,
+            claude_auth_mode: None,
+            claude_behaves_as: None,
+            grok_web_search: None,
+            excluded_models,
+        });
+    }
+
+    if was_default {
+        slot.default_binding_id = None;
+        slot.default_alias = Some(def_alias);
+    }
+    reconcile_slot_default(cfg, kind, env);
+    Ok(())
+}
+
+/// 方案 C 全自动无感接管协调器：
+/// - `has_routes && connected`：自动重写已接入配置文件；
+/// - `has_routes && !connected && auto_connect`：自动调用 `connect_agent` 接入（失败时保持 `connected = false` 并返回告警）；
+/// - `!has_routes && connected`：自动调用 `disconnect_agent` 精准还原原配置；
+/// - 其余情况无操作。
+pub fn reconcile_slot_connection(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    auto_connect: bool,
+) -> Vec<String> {
+    let adapter = crate::target::adapter_for(kind);
+    let mut warnings =
+        reconcile_slot_connection_with_adapter(cfg, kind, env, auto_connect, adapter.as_ref());
+    if matches!(kind, AgentKind::Antigravity | AgentKind::Agy) {
+        let partner = if kind == AgentKind::Antigravity {
+            AgentKind::Agy
+        } else {
+            AgentKind::Antigravity
+        };
+        let partner_adapter = crate::target::adapter_for(partner);
+        if let Some(warning) =
+            sync_connected_slot_with_adapter(cfg, partner, env, partner_adapter.as_ref())
+        {
+            warnings.push(warning);
+        }
+    }
+    warnings
+}
+
+pub fn reconcile_slot_connection_with_adapter(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    auto_connect: bool,
+    adapter: &dyn AgentAdapter,
+) -> Vec<String> {
+    let connected = cfg.agent(kind).get(env).is_some_and(|slot| slot.connected);
+    let has_routes = if matches!(kind, AgentKind::Antigravity | AgentKind::Agy) {
+        let wire = crate::proxy::route_table::resolve_antigravity_wire_protocol(cfg, env);
+        !expand_slot_routes(cfg, kind, env, Some(wire)).is_empty()
+    } else {
+        !expand_slot_routes(cfg, kind, env, None).is_empty()
+    };
+
+    if has_routes && connected {
+        return sync_connected_slot_with_adapter(cfg, kind, env, adapter)
+            .into_iter()
+            .collect();
+    }
+
+    if has_routes && !connected && auto_connect {
+        if let Err(error) = connect_agent(cfg, kind, env, adapter) {
+            return vec![format!(
+                "{}（{}）自动接入本地转发失败：{error}",
+                kind.display_name(),
+                env.label()
+            )];
+        }
+        return Vec::new();
+    }
+
+    if !has_routes && connected {
+        if let Err(error) = disconnect_agent(cfg, kind, env, adapter) {
+            return vec![format!(
+                "{}（{}）自动还原配置文件失败：{error}",
+                kind.display_name(),
+                env.label()
+            )];
+        }
+        return Vec::new();
+    }
+
+    Vec::new()
 }
 
 fn reconcile_slot_default(cfg: &mut Config, kind: AgentKind, env: Env) {
@@ -2971,5 +3414,253 @@ mod tests {
         // 全部隐藏 -> 0 条路由
         set_agent_all_models(&mut cfg, AgentKind::Codex, Env::Wsl, false).unwrap();
         assert!(expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None).is_empty());
+    }
+
+    struct StubAdapter {
+        fail_apply: bool,
+        applied: std::cell::Cell<usize>,
+        disconnected: std::cell::Cell<usize>,
+    }
+
+    impl StubAdapter {
+        fn new(fail_apply: bool) -> Self {
+            Self {
+                fail_apply,
+                applied: std::cell::Cell::new(0),
+                disconnected: std::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl AgentAdapter for StubAdapter {
+        fn kind(&self) -> AgentKind {
+            AgentKind::Codex
+        }
+
+        fn config_path(
+            &self,
+            _env: Env,
+            _custom_dir: Option<&Path>,
+        ) -> Result<PathBuf, crate::target::TargetError> {
+            Ok(PathBuf::from("/tmp/stub/config.toml"))
+        }
+
+        fn apply_slot(
+            &self,
+            _slot: &crate::target::ProxySlotView,
+            _custom_dir: Option<&Path>,
+        ) -> Result<(), crate::target::TargetError> {
+            if self.fail_apply {
+                return Err(crate::target::TargetError::ParseError(
+                    "模拟写盘失败".to_string(),
+                ));
+            }
+            self.applied.set(self.applied.get() + 1);
+            Ok(())
+        }
+
+        fn inspect_slot(
+            &self,
+            _expected: Option<&crate::target::ProxySlotView>,
+            _custom_dir: Option<&Path>,
+            _env: Env,
+        ) -> (crate::detect::ManagedState, Option<String>, Vec<String>) {
+            (crate::detect::ManagedState::Active, None, Vec::new())
+        }
+
+        fn preview_slot(
+            &self,
+            _slot: &crate::target::ProxySlotView,
+            _custom_dir: Option<&Path>,
+        ) -> Result<crate::target::ApplyPreview, crate::target::TargetError> {
+            Ok(crate::target::ApplyPreview {
+                files: Vec::new(),
+                notes: Vec::new(),
+            })
+        }
+
+        fn disconnect(
+            &self,
+            _custom_dir: Option<&Path>,
+            _env: Env,
+        ) -> Result<(), crate::target::TargetError> {
+            self.disconnected.set(self.disconnected.get() + 1);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn upsert_and_reset_route_override_preserves_default_and_restores_defaults() {
+        let mut cfg = test_config();
+        let mut sup = supplier(&mut cfg, vec![Protocol::Responses]);
+        sup.name = "Relay".to_string();
+        cfg.supplier_mut(&sup.id).unwrap().name = "Relay".to_string();
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&sup.id).unwrap(),
+            vec!["gpt-5".to_string(), "gpt-5-mini".to_string()],
+        );
+        cfg.supplier_mut(&sup.id).unwrap().models[0].reasoning_effort = Some("medium".to_string());
+        cfg.supplier_mut(&sup.id).unwrap().models[0].context_length = Some("200k".to_string());
+
+        toggle_agent_model(&mut cfg, AgentKind::Codex, Env::Wsl, &sup.id, "gpt-5", true).unwrap();
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            &sup.id,
+            "gpt-5-mini",
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            default_route_alias(&cfg, AgentKind::Codex, Env::Wsl).as_deref(),
+            Some("relay/gpt-5")
+        );
+
+        let overridden = upsert_route_override(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            RouteOverrideInput {
+                binding_id: None,
+                supplier_id: sup.id.clone(),
+                model: "gpt-5".to_string(),
+                protocol: Some(Protocol::Responses),
+                alias: None,
+                key_id: None,
+                reasoning_effort: Some("high".to_string()),
+                supported_reasoning_efforts: None,
+                context_length: Some("400k".to_string()),
+                compact_ratio: Some(85),
+                claude_behaves_as: None,
+            },
+        )
+        .unwrap();
+        let slot = cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
+        assert_eq!(
+            slot.default_binding_id.as_deref(),
+            Some(overridden.id.as_str())
+        );
+        assert!(slot.default_alias.is_none());
+
+        let routes = expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None);
+        let gpt5 = routes.iter().find(|r| r.real_model == "gpt-5").unwrap();
+        assert_eq!(gpt5.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(gpt5.context_length.as_deref(), Some("400k"));
+        assert_eq!(gpt5.compact_ratio, Some(85));
+
+        reset_route_override(&mut cfg, AgentKind::Codex, Env::Wsl, &overridden.id).unwrap();
+        let slot_after = cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap();
+        assert!(slot_after.bindings.is_empty());
+        assert_eq!(slot_after.default_alias.as_deref(), Some("relay/gpt-5"));
+        let routes_after = expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None);
+        let gpt5_after = routes_after
+            .iter()
+            .find(|r| r.real_model == "gpt-5")
+            .unwrap();
+        assert_eq!(gpt5_after.reasoning_effort.as_deref(), Some("medium"));
+        assert_eq!(gpt5_after.context_length.as_deref(), Some("200k"));
+    }
+
+    #[test]
+    fn update_slot_options_overrides_legacy_route_fields_in_slot_view() {
+        let mut cfg = test_config();
+        let sup = supplier(&mut cfg, vec![Protocol::Messages]);
+        add_binding(
+            &mut cfg,
+            AgentKind::Claude,
+            Env::Wsl,
+            AgentConfigInput {
+                supplier_id: sup.id.clone(),
+                protocol: Protocol::Messages,
+                model: "claude-sonnet-4-6".to_string(),
+                claude_auth_mode: Some(ClaudeAuthMode::ApiKey),
+                claude_models: Some(ClaudeModels {
+                    opus: Some("legacy-opus".to_string()),
+                    ..ClaudeModels::default()
+                }),
+                ..AgentConfigInput::default()
+            },
+            true,
+        )
+        .unwrap();
+
+        update_slot_options(
+            &mut cfg,
+            AgentKind::Claude,
+            Env::Wsl,
+            AgentSlotOptionsInput {
+                claude_auth_mode: Some(ClaudeAuthMode::AuthToken),
+                claude_lock_effort_env: Some(true),
+                claude_models: Some(ClaudeModels {
+                    opus: Some("slot-opus".to_string()),
+                    ..ClaudeModels::default()
+                }),
+                ..AgentSlotOptionsInput::default()
+            },
+        )
+        .unwrap();
+
+        let view = crate::target::build_slot_view(&cfg, AgentKind::Claude, Env::Wsl).unwrap();
+        let def = view.default_route.unwrap();
+        assert_eq!(def.claude_auth_mode, Some(ClaudeAuthMode::AuthToken));
+        assert_eq!(def.claude_lock_effort_env, Some(true));
+        assert_eq!(
+            def.claude_models.and_then(|m| m.opus).as_deref(),
+            Some("slot-opus")
+        );
+    }
+
+    #[test]
+    fn reconcile_slot_connection_auto_connects_and_auto_disconnects_cleanly() {
+        let mut cfg = test_config();
+        let sup = supplier(&mut cfg, vec![Protocol::Responses]);
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&sup.id).unwrap(),
+            vec!["gpt-5".to_string()],
+        );
+
+        toggle_agent_model(&mut cfg, AgentKind::Codex, Env::Wsl, &sup.id, "gpt-5", true).unwrap();
+
+        // 写盘失败时不得置为 connected，且必须返回告警
+        let failing = StubAdapter::new(true);
+        let warn = reconcile_slot_connection_with_adapter(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            true,
+            &failing,
+        );
+        assert_eq!(warn.len(), 1);
+        assert!(!cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap().connected);
+
+        // 0 -> 1 自动接入
+        let ok = StubAdapter::new(false);
+        let warn =
+            reconcile_slot_connection_with_adapter(&mut cfg, AgentKind::Codex, Env::Wsl, true, &ok);
+        assert!(warn.is_empty());
+        assert_eq!(ok.applied.get(), 1);
+        assert!(cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap().connected);
+
+        // 1 -> 0 自动还原
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            &sup.id,
+            "gpt-5",
+            false,
+        )
+        .unwrap();
+        let warn = reconcile_slot_connection_with_adapter(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            false,
+            &ok,
+        );
+        assert!(warn.is_empty());
+        assert_eq!(ok.disconnected.get(), 1);
+        assert!(!cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap().connected);
     }
 }

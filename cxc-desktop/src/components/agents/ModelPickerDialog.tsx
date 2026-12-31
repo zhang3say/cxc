@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -66,6 +66,7 @@ export function ModelPickerDialog({
   const [query, setQuery] = useState("");
   const [onlyEnabled, setOnlyEnabled] = useState(false);
   const [collapsedRelays, setCollapsedRelays] = useState<Record<string, boolean>>({});
+  const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -73,6 +74,10 @@ export function ModelPickerDialog({
     setQuery("");
     setOnlyEnabled(false);
     setCollapsedRelays({});
+    const frame = window.requestAnimationFrame(() => {
+      searchRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [open, agent, env]);
 
   const expandedRoutes = useMemo(
@@ -127,6 +132,17 @@ export function ModelPickerDialog({
     }
     return groups;
   }, [config.suppliers, agent, enabledKeySet]);
+
+  const disabledInSupplierCount = useMemo(() => {
+    const caps = CAPABILITIES[agent];
+    let count = 0;
+    for (const supplier of config.suppliers) {
+      if (selectedRelay !== "all" && supplier.id !== selectedRelay) continue;
+      if (!caps.protocols.some((p) => supplier.protocols.includes(p))) continue;
+      count += supplier.models.filter((m) => m.enabled === false).length;
+    }
+    return count;
+  }, [config.suppliers, agent, selectedRelay]);
 
   const totals = useMemo(() => {
     let enabled = 0;
@@ -186,6 +202,8 @@ export function ModelPickerDialog({
           <div className="relative w-44 shrink-0 sm:w-52">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-subtle-foreground" />
             <input
+              ref={searchRef}
+              data-dialog-search
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -379,6 +397,11 @@ export function ModelPickerDialog({
                       </section>
                     );
                   })}
+                  {disabledInSupplierCount > 0 ? (
+                    <p className="border-t border-border pt-2.5 text-xs text-subtle-foreground">
+                      {t.disabledInSupplierHint(disabledInSupplierCount)}
+                    </p>
+                  ) : null}
                 </div>
               )}
             </div>

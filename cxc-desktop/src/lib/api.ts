@@ -3,6 +3,7 @@ import { mockInvoke } from "./mock";
 import type {
   AgentConfigInput,
   AgentKind,
+  AgentSlotOptionsInput,
   AgentUsageSnapshot,
   ApplyPreview,
   BulkTestResponse,
@@ -16,6 +17,7 @@ import type {
   Protocol,
   ProxyStatusSnapshot,
   ReasoningProbeResponse,
+  RouteOverrideInput,
   SupplierBindingInput,
   SupplierInput,
   SupplierModelDefaultsInput,
@@ -204,6 +206,27 @@ export const api = {
       agent,
       env,
       enabled,
+    }),
+  upsertRouteOverride: (
+    agent: AgentKind,
+    env: Env,
+    input: RouteOverrideInput,
+  ) => call<ConfigActionResponse>("upsert_route_override", { agent, env, input }),
+  resetRouteOverride: (agent: AgentKind, env: Env, bindingId: string) =>
+    call<ConfigActionResponse>("reset_route_override", {
+      agent,
+      env,
+      bindingId,
+    }),
+  updateAgentSlotOptions: (
+    agent: AgentKind,
+    env: Env,
+    input: AgentSlotOptionsInput,
+  ) =>
+    call<ConfigActionResponse>("update_agent_slot_options", {
+      agent,
+      env,
+      input,
     }),
   setAntigravityWireProtocol: (
     agent: AgentKind,

@@ -143,6 +143,21 @@ pub fn merge_payload(cfg: &mut Config, payload: SyncPayload) -> MergeReport {
             if local.antigravity_wire_protocol.is_none() {
                 local.antigravity_wire_protocol = remote_slot.antigravity_wire_protocol;
             }
+            if local.plan_reasoning_effort.is_none() {
+                local.plan_reasoning_effort = remote_slot.plan_reasoning_effort;
+            }
+            if local.claude_models.is_none() {
+                local.claude_models = remote_slot.claude_models;
+            }
+            if local.claude_lock_effort_env.is_none() {
+                local.claude_lock_effort_env = remote_slot.claude_lock_effort_env;
+            }
+            if local.claude_auth_mode.is_none() {
+                local.claude_auth_mode = remote_slot.claude_auth_mode;
+            }
+            if local.grok_web_search.is_none() {
+                local.grok_web_search = remote_slot.grok_web_search;
+            }
         }
     }
     crate::config::normalize_migrated_aliases(cfg);

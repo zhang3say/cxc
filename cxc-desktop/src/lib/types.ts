@@ -179,6 +179,7 @@ export interface ExpandedRoute {
   supplier_binding_id?: string;
   supplier_id: string;
   supplier_name: string;
+  key_id?: string;
   alias: string;
   real_model: string;
   protocol: Protocol;
@@ -186,6 +187,31 @@ export interface ExpandedRoute {
   supported_reasoning_efforts?: string[];
   context_length?: string;
   compact_ratio?: number;
+  claude_behaves_as?: string;
+}
+
+/** 槽位级 Agent 专属参数输入。 */
+export interface AgentSlotOptionsInput {
+  plan_reasoning_effort?: string;
+  claude_models?: ClaudeModels;
+  claude_lock_effort_env?: boolean;
+  claude_auth_mode?: ClaudeAuthMode;
+  grok_web_search?: GrokWebSearch;
+}
+
+/** 行内单路由原子覆写输入。 */
+export interface RouteOverrideInput {
+  binding_id?: string;
+  supplier_id: string;
+  model: string;
+  protocol?: Protocol;
+  alias?: string;
+  key_id?: string;
+  reasoning_effort?: string;
+  supported_reasoning_efforts?: string[];
+  context_length?: string;
+  compact_ratio?: number;
+  claude_behaves_as?: string;
 }
 
 /** 一个 (工具, 环境) 下保存的路由集合与本机接入状态。 */
@@ -198,6 +224,12 @@ export interface AgentSlot {
   default_alias?: string | null;
   /** 仅 Antigravity / agy 槽位使用：限制为 `chat_completions` 或 `genai`。 */
   antigravity_wire_protocol?: Protocol | null;
+  /** 槽位级 Agent 专属配置。 */
+  plan_reasoning_effort?: string;
+  claude_models?: ClaudeModels;
+  claude_lock_effort_env?: boolean;
+  claude_auth_mode?: ClaudeAuthMode;
+  grok_web_search?: GrokWebSearch;
   bindings: AgentConfig[];
   supplier_bindings?: SupplierBinding[];
 }
@@ -668,6 +700,7 @@ export function expandSlotRoutes(
       from_supplier_binding: false,
       supplier_id: supplier.id,
       supplier_name: supplier.name,
+      key_id: binding.key_id,
       alias,
       real_model: modelName,
       protocol: binding.protocol,
@@ -683,6 +716,7 @@ export function expandSlotRoutes(
       compact_ratio: capabilities.compact_ratio
         ? (binding.compact_ratio ?? modelMeta?.compact_ratio)
         : undefined,
+      claude_behaves_as: binding.claude_behaves_as,
     });
   }
 
@@ -731,6 +765,7 @@ export function expandSlotRoutes(
         supplier_binding_id: sb.id,
         supplier_id: supplier.id,
         supplier_name: supplier.name,
+        key_id: sb.key_id,
         alias,
         real_model: modelName,
         protocol: effectiveProto,
@@ -746,6 +781,7 @@ export function expandSlotRoutes(
         compact_ratio: capabilities.compact_ratio
           ? (modelMeta.compact_ratio ?? sb.compact_ratio)
           : undefined,
+        claude_behaves_as: sb.claude_behaves_as,
       });
     }
   }

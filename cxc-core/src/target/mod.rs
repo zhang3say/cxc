@@ -164,7 +164,10 @@ impl ProxySlotView {
     }
 }
 
-fn route_view_from_expanded(route: ExpandedRoute) -> ProxyRouteView {
+fn route_view_from_expanded(
+    route: ExpandedRoute,
+    slot: Option<&crate::agent::AgentSlot>,
+) -> ProxyRouteView {
     ProxyRouteView {
         binding_id: route.binding_id,
         alias: route.alias,
@@ -172,15 +175,25 @@ fn route_view_from_expanded(route: ExpandedRoute) -> ProxyRouteView {
         protocol: route.protocol,
         reasoning_effort: route.reasoning_effort,
         supported_reasoning_efforts: route.supported_reasoning_efforts,
-        plan_reasoning_effort: route.plan_reasoning_effort,
+        plan_reasoning_effort: slot
+            .and_then(|s| s.plan_reasoning_effort.clone())
+            .or(route.plan_reasoning_effort),
         context_tokens: route.context_tokens,
         compact_ratio: route.compact_ratio,
         compact_token_limit: route.compact_token_limit,
-        claude_models: route.claude_models,
-        claude_lock_effort_env: route.claude_lock_effort_env,
-        claude_auth_mode: route.claude_auth_mode,
+        claude_models: slot
+            .and_then(|s| s.claude_models.clone())
+            .or(route.claude_models),
+        claude_lock_effort_env: slot
+            .and_then(|s| s.claude_lock_effort_env)
+            .or(route.claude_lock_effort_env),
+        claude_auth_mode: slot
+            .and_then(|s| s.claude_auth_mode)
+            .or(route.claude_auth_mode),
         claude_behaves_as: route.claude_behaves_as,
-        grok_web_search: route.grok_web_search,
+        grok_web_search: slot
+            .and_then(|s| s.grok_web_search.clone())
+            .or(route.grok_web_search),
     }
 }
 
@@ -226,10 +239,13 @@ pub fn build_slot_view(
             }
         }
 
-        let default_route =
-            crate::agent::resolve_default_route(cfg.agent(kind).get(env), &expanded)
-                .map(route_view_from_expanded);
-        let routes = expanded.into_iter().map(route_view_from_expanded).collect();
+        let slot = cfg.agent(kind).get(env);
+        let default_route = crate::agent::resolve_default_route(slot, &expanded)
+            .map(|r| route_view_from_expanded(r, slot));
+        let routes = expanded
+            .into_iter()
+            .map(|r| route_view_from_expanded(r, slot))
+            .collect();
 
         return Ok(ProxySlotView {
             kind,
@@ -244,9 +260,12 @@ pub fn build_slot_view(
 
     let slot = cfg.agent(kind).get(env);
     let expanded = crate::agent::expand_slot_routes(cfg, kind, env, None);
-    let default_route =
-        crate::agent::resolve_default_route(slot, &expanded).map(route_view_from_expanded);
-    let routes = expanded.into_iter().map(route_view_from_expanded).collect();
+    let default_route = crate::agent::resolve_default_route(slot, &expanded)
+        .map(|r| route_view_from_expanded(r, slot));
+    let routes = expanded
+        .into_iter()
+        .map(|r| route_view_from_expanded(r, slot))
+        .collect();
 
     Ok(ProxySlotView {
         kind,

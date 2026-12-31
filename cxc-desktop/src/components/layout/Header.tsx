@@ -63,6 +63,18 @@ export function Header({
   useEffect(() => {
     const focusSearch = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") return;
+      const openDialog = document.querySelector('[role="dialog"]');
+      if (openDialog) {
+        const dialogSearch = openDialog.querySelector<HTMLInputElement>(
+          "[data-dialog-search]",
+        );
+        if (dialogSearch) {
+          event.preventDefault();
+          dialogSearch.focus();
+          dialogSearch.select();
+        }
+        return;
+      }
       event.preventDefault();
       searchRef.current?.focus();
       searchRef.current?.select();
