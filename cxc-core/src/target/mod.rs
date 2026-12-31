@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use url::Url;
 
-use crate::agent::{AgentConfig, AgentKind, ClaudeAuthMode, ClaudeModels, GrokWebSearch};
+use crate::agent::{AgentKind, ClaudeAuthMode, ClaudeModels, ExpandedRoute, GrokWebSearch};
 use crate::config::{Config, Env};
 use crate::detect::{ConfigSource, ManagedState};
 use crate::protocol::Protocol;
@@ -155,41 +155,24 @@ impl ProxySlotView {
     }
 }
 
-fn route_view_from_binding(cfg: &Config, binding: &AgentConfig) -> Option<ProxyRouteView> {
-    if !binding.enabled {
-        return None;
+fn route_view_from_expanded(route: ExpandedRoute) -> ProxyRouteView {
+    ProxyRouteView {
+        binding_id: route.binding_id,
+        alias: route.alias,
+        display_name: route.display_name,
+        protocol: route.protocol,
+        reasoning_effort: route.reasoning_effort,
+        supported_reasoning_efforts: route.supported_reasoning_efforts,
+        plan_reasoning_effort: route.plan_reasoning_effort,
+        context_tokens: route.context_tokens,
+        compact_ratio: route.compact_ratio,
+        compact_token_limit: route.compact_token_limit,
+        claude_models: route.claude_models,
+        claude_lock_effort_env: route.claude_lock_effort_env,
+        claude_auth_mode: route.claude_auth_mode,
+        claude_behaves_as: route.claude_behaves_as,
+        grok_web_search: route.grok_web_search,
     }
-    let supplier = cfg.supplier(&binding.supplier_id)?;
-    crate::supplier::effective_key(supplier, binding.key_id.as_deref())?;
-    let alias = if binding.alias.trim().is_empty() {
-        crate::agent::default_alias(supplier, &binding.model)
-    } else {
-        binding.alias.trim().to_string()
-    };
-    let supported_reasoning_efforts = binding.supported_reasoning_efforts.clone().or_else(|| {
-        supplier
-            .models
-            .iter()
-            .find(|m| m.model == binding.model.trim())
-            .and_then(|m| m.reasoning_efforts.clone())
-    });
-    Some(ProxyRouteView {
-        binding_id: binding.id.clone(),
-        alias,
-        display_name: format!("{} ({})", binding.model.trim(), supplier.name.trim()),
-        protocol: binding.protocol,
-        reasoning_effort: binding.reasoning_effort_level().map(str::to_string),
-        supported_reasoning_efforts,
-        plan_reasoning_effort: binding.plan_reasoning_effort_level().map(str::to_string),
-        context_tokens: binding.context_tokens(),
-        compact_ratio: binding.compact_ratio_percent(),
-        compact_token_limit: binding.compact_token_limit(),
-        claude_models: binding.claude_models.clone(),
-        claude_lock_effort_env: binding.claude_lock_effort_env,
-        claude_auth_mode: binding.claude_auth_mode,
-        claude_behaves_as: binding.claude_behaves_as.clone(),
-        grok_web_search: binding.grok_web_search.clone(),
-    })
 }
 
 /// 从完整配置构建某个 `(Agent, Env)` 槽位的代理视图。
@@ -213,24 +196,7 @@ pub fn build_slot_view(
 
     if matches!(kind, AgentKind::Antigravity | AgentKind::Agy) {
         let wire = crate::proxy::route_table::resolve_antigravity_wire_protocol(cfg, env);
-        let mut routes = Vec::new();
-        let mut push_from = |k: AgentKind| {
-            if let Some(slot) = cfg.agent(k).get(env) {
-                for binding in &slot.bindings {
-                    if binding.protocol != wire {
-                        continue;
-                    }
-                    if let Some(view) = route_view_from_binding(cfg, binding)
-                        && !routes
-                            .iter()
-                            .any(|r: &ProxyRouteView| r.alias == view.alias)
-                    {
-                        routes.push(view);
-                    }
-                }
-            }
-        };
-        push_from(kind);
+        let mut expanded = crate::agent::expand_slot_routes(cfg, kind, env, Some(wire));
         let partner = if kind == AgentKind::Antigravity {
             AgentKind::Agy
         } else {
@@ -241,15 +207,20 @@ pub fn build_slot_view(
             .get(env)
             .is_some_and(|slot| slot.connected)
         {
-            push_from(partner);
+            for route in crate::agent::expand_slot_routes(cfg, partner, env, Some(wire)) {
+                if !expanded
+                    .iter()
+                    .any(|existing| existing.alias == route.alias)
+                {
+                    expanded.push(route);
+                }
+            }
         }
 
-        let default_route = cfg
-            .agent(kind)
-            .get(env)
-            .and_then(|slot| slot.default_binding_id.as_deref())
-            .and_then(|id| routes.iter().find(|r| r.binding_id == id).cloned())
-            .or_else(|| routes.first().cloned());
+        let default_route =
+            crate::agent::resolve_default_route(cfg.agent(kind).get(env), &expanded)
+                .map(route_view_from_expanded);
+        let routes = expanded.into_iter().map(route_view_from_expanded).collect();
 
         return Ok(ProxySlotView {
             kind,
@@ -263,18 +234,10 @@ pub fn build_slot_view(
     }
 
     let slot = cfg.agent(kind).get(env);
-    let routes: Vec<ProxyRouteView> = slot
-        .map(|s| {
-            s.bindings
-                .iter()
-                .filter_map(|b| route_view_from_binding(cfg, b))
-                .collect()
-        })
-        .unwrap_or_default();
-    let default_route = slot
-        .and_then(|s| s.default_binding_id.as_deref())
-        .and_then(|id| routes.iter().find(|r| r.binding_id == id).cloned())
-        .or_else(|| routes.first().cloned());
+    let expanded = crate::agent::expand_slot_routes(cfg, kind, env, None);
+    let default_route =
+        crate::agent::resolve_default_route(slot, &expanded).map(route_view_from_expanded);
+    let routes = expanded.into_iter().map(route_view_from_expanded).collect();
 
     Ok(ProxySlotView {
         kind,

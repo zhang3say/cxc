@@ -251,6 +251,7 @@ fn single_binding(mut config: crate::agent::AgentConfig) -> AgentSlot {
         default_binding_id: Some(config.id.clone()),
         antigravity_wire_protocol: None,
         bindings: vec![config],
+        ..AgentSlot::default()
     }
 }
 

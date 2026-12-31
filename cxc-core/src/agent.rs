@@ -391,6 +391,144 @@ impl Default for AgentConfigInput {
     }
 }
 
+/// 某个 Agent（工具 + 环境）下的一条整站绑定：展开该中转站所有已启用的模型。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SupplierBinding {
+    #[serde(default)]
+    pub id: String,
+    pub supplier_id: String,
+    /// `None` 表示跟随中转站的默认账号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    #[serde(default)]
+    pub protocol: Protocol,
+    /// 是否启用该整站绑定。禁用后该整站展开的模型全部下线。
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_ratio: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_models: Option<ClaudeModels>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_lock_effort_env: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_auth_mode: Option<ClaudeAuthMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_behaves_as: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok_web_search: Option<GrokWebSearch>,
+    /// 该 Agent 槽位下额外排除的模型名（不影响中转站全局启用状态）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_models: Vec<String>,
+}
+
+impl SupplierBinding {
+    pub fn reasoning_effort_level(&self) -> Option<&str> {
+        trimmed_level(self.reasoning_effort.as_deref())
+    }
+
+    pub fn plan_reasoning_effort_level(&self) -> Option<&str> {
+        trimmed_level(self.plan_reasoning_effort.as_deref())
+    }
+
+    pub fn context_tokens(&self) -> Option<u64> {
+        self.context_length
+            .as_deref()
+            .and_then(parse_context_tokens)
+    }
+
+    pub fn compact_ratio_percent(&self) -> Option<u8> {
+        self.compact_ratio
+            .filter(|ratio| (70..=100).contains(ratio))
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct SupplierBindingInput {
+    pub supplier_id: String,
+    #[serde(default)]
+    pub key_id: Option<String>,
+    pub protocol: Protocol,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub plan_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub context_length: Option<String>,
+    #[serde(default)]
+    pub compact_ratio: Option<u8>,
+    #[serde(default)]
+    pub claude_models: Option<ClaudeModels>,
+    #[serde(default)]
+    pub claude_lock_effort_env: Option<bool>,
+    #[serde(default)]
+    pub claude_auth_mode: Option<ClaudeAuthMode>,
+    #[serde(default)]
+    pub claude_behaves_as: Option<String>,
+    #[serde(default)]
+    pub grok_web_search: Option<GrokWebSearch>,
+    #[serde(default)]
+    pub excluded_models: Option<Vec<String>>,
+}
+
+impl Default for SupplierBindingInput {
+    fn default() -> Self {
+        Self {
+            supplier_id: String::new(),
+            key_id: None,
+            protocol: Protocol::ChatCompletions,
+            enabled: None,
+            reasoning_effort: None,
+            plan_reasoning_effort: None,
+            context_length: None,
+            compact_ratio: None,
+            claude_models: None,
+            claude_lock_effort_env: None,
+            claude_auth_mode: None,
+            claude_behaves_as: None,
+            grok_web_search: None,
+            excluded_models: None,
+        }
+    }
+}
+
+/// 统一展开后的单条生效路由（单模型绑定或整站绑定展开），
+/// 供 `RouteTable::from_config` 与 `target::build_slot_view` 共享，保证路由与落盘配置零漂移。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExpandedRoute {
+    pub binding_id: String,
+    pub from_supplier_binding: bool,
+    pub supplier_binding_id: Option<String>,
+    pub supplier_id: String,
+    pub supplier_name: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub alias: String,
+    pub display_name: String,
+    pub real_model: String,
+    pub protocol: Protocol,
+    pub reasoning_effort: Option<String>,
+    pub supported_reasoning_efforts: Option<Vec<String>>,
+    pub plan_reasoning_effort: Option<String>,
+    pub context_length: Option<String>,
+    pub context_tokens: Option<u64>,
+    pub compact_ratio: Option<u8>,
+    pub compact_token_limit: Option<u64>,
+    pub claude_models: Option<ClaudeModels>,
+    pub claude_lock_effort_env: Option<bool>,
+    pub claude_auth_mode: Option<ClaudeAuthMode>,
+    pub claude_behaves_as: Option<String>,
+    pub grok_web_search: Option<GrokWebSearch>,
+}
+
 /// 一个 `(工具, 环境)` 下保存的代理路由集合与本机接入状态。
 /// `None` 表示该环境还没配置。
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -398,14 +536,19 @@ pub struct AgentSlot {
     /// 本机是否已接入 CXC 本地代理（不参与 Gist 云端同步）。
     #[serde(default)]
     pub connected: bool,
-    /// 默认选中的绑定 id。
+    /// 默认选中的单模型绑定 id。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_binding_id: Option<String>,
+    /// 默认选中的路由别名（用于选中整站展开的模型作为默认模型）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_alias: Option<String>,
     /// 仅 Antigravity / agy 槽位使用：限制为 `ChatCompletions` 或 `Genai`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_wire_protocol: Option<Protocol>,
     #[serde(default)]
     pub bindings: Vec<AgentConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supplier_bindings: Vec<SupplierBinding>,
 }
 
 impl AgentSlot {
@@ -417,7 +560,19 @@ impl AgentSlot {
         self.bindings.iter_mut().find(|binding| binding.id == id)
     }
 
-    /// 默认启用绑定：优先 `default_binding_id` 指向的启用项，否则回退第一个启用项。
+    pub fn supplier_binding(&self, id: &str) -> Option<&SupplierBinding> {
+        self.supplier_bindings
+            .iter()
+            .find(|binding| binding.id == id)
+    }
+
+    pub fn supplier_binding_mut(&mut self, id: &str) -> Option<&mut SupplierBinding> {
+        self.supplier_bindings
+            .iter_mut()
+            .find(|binding| binding.id == id)
+    }
+
+    /// 默认启用单模型绑定：优先 `default_binding_id` 指向的启用项，否则回退第一个启用项。
     pub fn default_binding(&self) -> Option<&AgentConfig> {
         self.default_binding_id
             .as_deref()
@@ -551,6 +706,10 @@ pub enum AgentError {
     NoEnabledBindings,
     #[error("该绑定已禁用，无法设为默认模型")]
     DisabledBinding,
+    #[error("该 Agent 已绑定中转站：{0}")]
+    DuplicateSupplierBinding(String),
+    #[error("未找到对应的模型路由别名：{0}")]
+    RouteAliasNotFound(String),
     #[error("写入配置失败：{0}")]
     Write(String),
 }
@@ -715,8 +874,11 @@ pub fn add_binding(
 
     let slot = cfg.agent_mut(kind).slot_mut(env);
     slot.bindings.push(binding.clone());
-    if binding.enabled && (set_default || slot.default_binding_id.is_none()) {
+    if binding.enabled
+        && (set_default || (slot.default_binding_id.is_none() && slot.default_alias.is_none()))
+    {
         slot.default_binding_id = Some(binding.id.clone());
+        slot.default_alias = None;
     }
     Ok(binding)
 }
@@ -802,7 +964,499 @@ pub fn set_default_binding(
         return Err(AgentError::DisabledBinding);
     }
     slot.default_binding_id = Some(id.to_string());
+    slot.default_alias = None;
     Ok(())
+}
+
+/// 按路由别名设置默认模型（支持单模型绑定及整站展开的模型）。
+pub fn set_default_alias(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    alias: &str,
+) -> Result<(), AgentError> {
+    let trimmed = alias.trim();
+    let routes = expand_slot_routes(cfg, kind, env, None);
+    let matched = routes
+        .into_iter()
+        .find(|route| route.alias == trimmed)
+        .ok_or_else(|| AgentError::RouteAliasNotFound(trimmed.to_string()))?;
+    let slot = cfg
+        .agent_mut(kind)
+        .get_mut(env)
+        .ok_or(AgentError::NotConfigured)?;
+    if matched.from_supplier_binding {
+        slot.default_binding_id = None;
+        slot.default_alias = Some(matched.alias);
+    } else {
+        slot.default_binding_id = Some(matched.binding_id);
+        slot.default_alias = None;
+    }
+    Ok(())
+}
+
+/// 新增整站绑定（同一 Agent 槽位内不允许重复绑定同一中转站）。
+pub fn add_supplier_binding(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    input: SupplierBindingInput,
+) -> Result<SupplierBinding, AgentError> {
+    let mut binding = normalize_supplier_binding(cfg, kind, input)?;
+    binding.id = new_id();
+    let duplicate_name = cfg.agent(kind).get(env).is_some_and(|slot| {
+        slot.supplier_bindings
+            .iter()
+            .any(|existing| existing.supplier_id == binding.supplier_id)
+    });
+    if duplicate_name {
+        let name = cfg
+            .supplier(&binding.supplier_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| binding.supplier_id.clone());
+        return Err(AgentError::DuplicateSupplierBinding(name));
+    }
+    let slot = cfg.agent_mut(kind).slot_mut(env);
+    slot.supplier_bindings.push(binding.clone());
+    Ok(binding)
+}
+
+/// 编辑整站绑定并保持原 id。
+pub fn edit_supplier_binding(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    id: &str,
+    input: SupplierBindingInput,
+) -> Result<SupplierBinding, AgentError> {
+    let mut updated = normalize_supplier_binding(cfg, kind, input)?;
+    updated.id = id.to_string();
+
+    let slot = cfg.agent(kind).get(env).ok_or(AgentError::NotConfigured)?;
+    if slot.supplier_binding(id).is_none() {
+        return Err(AgentError::BindingNotFound(id.to_string()));
+    }
+    let duplicate = slot
+        .supplier_bindings
+        .iter()
+        .any(|existing| existing.id != id && existing.supplier_id == updated.supplier_id);
+    if duplicate {
+        let name = cfg
+            .supplier(&updated.supplier_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| updated.supplier_id.clone());
+        return Err(AgentError::DuplicateSupplierBinding(name));
+    }
+
+    let slot = cfg
+        .agent_mut(kind)
+        .get_mut(env)
+        .ok_or(AgentError::NotConfigured)?;
+    let target = slot
+        .supplier_binding_mut(id)
+        .ok_or_else(|| AgentError::BindingNotFound(id.to_string()))?;
+    *target = updated.clone();
+    Ok(updated)
+}
+
+/// 删除整站绑定。
+pub fn delete_supplier_binding(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    id: &str,
+) -> Result<(), AgentError> {
+    let slot = cfg
+        .agent_mut(kind)
+        .get_mut(env)
+        .ok_or(AgentError::NotConfigured)?;
+    let before = slot.supplier_bindings.len();
+    slot.supplier_bindings.retain(|binding| binding.id != id);
+    if slot.supplier_bindings.len() == before {
+        return Err(AgentError::BindingNotFound(id.to_string()));
+    }
+    reconcile_default_binding(slot);
+    Ok(())
+}
+
+/// 启用或禁用某条整站绑定。
+pub fn set_supplier_binding_enabled(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    id: &str,
+    enabled: bool,
+) -> Result<(), AgentError> {
+    let slot = cfg
+        .agent_mut(kind)
+        .get_mut(env)
+        .ok_or(AgentError::NotConfigured)?;
+    let binding = slot
+        .supplier_binding_mut(id)
+        .ok_or_else(|| AgentError::BindingNotFound(id.to_string()))?;
+    binding.enabled = enabled;
+    Ok(())
+}
+
+fn normalize_supplier_binding(
+    cfg: &Config,
+    kind: AgentKind,
+    input: SupplierBindingInput,
+) -> Result<SupplierBinding, AgentError> {
+    let supplier = cfg
+        .supplier(&input.supplier_id)
+        .ok_or_else(|| AgentError::SupplierNotFound(input.supplier_id.clone()))?;
+    validate_protocol(kind, supplier, input.protocol)?;
+    if let Some(key_id) = input.key_id.as_deref()
+        && supplier.key(key_id).is_none()
+    {
+        return Err(AgentError::KeyNotFound(key_id.to_string()));
+    }
+
+    let capabilities = kind.capabilities();
+    let reasoning_effort = if capabilities.reasoning_effort {
+        trimmed_level(input.reasoning_effort.as_deref()).map(str::to_string)
+    } else {
+        None
+    };
+    let plan_reasoning_effort = if capabilities.plan_reasoning_effort {
+        trimmed_level(input.plan_reasoning_effort.as_deref()).map(str::to_string)
+    } else {
+        None
+    };
+    let context_length = if capabilities.context_length {
+        input
+            .context_length
+            .as_deref()
+            .and_then(canonical_context_length)
+            .filter(|length| kind != AgentKind::Claude || length == "1m")
+    } else {
+        None
+    };
+    let compact_ratio = if capabilities.compact_ratio {
+        input
+            .compact_ratio
+            .filter(|ratio| (70..=100).contains(ratio))
+    } else {
+        None
+    };
+    let claude_models = if capabilities.claude_models {
+        input.claude_models.and_then(ClaudeModels::normalize)
+    } else {
+        None
+    };
+    let claude_lock_effort_env = if capabilities.claude_effort_lock {
+        input.claude_lock_effort_env.filter(|locked| *locked)
+    } else {
+        None
+    };
+    let claude_auth_mode = if capabilities.claude_auth_mode {
+        input.claude_auth_mode
+    } else {
+        None
+    };
+    let claude_behaves_as = if kind == AgentKind::Claude {
+        normalize_optional(input.claude_behaves_as)
+    } else {
+        None
+    };
+    let grok_web_search = if capabilities.grok_web_search {
+        input.grok_web_search.and_then(GrokWebSearch::normalize)
+    } else {
+        None
+    };
+    let mut excluded_models = Vec::new();
+    for raw in input.excluded_models.unwrap_or_default() {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !excluded_models.iter().any(|m: &String| m == trimmed) {
+            excluded_models.push(trimmed.to_string());
+        }
+    }
+
+    Ok(SupplierBinding {
+        id: String::new(),
+        supplier_id: input.supplier_id,
+        key_id: input.key_id,
+        protocol: input.protocol,
+        enabled: input.enabled.unwrap_or(true),
+        reasoning_effort,
+        plan_reasoning_effort,
+        context_length,
+        compact_ratio,
+        claude_models,
+        claude_lock_effort_env,
+        claude_auth_mode,
+        claude_behaves_as,
+        grok_web_search,
+        excluded_models,
+    })
+}
+
+/// 单一权威路由展开：合并单模型绑定与整站绑定展开的模型，保证代理路由表与落盘配置零漂移。
+/// - Pass 1：所有启用的单模型绑定（显式参数 > `SupplierModel` 默认配置），记录占用别名。
+/// - Pass 2：所有启用的整站绑定，展开 `enabled == true` 且未被排除的模型；
+///   若默认别名已被 Pass 1 单模型绑定占用则跳过（单模型优先覆盖、不重复），否则加入；
+///   参数继承优先级：`SupplierModel` 默认配置 > `SupplierBinding` 兜底配置。
+pub fn expand_slot_routes(
+    cfg: &Config,
+    kind: AgentKind,
+    env: Env,
+    filter_protocol: Option<Protocol>,
+) -> Vec<ExpandedRoute> {
+    let Some(slot) = cfg.agent(kind).get(env) else {
+        return Vec::new();
+    };
+    let capabilities = kind.capabilities();
+    let mut out = Vec::new();
+    let mut single_aliases: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_aliases: Vec<String> = Vec::new();
+
+    // Pass 1: 单模型绑定
+    for binding in &slot.bindings {
+        if !binding.enabled {
+            continue;
+        }
+        if let Some(expected) = filter_protocol
+            && binding.protocol != expected
+        {
+            continue;
+        }
+        let Some(supplier) = cfg.supplier(&binding.supplier_id) else {
+            continue;
+        };
+        let Some(key) = crate::supplier::effective_key(supplier, binding.key_id.as_deref()) else {
+            continue;
+        };
+        let model_name = binding.model.trim();
+        if model_name.is_empty() {
+            continue;
+        }
+        let model_meta = supplier.models.iter().find(|m| m.model == model_name);
+        let alias = if binding.alias.trim().is_empty() {
+            default_alias(supplier, model_name)
+        } else {
+            binding.alias.trim().to_string()
+        };
+
+        let reasoning_effort = if capabilities.reasoning_effort {
+            binding
+                .reasoning_effort_level()
+                .map(str::to_string)
+                .or_else(|| {
+                    model_meta
+                        .and_then(|m| trimmed_level(m.reasoning_effort.as_deref()))
+                        .map(str::to_string)
+                })
+        } else {
+            None
+        };
+        let supported_reasoning_efforts = if capabilities.reasoning_effort {
+            binding
+                .supported_reasoning_efforts
+                .clone()
+                .or_else(|| model_meta.and_then(|m| m.reasoning_efforts.clone()))
+        } else {
+            None
+        };
+        let context_length = if capabilities.context_length {
+            binding
+                .context_length
+                .as_deref()
+                .and_then(canonical_context_length)
+                .or_else(|| {
+                    model_meta
+                        .and_then(|m| m.context_length.as_deref())
+                        .and_then(canonical_context_length)
+                })
+                .filter(|len| kind != AgentKind::Claude || len == "1m")
+        } else {
+            None
+        };
+        let context_tokens = context_length.as_deref().and_then(parse_context_tokens);
+        let compact_ratio = if capabilities.compact_ratio {
+            binding
+                .compact_ratio_percent()
+                .or_else(|| model_meta.and_then(|m| m.compact_ratio))
+                .filter(|r| (70..=100).contains(r))
+        } else {
+            None
+        };
+        let compact_token_limit = context_tokens
+            .zip(compact_ratio)
+            .map(|(tokens, ratio)| clamp_compact_tokens(tokens, ratio));
+
+        single_aliases.insert(alias.clone());
+        seen_aliases.push(alias.clone());
+        out.push(ExpandedRoute {
+            binding_id: binding.id.clone(),
+            from_supplier_binding: false,
+            supplier_binding_id: None,
+            supplier_id: supplier.id.clone(),
+            supplier_name: supplier.name.trim().to_string(),
+            base_url: supplier.base_url.trim().trim_end_matches('/').to_string(),
+            api_key: key.api_key.trim().to_string(),
+            alias,
+            display_name: format!("{model_name} ({})", supplier.name.trim()),
+            real_model: model_name.to_string(),
+            protocol: binding.protocol,
+            reasoning_effort,
+            supported_reasoning_efforts,
+            plan_reasoning_effort: binding.plan_reasoning_effort_level().map(str::to_string),
+            context_length,
+            context_tokens,
+            compact_ratio,
+            compact_token_limit,
+            claude_models: binding.claude_models.clone(),
+            claude_lock_effort_env: binding.claude_lock_effort_env,
+            claude_auth_mode: binding.claude_auth_mode,
+            claude_behaves_as: binding.claude_behaves_as.clone(),
+            grok_web_search: binding.grok_web_search.clone(),
+        });
+    }
+
+    // Pass 2: 整站绑定展开
+    for sb in &slot.supplier_bindings {
+        if !sb.enabled {
+            continue;
+        }
+        let Some(supplier) = cfg.supplier(&sb.supplier_id) else {
+            continue;
+        };
+        let Some(key) = crate::supplier::effective_key(supplier, sb.key_id.as_deref()) else {
+            continue;
+        };
+        for model_meta in &supplier.models {
+            if !model_meta.enabled {
+                continue;
+            }
+            let model_name = model_meta.model.trim();
+            if model_name.is_empty() || sb.excluded_models.iter().any(|m| m == model_name) {
+                continue;
+            }
+
+            let effective_proto = model_meta
+                .default_protocol
+                .filter(|p| capabilities.protocols.contains(p) && supplier.protocols.contains(p))
+                .unwrap_or(sb.protocol);
+            if !capabilities.protocols.contains(&effective_proto)
+                || !supplier.protocols.contains(&effective_proto)
+            {
+                continue;
+            }
+            if let Some(expected) = filter_protocol
+                && effective_proto != expected
+            {
+                continue;
+            }
+
+            let raw_alias = default_alias(supplier, model_name);
+            if single_aliases.contains(&raw_alias) {
+                // 已有相同别名的单模型绑定，直接跳过以实现覆盖而不重复。
+                continue;
+            }
+            let alias = if seen_aliases.iter().any(|a| a == &raw_alias) {
+                let refs: Vec<&str> = seen_aliases.iter().map(String::as_str).collect();
+                ensure_unique_alias(&raw_alias, &refs, sb.key_id.as_deref())
+            } else {
+                raw_alias
+            };
+
+            let reasoning_effort = if capabilities.reasoning_effort {
+                trimmed_level(model_meta.reasoning_effort.as_deref())
+                    .or_else(|| sb.reasoning_effort_level())
+                    .map(str::to_string)
+            } else {
+                None
+            };
+            let supported_reasoning_efforts = if capabilities.reasoning_effort {
+                model_meta.reasoning_efforts.clone()
+            } else {
+                None
+            };
+            let context_length = if capabilities.context_length {
+                model_meta
+                    .context_length
+                    .as_deref()
+                    .and_then(canonical_context_length)
+                    .or_else(|| {
+                        sb.context_length
+                            .as_deref()
+                            .and_then(canonical_context_length)
+                    })
+                    .filter(|len| kind != AgentKind::Claude || len == "1m")
+            } else {
+                None
+            };
+            let context_tokens = context_length.as_deref().and_then(parse_context_tokens);
+            let compact_ratio = if capabilities.compact_ratio {
+                model_meta
+                    .compact_ratio
+                    .or_else(|| sb.compact_ratio_percent())
+                    .filter(|r| (70..=100).contains(r))
+            } else {
+                None
+            };
+            let compact_token_limit = context_tokens
+                .zip(compact_ratio)
+                .map(|(tokens, ratio)| clamp_compact_tokens(tokens, ratio));
+
+            seen_aliases.push(alias.clone());
+            out.push(ExpandedRoute {
+                binding_id: format!("supplier:{}:{model_name}", sb.id),
+                from_supplier_binding: true,
+                supplier_binding_id: Some(sb.id.clone()),
+                supplier_id: supplier.id.clone(),
+                supplier_name: supplier.name.trim().to_string(),
+                base_url: supplier.base_url.trim().trim_end_matches('/').to_string(),
+                api_key: key.api_key.trim().to_string(),
+                alias,
+                display_name: format!("{model_name} ({})", supplier.name.trim()),
+                real_model: model_name.to_string(),
+                protocol: effective_proto,
+                reasoning_effort,
+                supported_reasoning_efforts,
+                plan_reasoning_effort: sb.plan_reasoning_effort_level().map(str::to_string),
+                context_length,
+                context_tokens,
+                compact_ratio,
+                compact_token_limit,
+                claude_models: sb.claude_models.clone(),
+                claude_lock_effort_env: sb.claude_lock_effort_env,
+                claude_auth_mode: sb.claude_auth_mode,
+                claude_behaves_as: sb.claude_behaves_as.clone(),
+                grok_web_search: sb.grok_web_search.clone(),
+            });
+        }
+    }
+
+    out
+}
+
+/// 解析槽位默认路由：优先 `default_binding_id`，其次 `default_alias`，最后第一条生效路由。
+pub fn resolve_default_route(
+    slot: Option<&AgentSlot>,
+    routes: &[ExpandedRoute],
+) -> Option<ExpandedRoute> {
+    if let Some(slot) = slot {
+        if let Some(id) = slot.default_binding_id.as_deref()
+            && let Some(found) = routes.iter().find(|r| r.binding_id == id)
+        {
+            return Some(found.clone());
+        }
+        if let Some(alias) = slot.default_alias.as_deref()
+            && let Some(found) = routes.iter().find(|r| r.alias == alias)
+        {
+            return Some(found.clone());
+        }
+    }
+    routes.first().cloned()
+}
+
+/// 获取指定 `(Agent, Env)` 槽位当前默认模型的别名（兼容单模型与整站绑定）。
+pub fn default_route_alias(cfg: &Config, kind: AgentKind, env: Env) -> Option<String> {
+    let slot = cfg.agent(kind).get(env)?;
+    let routes = expand_slot_routes(cfg, kind, env, None);
+    resolve_default_route(Some(slot), &routes).map(|r| r.alias)
 }
 
 /// 启用或禁用某条模型绑定。若禁用当前默认项，自动回退到下一条启用项。
@@ -857,6 +1511,9 @@ pub fn set_antigravity_wire_protocol(
 }
 
 fn reconcile_default_binding(slot: &mut AgentSlot) {
+    if slot.default_alias.is_some() {
+        return;
+    }
     let valid = slot
         .default_binding_id
         .as_deref()
@@ -1761,5 +2418,135 @@ mod tests {
         assert_eq!(clamp_compact_tokens(200_000, 80), 160_000);
         assert_eq!(claude_model_for_context("x[1m]", Some(1_000_000)), "x[1m]");
         assert_eq!(claude_model_for_context("x[1m]", None), "x");
+    }
+
+    #[test]
+    fn supplier_binding_expansion_inheritance_and_single_override() {
+        let mut cfg = test_config();
+        let sup = supplier(
+            &mut cfg,
+            vec![Protocol::ChatCompletions, Protocol::Responses],
+        );
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&sup.id).unwrap(),
+            vec![
+                "gpt-5".to_string(),
+                "gpt-5-mini".to_string(),
+                "gpt-5-skip".to_string(),
+                "text-embedding-3-small".to_string(),
+            ],
+        );
+        crate::supplier::update_model_defaults(
+            &mut cfg,
+            &sup.id,
+            "gpt-5",
+            crate::supplier::SupplierModelDefaultsInput {
+                enabled: true,
+                default_protocol: Some(Protocol::Responses),
+                reasoning_effort: Some("high".to_string()),
+                reasoning_efforts: Some(vec!["low".to_string(), "high".to_string()]),
+                context_length: Some("400k".to_string()),
+                compact_ratio: Some(85),
+            },
+        )
+        .unwrap();
+
+        let sb = add_supplier_binding(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            SupplierBindingInput {
+                supplier_id: sup.id.clone(),
+                protocol: Protocol::Responses,
+                reasoning_effort: Some("low".to_string()),
+                context_length: Some("200k".to_string()),
+                compact_ratio: Some(80),
+                excluded_models: Some(vec!["gpt-5-skip".to_string()]),
+                ..SupplierBindingInput::default()
+            },
+        )
+        .unwrap();
+        assert!(!sb.id.is_empty());
+
+        // 重复绑定同一中转站应被拒绝
+        assert!(matches!(
+            add_supplier_binding(
+                &mut cfg,
+                AgentKind::Codex,
+                Env::Wsl,
+                SupplierBindingInput {
+                    supplier_id: sup.id.clone(),
+                    protocol: Protocol::Responses,
+                    ..SupplierBindingInput::default()
+                },
+            ),
+            Err(AgentError::DuplicateSupplierBinding(_))
+        ));
+
+        let routes = expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None);
+        assert_eq!(routes.len(), 2);
+        let r_gpt5 = routes.iter().find(|r| r.alias == "relay/gpt-5").unwrap();
+        assert_eq!(r_gpt5.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(r_gpt5.context_length.as_deref(), Some("400k"));
+        assert_eq!(r_gpt5.compact_ratio, Some(85));
+        let r_mini = routes
+            .iter()
+            .find(|r| r.alias == "relay/gpt-5-mini")
+            .unwrap();
+        assert_eq!(r_mini.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(r_mini.context_length.as_deref(), Some("200k"));
+        assert_eq!(r_mini.compact_ratio, Some(80));
+
+        // 仅含整站绑定时也可设为默认别名并成功 connect_agent
+        set_default_alias(&mut cfg, AgentKind::Codex, Env::Wsl, "relay/gpt-5-mini").unwrap();
+        assert_eq!(
+            default_route_alias(&cfg, AgentKind::Codex, Env::Wsl).as_deref(),
+            Some("relay/gpt-5-mini")
+        );
+        connect_agent(&mut cfg, AgentKind::Codex, Env::Wsl, &working()).unwrap();
+        assert!(cfg.agent(AgentKind::Codex).get(Env::Wsl).unwrap().connected);
+
+        // 单模型同默认别名覆盖不重复；不同自定义别名共存
+        add_binding(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            AgentConfigInput {
+                alias: Some("relay/gpt-5".to_string()),
+                reasoning_effort: Some("xhigh".to_string()),
+                ..input(&sup.id, Protocol::Responses, "gpt-5")
+            },
+            false,
+        )
+        .unwrap();
+        add_binding(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            AgentConfigInput {
+                alias: Some("relay/gpt-5-fast".to_string()),
+                reasoning_effort: Some("minimal".to_string()),
+                ..input(&sup.id, Protocol::Responses, "gpt-5")
+            },
+            false,
+        )
+        .unwrap();
+
+        let merged = expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None);
+        assert_eq!(merged.len(), 3);
+        let override_route = merged.iter().find(|r| r.alias == "relay/gpt-5").unwrap();
+        assert!(!override_route.from_supplier_binding);
+        assert_eq!(override_route.reasoning_effort.as_deref(), Some("xhigh"));
+        assert_eq!(override_route.context_length.as_deref(), Some("400k"));
+        assert!(merged.iter().any(|r| r.alias == "relay/gpt-5-fast"));
+
+        // RouteTable 也应一致
+        let table = crate::proxy::route_table::RouteTable::from_config(&cfg);
+        assert_eq!(
+            table
+                .list(AgentKind::Codex, Env::Wsl, Protocol::Responses)
+                .len(),
+            3
+        );
     }
 }

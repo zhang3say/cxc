@@ -26,6 +26,8 @@ import type {
   ModelTestResult,
   Protocol,
   ReasoningProbeReport,
+  SupplierBinding,
+  SupplierBindingInput,
 } from "@/lib/types";
 import {
   AGENT_LABELS,
@@ -38,12 +40,22 @@ import {
   validateAlias,
 } from "@/lib/types";
 
+export interface BindingPrefill {
+  supplier_id: string;
+  model: string;
+  protocol: Protocol;
+  key_id?: string;
+}
+
 interface BindingDialogProps {
   open: boolean;
   agent: AgentKind;
   env: Env;
   envLabel?: string;
   binding: AgentConfig | null;
+  supplierBinding: SupplierBinding | null;
+  existingSupplierBindings: SupplierBinding[];
+  prefill?: BindingPrefill | null;
   existingAliases: string[];
   suppliers: Config["suppliers"];
   isDefault: boolean;
@@ -51,6 +63,7 @@ interface BindingDialogProps {
   saving: boolean;
   onClose: () => void;
   onSubmit: (input: AgentConfigInput, setDefault: boolean) => Promise<void>;
+  onSubmitSupplier: (input: SupplierBindingInput) => Promise<void>;
   onTest: (
     supplierId: string,
     model: string,
@@ -78,6 +91,9 @@ export function BindingDialog({
   env,
   envLabel,
   binding,
+  supplierBinding,
+  existingSupplierBindings,
+  prefill,
   existingAliases,
   suppliers,
   isDefault,
@@ -85,11 +101,13 @@ export function BindingDialog({
   saving,
   onClose,
   onSubmit,
+  onSubmitSupplier,
   onTest,
   onProbeReasoning,
   onRefreshModels,
 }: BindingDialogProps) {
   const capabilities = CAPABILITIES[agent];
+  const [mode, setMode] = useState<"relay" | "single">("single");
   const [protocol, setProtocol] = useState<Protocol>(capabilities.protocols[0]);
   const [supplierId, setSupplierId] = useState("");
   const [keyId, setKeyId] = useState<string>("");
@@ -146,56 +164,148 @@ export function BindingDialog({
       setInitializedKey(null);
       return;
     }
-    const key = `${agent}:${env}:${binding?.id ?? "new"}`;
+    const key = `${agent}:${env}:${binding?.id ?? ""}:${supplierBinding?.id ?? ""}:${prefill ? `${prefill.supplier_id}:${prefill.model}` : "new"}`;
     if (initializedKey === key) return;
 
-    const initialProtocol =
-      binding?.protocol && capabilities.protocols.includes(binding.protocol)
-        ? binding.protocol
-        : capabilities.protocols[0];
-    const initialSupplier =
-      suppliers.find((item) => item.id === binding?.supplier_id) ??
-      suppliers.find((item) => item.protocols.includes(initialProtocol));
-    const initialModel = binding?.model ?? initialSupplier?.models[0]?.model ?? "";
-    const initialAlias =
-      binding?.alias || (initialSupplier && initialModel ? defaultAlias(initialSupplier, initialModel) : "");
+    const editingSupplier = Boolean(supplierBinding);
+    const editingSingle = Boolean(binding);
+    const initialMode: "relay" | "single" = editingSupplier
+      ? "relay"
+      : editingSingle || prefill
+        ? "single"
+        : "single";
 
+    const rawProto =
+      supplierBinding?.protocol ??
+      binding?.protocol ??
+      prefill?.protocol ??
+      capabilities.protocols[0];
+    const initialProtocol = capabilities.protocols.includes(rawProto)
+      ? rawProto
+      : capabilities.protocols[0];
+    const initialSupplier =
+      suppliers.find(
+        (item) =>
+          item.id ===
+          (supplierBinding?.supplier_id ??
+            binding?.supplier_id ??
+            prefill?.supplier_id),
+      ) ?? suppliers.find((item) => item.protocols.includes(initialProtocol));
+    const initialModel =
+      binding?.model ??
+      prefill?.model ??
+      initialSupplier?.models.find((m) => m.enabled !== false)?.model ??
+      initialSupplier?.models[0]?.model ??
+      "";
+    const initialModelEntry = initialSupplier?.models.find(
+      (item) => item.model === initialModel,
+    );
+    const initialAlias =
+      binding?.alias ||
+      (initialSupplier && initialModel
+        ? defaultAlias(initialSupplier, initialModel)
+        : "");
+
+    setMode(initialMode);
     setProtocol(initialProtocol);
     setSupplierId(initialSupplier?.id ?? "");
-    setKeyId(binding?.key_id ?? "");
+    setKeyId(supplierBinding?.key_id ?? binding?.key_id ?? prefill?.key_id ?? "");
     setModel(initialModel);
     setAlias(initialAlias);
     setAliasTouched(Boolean(binding?.alias));
-    setEnabled(binding?.enabled ?? true);
-    setReasoning(binding?.reasoning_effort ?? "");
-    const initialModelEntry = initialSupplier?.models.find(
-      (item) => item.model === initialModel,
+    setEnabled(supplierBinding?.enabled ?? binding?.enabled ?? true);
+    setReasoning(
+      supplierBinding?.reasoning_effort ??
+        binding?.reasoning_effort ??
+        initialModelEntry?.reasoning_effort ??
+        "",
     );
     setSupportedEfforts(
       binding?.supported_reasoning_efforts ??
         initialModelEntry?.reasoning_efforts,
     );
     setReasoningNotice(null);
-    setPlanReasoning(binding?.plan_reasoning_effort ?? "");
-    setContext(binding?.context_length ?? "");
-    setCompact(binding?.compact_ratio != null ? String(binding.compact_ratio) : "");
-    setOpus(binding?.claude_models?.opus ?? "");
-    setSonnet(binding?.claude_models?.sonnet ?? "");
-    setHaiku(binding?.claude_models?.haiku ?? "");
-    setFable(binding?.claude_models?.fable ?? "");
-    setSubagent(binding?.claude_models?.subagent ?? "");
-    setClaudeLockEffortEnv(Boolean(binding?.claude_lock_effort_env));
-    setClaudeAuthMode(binding?.claude_auth_mode ?? "auth_token");
-    setClaudeBehavesAs(binding?.claude_behaves_as ?? "");
-    setWebSearchMode(binding?.grok_web_search?.mode ?? "follow");
+    setPlanReasoning(
+      supplierBinding?.plan_reasoning_effort ??
+        binding?.plan_reasoning_effort ??
+        "",
+    );
+    setContext(
+      supplierBinding?.context_length ??
+        binding?.context_length ??
+        initialModelEntry?.context_length ??
+        "",
+    );
+    const initialCompact =
+      supplierBinding?.compact_ratio ??
+      binding?.compact_ratio ??
+      initialModelEntry?.compact_ratio;
+    setCompact(initialCompact != null ? String(initialCompact) : "");
+    const activeClaudeModels =
+      supplierBinding?.claude_models ?? binding?.claude_models;
+    setOpus(activeClaudeModels?.opus ?? "");
+    setSonnet(activeClaudeModels?.sonnet ?? "");
+    setHaiku(activeClaudeModels?.haiku ?? "");
+    setFable(activeClaudeModels?.fable ?? "");
+    setSubagent(activeClaudeModels?.subagent ?? "");
+    setClaudeLockEffortEnv(
+      Boolean(
+        supplierBinding?.claude_lock_effort_env ??
+          binding?.claude_lock_effort_env,
+      ),
+    );
+    setClaudeAuthMode(
+      supplierBinding?.claude_auth_mode ??
+        binding?.claude_auth_mode ??
+        "auth_token",
+    );
+    setClaudeBehavesAs(
+      supplierBinding?.claude_behaves_as ?? binding?.claude_behaves_as ?? "",
+    );
+    const activeWebSearch =
+      supplierBinding?.grok_web_search ?? binding?.grok_web_search;
+    setWebSearchMode(activeWebSearch?.mode ?? "follow");
     setWebSearchModel(
-      binding?.grok_web_search?.mode === "model" ? binding.grok_web_search.model : "",
+      activeWebSearch?.mode === "model" ? activeWebSearch.model : "",
     );
     setError(null);
     setTestResult(null);
     setRefreshError(null);
     setInitializedKey(key);
-  }, [open, agent, env, binding, suppliers, capabilities.protocols, initializedKey]);
+  }, [
+    open,
+    agent,
+    env,
+    binding,
+    supplierBinding,
+    prefill,
+    suppliers,
+    capabilities.protocols,
+    initializedKey,
+  ]);
+
+  const applyModelDefaults = (nextSupplier: typeof supplier, nextModel: string) => {
+    if (binding) return;
+    const entry = nextSupplier?.models.find((item) => item.model === nextModel);
+    if (!entry) return;
+    if (
+      entry.default_protocol &&
+      capabilities.protocols.includes(entry.default_protocol) &&
+      nextSupplier?.protocols.includes(entry.default_protocol)
+    ) {
+      setProtocol(entry.default_protocol);
+    }
+    if (entry.reasoning_effort !== undefined) {
+      setReasoning(entry.reasoning_effort ?? "");
+    }
+    setSupportedEfforts(entry.reasoning_efforts);
+    if (entry.context_length !== undefined) {
+      setContext(entry.context_length ?? "");
+    }
+    if (entry.compact_ratio !== undefined) {
+      setCompact(entry.compact_ratio != null ? String(entry.compact_ratio) : "");
+    }
+  };
 
   const syncAutoAlias = (nextSupplier: typeof supplier, nextModel: string) => {
     if (aliasTouched) return;
@@ -312,7 +422,98 @@ export function BindingDialog({
     };
   };
 
+  const isEditing = Boolean(binding || supplierBinding);
+  const boundSupplierIds = useMemo(
+    () =>
+      new Set(
+        existingSupplierBindings
+          .filter((item) => !supplierBinding || item.id !== supplierBinding.id)
+          .map((item) => item.supplier_id),
+      ),
+    [existingSupplierBindings, supplierBinding],
+  );
+  const relayEnabledModelCount = useMemo(() => {
+    if (!supplier) return 0;
+    const excluded = new Set(supplierBinding?.excluded_models ?? []);
+    return supplier.models.filter(
+      (m) => m.enabled !== false && !excluded.has(m.model),
+    ).length;
+  }, [supplier, supplierBinding]);
+  const overridesRelayModel = useMemo(() => {
+    if (mode !== "single" || !supplier || !model.trim()) return false;
+    const expectedAlias = defaultAlias(supplier, model.trim());
+    if (alias.trim() !== expectedAlias) return false;
+    return existingSupplierBindings.some(
+      (sb) => sb.enabled && sb.supplier_id === supplier.id,
+    );
+  }, [mode, supplier, model, alias, existingSupplierBindings]);
+
   const submit = async (setDefault: boolean) => {
+    if (mode === "relay") {
+      if (!supplierId) {
+        setError(t.selectSupplier);
+        return;
+      }
+      if (!supplier?.protocols.includes(protocol)) {
+        setError(t.protocolMissing);
+        return;
+      }
+      const compactValue =
+        capabilities.compact_ratio && compact.trim() ? Number(compact) : undefined;
+      if (
+        compactValue != null &&
+        (!Number.isInteger(compactValue) || compactValue < 70 || compactValue > 100)
+      ) {
+        setError(t.compactRange);
+        return;
+      }
+      setError(null);
+      try {
+        await onSubmitSupplier({
+          supplier_id: supplierId,
+          key_id: keyId || undefined,
+          protocol,
+          enabled,
+          reasoning_effort: capabilities.reasoning_effort
+            ? reasoning || undefined
+            : undefined,
+          plan_reasoning_effort: capabilities.plan_reasoning_effort
+            ? planReasoning || undefined
+            : undefined,
+          context_length: capabilities.context_length
+            ? context.trim() || undefined
+            : undefined,
+          compact_ratio: compactValue,
+          claude_models: capabilities.claude_models
+            ? {
+                opus: opus.trim() || undefined,
+                sonnet: sonnet.trim() || undefined,
+                haiku: haiku.trim() || undefined,
+                fable: fable.trim() || undefined,
+                subagent: subagent.trim() || undefined,
+              }
+            : undefined,
+          claude_lock_effort_env: capabilities.claude_effort_lock
+            ? claudeLockEffortEnv
+            : undefined,
+          claude_auth_mode: capabilities.claude_auth_mode
+            ? claudeAuthMode
+            : undefined,
+          claude_behaves_as:
+            agent === "claude" ? claudeBehavesAs.trim() || undefined : undefined,
+          grok_web_search: capabilities.grok_web_search
+            ? webSearchMode === "model"
+              ? { mode: "model", model: webSearchModel.trim() }
+              : { mode: webSearchMode }
+            : undefined,
+          excluded_models: supplierBinding?.excluded_models,
+        });
+      } catch (submitError) {
+        setError(errorText(submitError));
+      }
+      return;
+    }
+
     const input = buildInput();
     if (!input) return;
     try {
@@ -401,7 +602,13 @@ export function BindingDialog({
       >
         <DialogHeader className="mb-4 shrink-0 gap-1.5 border-b border-border pb-4">
           <DialogTitle className="text-base font-bold tracking-tight">
-            {binding ? t.editBinding : t.newBinding}
+            {supplierBinding
+              ? t.editSupplierBinding
+              : binding
+                ? t.editBinding
+                : mode === "relay"
+                  ? t.newSupplierBinding
+                  : t.newBinding}
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
             {AGENT_LABELS[agent]} · {envLabel ?? ENV_LABELS[env]}
@@ -410,6 +617,33 @@ export function BindingDialog({
         </DialogHeader>
 
         <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
+          {!isEditing ? (
+            <div className="flex rounded-lg border border-border bg-muted/60 p-0.5">
+              {(
+                [
+                  { id: "relay" as const, label: t.bindingModeRelay },
+                  { id: "single" as const, label: t.bindingModeSingle },
+                ]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setMode(opt.id);
+                    setError(null);
+                  }}
+                  className={`flex-1 rounded-md py-1.5 text-xs font-semibold transition-colors ${
+                    mode === opt.id
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground">
@@ -434,7 +668,10 @@ export function BindingDialog({
                 placeholder={t.selectSupplier}
                 options={compatibleSuppliers.map((item) => ({
                   value: item.id,
-                  label: item.name,
+                  label:
+                    mode === "relay" && boundSupplierIds.has(item.id)
+                      ? `${item.name} ${t.supplierAlreadyBound}`
+                      : item.name,
                 }))}
               />
             </div>
@@ -470,64 +707,91 @@ export function BindingDialog({
             </p>
           ) : null}
 
-          <div className="space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground">
-              {t.model}
-            </Label>
-            <ModelPicker
-              value={model}
-              models={supplier?.models ?? []}
-              placeholder={t.manualModel}
-              disabled={saving || !supplierId}
-              refreshing={refreshing}
-              refreshError={refreshError}
-              onChange={(next) => {
-                setModel(next);
-                syncAutoAlias(supplier, next);
-                setTestResult(null);
-              }}
-              onOpenChange={setPickerOpen}
-              onRefresh={async () => {
-                if (!supplierId) return;
-                setRefreshing(true);
-                setRefreshError(null);
-                try {
-                  await onRefreshModels(supplierId);
-                } catch (refreshFailure) {
-                  setRefreshError(errorText(refreshFailure));
-                } finally {
-                  setRefreshing(false);
-                }
-              }}
-              t={t}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground">
-              {t.aliasLabel}
-            </Label>
-            <Input
-              value={alias}
-              onChange={(event) => {
-                setAliasTouched(true);
-                setAlias(event.target.value);
-              }}
-              placeholder={t.aliasPlaceholder}
-              className={`h-9 rounded-md bg-input font-mono text-xs ${
-                alias.trim() && aliasError
-                  ? "border-red-400 focus-visible:ring-red-400/30"
-                  : "border-border"
-              }`}
-            />
-            {alias.trim() && aliasError ? (
-              <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
-                {aliasError}
+          {mode === "relay" ? (
+            <div className="rounded-lg border border-border bg-muted/35 px-3 py-2.5 text-xs">
+              <p className="font-semibold text-foreground">
+                {t.supplierModelsPreviewCount(
+                  relayEnabledModelCount,
+                  supplier?.models.length ?? 0,
+                )}
               </p>
-            ) : (
-              <p className="text-[11px] text-muted-foreground">{t.aliasHint}</p>
-            )}
-          </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                {t.supplierBindingHint}
+              </p>
+              {(agent === "antigravity" || agent === "agy") &&
+              relayEnabledModelCount > 32 ? (
+                <p className="mt-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                  {t.antigravityLimitWarn(relayEnabledModelCount)}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground">
+                  {t.model}
+                </Label>
+                <ModelPicker
+                  value={model}
+                  models={supplier?.models ?? []}
+                  placeholder={t.manualModel}
+                  disabled={saving || !supplierId}
+                  refreshing={refreshing}
+                  refreshError={refreshError}
+                  onChange={(next) => {
+                    setModel(next);
+                    syncAutoAlias(supplier, next);
+                    applyModelDefaults(supplier, next);
+                    setTestResult(null);
+                  }}
+                  onOpenChange={setPickerOpen}
+                  onRefresh={async () => {
+                    if (!supplierId) return;
+                    setRefreshing(true);
+                    setRefreshError(null);
+                    try {
+                      await onRefreshModels(supplierId);
+                    } catch (refreshFailure) {
+                      setRefreshError(errorText(refreshFailure));
+                    } finally {
+                      setRefreshing(false);
+                    }
+                  }}
+                  t={t}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground">
+                  {t.aliasLabel}
+                </Label>
+                <Input
+                  value={alias}
+                  onChange={(event) => {
+                    setAliasTouched(true);
+                    setAlias(event.target.value);
+                  }}
+                  placeholder={t.aliasPlaceholder}
+                  className={`h-9 rounded-md bg-input font-mono text-xs ${
+                    alias.trim() && aliasError
+                      ? "border-red-400 focus-visible:ring-red-400/30"
+                      : "border-border"
+                  }`}
+                />
+                {alias.trim() && aliasError ? (
+                  <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                    {aliasError}
+                  </p>
+                ) : overridesRelayModel ? (
+                  <p className="text-[11px] font-medium text-primary">
+                    {t.overrideHint}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">{t.aliasHint}</p>
+                )}
+              </div>
+            </>
+          )}
 
           <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/35 p-3">
             <input
@@ -546,7 +810,7 @@ export function BindingDialog({
             </span>
           </label>
 
-          {testResult ? (
+          {mode === "single" && testResult ? (
             <div
               role="status"
               aria-live="polite"
@@ -622,7 +886,8 @@ export function BindingDialog({
                 ) : null}
               </div>
 
-              <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+              {mode === "single" ? (
+                <div className="space-y-1.5 border-t border-border/60 pt-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <Label className="text-[11px] font-semibold text-muted-foreground">
                     {t.supportedReasoningLabel}
@@ -679,7 +944,12 @@ export function BindingDialog({
                     {reasoningNotice.text}
                   </p>
                 ) : null}
-              </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  {t.supplierFallbackDefaults}
+                </p>
+              )}
             </div>
           ) : null}
 
@@ -828,24 +1098,26 @@ export function BindingDialog({
           <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
             {t.cancel}
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void runTest()}
-            disabled={testing || saving || !supplierId || !model.trim()}
-          >
-            {testing ? (
-              <Loader2 className="size-3.5 animate-spin" />
-            ) : (
-              <Activity className="size-3.5" />
-            )}
-            {t.test}
-          </Button>
+          {mode === "single" ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void runTest()}
+              disabled={testing || saving || !supplierId || !model.trim()}
+            >
+              {testing ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <Activity className="size-3.5" />
+              )}
+              {t.test}
+            </Button>
+          ) : null}
           <Button size="sm" onClick={() => void submit(false)} disabled={saving}>
             {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
             {saving ? t.saving : t.save}
           </Button>
-          {!binding && enabled ? (
+          {mode === "single" && !binding && enabled ? (
             <Button
               size="sm"
               variant="secondary"

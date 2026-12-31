@@ -563,6 +563,7 @@ pub(crate) fn agents_from_v5(legacy: LegacyAgentsV5) -> Agents {
                     default_binding_id,
                     antigravity_wire_protocol: slot.antigravity_wire_protocol,
                     bindings: slot.bindings.clone(),
+                    ..AgentSlot::default()
                 }),
             );
         }
@@ -718,6 +719,7 @@ pub(crate) fn agents_from_v3(legacy: &LegacyAgentsV3) -> Agents {
                     default_binding_id: Some(config.id.clone()),
                     antigravity_wire_protocol: None,
                     bindings: vec![config],
+                    ..AgentSlot::default()
                 }),
             );
         }
@@ -849,6 +851,7 @@ impl LegacyAgentV2 {
             default_binding_id: active_id,
             antigravity_wire_protocol: None,
             bindings,
+            ..AgentSlot::default()
         })
     }
 }
@@ -1198,6 +1201,7 @@ migrated_from_v1: true
             default_binding_id: Some("b1".to_string()),
             antigravity_wire_protocol: None,
             bindings: vec![binding("b1", "gpt-5")],
+            ..AgentSlot::default()
         });
         save_to(&path, &cfg).unwrap();
 

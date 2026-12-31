@@ -75,7 +75,22 @@ pub fn merge_payload(cfg: &mut Config, payload: SyncPayload) -> MergeReport {
             remote_slot
                 .bindings
                 .retain(|binding| cfg.supplier(&binding.supplier_id).is_some());
-            if remote_slot.bindings.is_empty() {
+            for sb in &mut remote_slot.supplier_bindings {
+                let orig_supplier_id = sb.supplier_id.clone();
+                if let Some(orig_key_id) = sb.key_id.as_deref()
+                    && let Some(mapped_key) =
+                        key_id_map.get(&(orig_supplier_id.clone(), orig_key_id.to_string()))
+                {
+                    sb.key_id = Some(mapped_key.clone());
+                }
+                if let Some(supplier_id) = id_map.get(&orig_supplier_id) {
+                    sb.supplier_id = supplier_id.clone();
+                }
+            }
+            remote_slot
+                .supplier_bindings
+                .retain(|sb| cfg.supplier(&sb.supplier_id).is_some());
+            if remote_slot.bindings.is_empty() && remote_slot.supplier_bindings.is_empty() {
                 continue;
             }
             if remote_slot
@@ -105,8 +120,25 @@ pub fn merge_payload(cfg: &mut Config, payload: SyncPayload) -> MergeReport {
                     report.bindings_added += 1;
                 }
             }
-            if local.default_binding_id.is_none() {
+            for remote_sb in remote_slot.supplier_bindings {
+                if let Some(existing) = local.supplier_binding_mut(&remote_sb.id) {
+                    *existing = remote_sb;
+                    report.bindings_updated += 1;
+                } else if let Some(existing) = local
+                    .supplier_bindings
+                    .iter_mut()
+                    .find(|sb| sb.supplier_id == remote_sb.supplier_id)
+                {
+                    *existing = remote_sb;
+                    report.bindings_updated += 1;
+                } else {
+                    local.supplier_bindings.push(remote_sb);
+                    report.bindings_added += 1;
+                }
+            }
+            if local.default_binding_id.is_none() && local.default_alias.is_none() {
                 local.default_binding_id = remote_slot.default_binding_id;
+                local.default_alias = remote_slot.default_alias;
             }
             if local.antigravity_wire_protocol.is_none() {
                 local.antigravity_wire_protocol = remote_slot.antigravity_wire_protocol;
@@ -153,7 +185,7 @@ fn count_bindings(agents: &Agents) -> usize {
             Env::ALL
                 .iter()
                 .filter_map(|env| agents.get(*kind).get(*env))
-                .map(|slot: &AgentSlot| slot.bindings.len())
+                .map(|slot: &AgentSlot| slot.bindings.len() + slot.supplier_bindings.len())
                 .sum::<usize>()
         })
         .sum()
@@ -185,10 +217,32 @@ fn merge_supplier(local: &mut Supplier, remote: &Supplier) -> HashMap<String, St
                     .copied()
                     .chain(remote_model.protocols.iter().copied()),
             );
+            local_model.enabled = remote_model.enabled;
+            if remote_model.default_protocol.is_some() {
+                local_model.default_protocol = remote_model.default_protocol;
+            }
+            if remote_model.reasoning_effort.is_some() {
+                local_model.reasoning_effort = remote_model.reasoning_effort.clone();
+            }
+            if remote_model.reasoning_efforts.is_some() {
+                local_model.reasoning_efforts = remote_model.reasoning_efforts.clone();
+            }
+            if remote_model.context_length.is_some() {
+                local_model.context_length = remote_model.context_length.clone();
+            }
+            if remote_model.compact_ratio.is_some() {
+                local_model.compact_ratio = remote_model.compact_ratio;
+            }
         } else {
             local.models.push(SupplierModel {
                 model: remote_model.model.clone(),
                 protocols: remote_model.protocols.clone(),
+                enabled: remote_model.enabled,
+                default_protocol: remote_model.default_protocol,
+                reasoning_effort: remote_model.reasoning_effort.clone(),
+                context_length: remote_model.context_length.clone(),
+                compact_ratio: remote_model.compact_ratio,
+                reasoning_efforts: remote_model.reasoning_efforts.clone(),
                 ..SupplierModel::default()
             });
         }
@@ -293,6 +347,7 @@ mod tests {
                 default_binding_id: Some("b1".to_string()),
                 antigravity_wire_protocol: None,
                 bindings: vec![first],
+                ..AgentSlot::default()
             }),
         );
         (cfg, id)
@@ -383,5 +438,63 @@ mod tests {
         assert_eq!(slot.bindings.len(), 1);
         assert!(slot.connected);
         assert!(local.agent(AgentKind::Codex).get(Env::Windows).is_none());
+    }
+
+    #[test]
+    fn merge_preserves_supplier_bindings_and_model_defaults() {
+        let (mut local, _) = config_with_supplier();
+        let (mut remote_cfg, remote_sup_id) = config_with_supplier();
+        remote_cfg.suppliers[0].models.push(SupplierModel {
+            model: "gpt-5".to_string(),
+            protocols: vec![Protocol::Responses],
+            enabled: false,
+            default_protocol: Some(Protocol::Responses),
+            reasoning_effort: Some("high".to_string()),
+            reasoning_efforts: Some(vec!["low".to_string(), "high".to_string()]),
+            context_length: Some("400k".to_string()),
+            compact_ratio: Some(85),
+            ..SupplierModel::default()
+        });
+        remote_cfg
+            .agent_mut(AgentKind::Codex)
+            .slot_mut(Env::Wsl)
+            .supplier_bindings
+            .push(crate::agent::SupplierBinding {
+                id: "sb-remote".to_string(),
+                supplier_id: remote_sup_id,
+                key_id: None,
+                protocol: Protocol::Responses,
+                enabled: true,
+                reasoning_effort: Some("medium".to_string()),
+                plan_reasoning_effort: None,
+                context_length: None,
+                compact_ratio: None,
+                claude_models: None,
+                claude_lock_effort_env: None,
+                claude_auth_mode: None,
+                claude_behaves_as: None,
+                grok_web_search: None,
+                excluded_models: Vec::new(),
+            });
+
+        let payload = super::super::build_payload(&remote_cfg);
+        let raw = super::super::pack_payload(&payload, None).unwrap();
+        let unpacked = super::super::unpack_payload(&raw, None).unwrap();
+        merge_payload(&mut local, unpacked);
+
+        let model = &local.suppliers[0].models[0];
+        assert!(!model.enabled);
+        assert_eq!(model.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(model.context_length.as_deref(), Some("400k"));
+        assert_eq!(model.compact_ratio, Some(85));
+        assert_eq!(
+            local
+                .agent(AgentKind::Codex)
+                .get(Env::Wsl)
+                .unwrap()
+                .supplier_bindings
+                .len(),
+            1
+        );
     }
 }

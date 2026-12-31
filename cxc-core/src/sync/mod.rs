@@ -155,12 +155,17 @@ fn sanitize_supplier(supplier: &Supplier) -> Supplier {
             .map(|model| SupplierModel {
                 model: model.model.clone(),
                 protocols: model.protocols.clone(),
+                enabled: model.enabled,
+                default_protocol: model.default_protocol,
+                reasoning_effort: model.reasoning_effort.clone(),
+                context_length: model.context_length.clone(),
+                compact_ratio: model.compact_ratio,
                 last_test: None,
                 latency_ms: None,
                 last_ok: None,
                 last_error: None,
                 tested_key_id: None,
-                reasoning_efforts: None,
+                reasoning_efforts: model.reasoning_efforts.clone(),
             })
             .collect(),
     }
@@ -444,6 +449,7 @@ mod tests {
                 default_binding_id: Some("b1".to_string()),
                 antigravity_wire_protocol: None,
                 bindings: vec![first, second],
+                ..AgentSlot::default()
             }),
         );
         cfg

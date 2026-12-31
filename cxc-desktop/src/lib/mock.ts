@@ -14,9 +14,12 @@ import type {
   Protocol,
   ProxyStatusSnapshot,
   Supplier,
+  SupplierBinding,
+  SupplierBindingInput,
   SupplierInput,
   SupplierKey,
   SupplierKeyInput,
+  SupplierModelDefaultsInput,
   SyncConfig,
 } from "./types";
 import {
@@ -26,6 +29,7 @@ import {
   agentProxyUrl,
   defaultAlias,
   effectiveKey,
+  expandSlotRoutes,
   maskToken,
   validateAlias,
 } from "./types";
@@ -388,11 +392,13 @@ function supplierOf(config: Config, supplierId: string): Supplier {
 
 function references(config: Config, supplierId: string): string[] {
   return AGENT_KINDS.filter((kind) =>
-    ENVS.some((env) =>
-      (config.agents[kind]?.[env]?.bindings ?? []).some(
-        (binding) => binding.supplier_id === supplierId,
-      ),
-    ),
+    ENVS.some((env) => {
+      const slot = config.agents[kind]?.[env];
+      return (
+        (slot?.bindings ?? []).some((binding) => binding.supplier_id === supplierId) ||
+        (slot?.supplier_bindings ?? []).some((binding) => binding.supplier_id === supplierId)
+      );
+    }),
   );
 }
 
@@ -718,7 +724,8 @@ export async function mockInvoke<T>(
       const kind = agentKey(payload.agent as string);
       const env = envKey(payload.env as string);
       const slot = config.agents[kind]?.[env];
-      if (!slot || !slot.bindings.some((b) => b.enabled)) {
+      const expanded = expandSlotRoutes(config, kind, env);
+      if (!slot || expanded.length === 0) {
         throw new Error("没有已启用的模型绑定，请先添加并启用至少一条模型");
       }
       slot.connected = true;
@@ -743,12 +750,14 @@ export async function mockInvoke<T>(
       const kind = agentKey(payload.agent as string);
       const env = envKey(payload.env as string);
       const slot = config.agents[kind]?.[env];
-      if (!slot || !slot.bindings.some((b) => b.enabled)) {
+      const enabled = expandSlotRoutes(config, kind, env);
+      if (!slot || enabled.length === 0) {
         throw new Error("没有已启用的模型绑定，请先添加并启用至少一条模型");
       }
-      const enabled = slot.bindings.filter((b) => b.enabled);
       const def =
-        enabled.find((b) => b.id === slot.default_binding_id) ?? enabled[0];
+        enabled.find((b) => b.binding_id === slot.default_binding_id) ??
+        enabled.find((b) => b.alias === slot.default_alias) ??
+        enabled[0];
       const sep = env === "windows" ? "\\" : "/";
       const proxyUrl = agentProxyUrl(
         kind,
@@ -845,10 +854,37 @@ export async function mockInvoke<T>(
           previous.find((entry) => entry.model === model) ?? {
             model,
             protocols: [],
+            enabled: !/image|speech|tts|seedance|embedding|rerank|moderation/i.test(model),
           },
       );
       save(config);
-      return { config: clone(config), models } as T;
+      return { config: clone(config), models, warnings: [] } as T;
+    }
+
+    case "set_supplier_model_enabled": {
+      const supplier = supplierOf(config, payload.id as string);
+      const modelName = (payload.model as string).trim();
+      const entry = supplier.models.find((item) => item.model === modelName);
+      if (!entry) throw new Error(`模型不存在：${modelName}`);
+      entry.enabled = Boolean(payload.enabled);
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "update_supplier_model_defaults": {
+      const supplier = supplierOf(config, payload.id as string);
+      const modelName = (payload.model as string).trim();
+      const input = payload.input as SupplierModelDefaultsInput;
+      const entry = supplier.models.find((item) => item.model === modelName);
+      if (!entry) throw new Error(`模型不存在：${modelName}`);
+      entry.enabled = input.enabled;
+      entry.default_protocol = input.default_protocol || undefined;
+      entry.reasoning_effort = input.reasoning_effort?.trim() || undefined;
+      entry.reasoning_efforts = input.reasoning_efforts;
+      entry.context_length = input.context_length?.trim() || undefined;
+      entry.compact_ratio = input.compact_ratio;
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
     }
 
     case "test_supplier_model": {
@@ -1068,6 +1104,123 @@ export async function mockInvoke<T>(
       if (!slot || !target) throw new Error("绑定不存在");
       if (!target.enabled) throw new Error("该绑定已禁用，无法设为默认模型");
       slot.default_binding_id = bindingId;
+      slot.default_alias = null;
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "set_default_route_alias": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const alias = (payload.alias as string).trim();
+      const slot = config.agents[agent]?.[env];
+      if (!slot) throw new Error("该 Agent 还没有配置");
+      const matched = expandSlotRoutes(config, agent, env).find(
+        (route) => route.alias === alias,
+      );
+      if (!matched) throw new Error(`未找到对应的模型路由别名：${alias}`);
+      if (matched.from_supplier_binding) {
+        slot.default_binding_id = null;
+        slot.default_alias = matched.alias;
+      } else {
+        slot.default_binding_id = matched.binding_id;
+        slot.default_alias = null;
+      }
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "add_supplier_binding": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const input = payload.input as SupplierBindingInput;
+      const supplier = supplierOf(config, input.supplier_id);
+      const slot = config.agents[agent]?.[env] ?? {
+        connected: false,
+        bindings: [],
+        supplier_bindings: [],
+      };
+      const list = slot.supplier_bindings ?? [];
+      if (list.some((item) => item.supplier_id === input.supplier_id)) {
+        throw new Error(`该 Agent 已绑定中转站：${supplier.name}`);
+      }
+      const created: SupplierBinding = {
+        id: `sb-${id().slice(0, 8)}`,
+        supplier_id: input.supplier_id,
+        key_id: input.key_id,
+        protocol: input.protocol,
+        enabled: input.enabled ?? true,
+        reasoning_effort: input.reasoning_effort || undefined,
+        plan_reasoning_effort: input.plan_reasoning_effort || undefined,
+        context_length: input.context_length?.trim() || undefined,
+        compact_ratio: input.compact_ratio,
+        claude_models: normalizeClaudeModels(input.claude_models),
+        claude_lock_effort_env: input.claude_lock_effort_env || undefined,
+        claude_auth_mode: input.claude_auth_mode || undefined,
+        claude_behaves_as: input.claude_behaves_as?.trim() || undefined,
+        grok_web_search: normalizeWebSearch(input.grok_web_search),
+        excluded_models: input.excluded_models ?? [],
+      };
+      slot.supplier_bindings = [...list, created];
+      config.agents[agent] = { ...config.agents[agent], [env]: slot };
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "edit_supplier_binding": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const sbId = payload.id as string;
+      const input = payload.input as SupplierBindingInput;
+      const slot = config.agents[agent]?.[env];
+      const list = slot?.supplier_bindings ?? [];
+      const index = list.findIndex((item) => item.id === sbId);
+      if (!slot || index < 0) throw new Error("绑定不存在");
+      list[index] = {
+        id: sbId,
+        supplier_id: input.supplier_id,
+        key_id: input.key_id,
+        protocol: input.protocol,
+        enabled: input.enabled ?? true,
+        reasoning_effort: input.reasoning_effort || undefined,
+        plan_reasoning_effort: input.plan_reasoning_effort || undefined,
+        context_length: input.context_length?.trim() || undefined,
+        compact_ratio: input.compact_ratio,
+        claude_models: normalizeClaudeModels(input.claude_models),
+        claude_lock_effort_env: input.claude_lock_effort_env || undefined,
+        claude_auth_mode: input.claude_auth_mode || undefined,
+        claude_behaves_as: input.claude_behaves_as?.trim() || undefined,
+        grok_web_search: normalizeWebSearch(input.grok_web_search),
+        excluded_models: input.excluded_models ?? [],
+      };
+      slot.supplier_bindings = list;
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "delete_supplier_binding": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const sbId = payload.id as string;
+      const slot = config.agents[agent]?.[env];
+      if (!slot) throw new Error("绑定不存在");
+      slot.supplier_bindings = (slot.supplier_bindings ?? []).filter(
+        (item) => item.id !== sbId,
+      );
+      reconcileDefault(slot);
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "set_supplier_binding_enabled": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const sbId = payload.id as string;
+      const enabled = Boolean(payload.enabled);
+      const slot = config.agents[agent]?.[env];
+      const target = (slot?.supplier_bindings ?? []).find((item) => item.id === sbId);
+      if (!slot || !target) throw new Error("绑定不存在");
+      target.enabled = enabled;
       save(config);
       return { config: clone(config), warnings: [] } as T;
     }

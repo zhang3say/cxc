@@ -58,11 +58,30 @@ pub fn effective_key<'a>(supplier: &'a Supplier, key_id: Option<&str>) -> Option
         .or_else(|| supplier.default_key())
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct SupplierModel {
     pub model: String,
     #[serde(default)]
     pub protocols: Vec<Protocol>,
+    /// 是否在 Agent 整站绑定时对外暴露该模型。
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 模型级默认协议（为空时跟随整站绑定的协议）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_protocol: Option<Protocol>,
+    /// 模型级默认推理强度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// 模型级默认上下文长度（如 `200k` / `1m`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<String>,
+    /// 模型级默认自动压缩比例（70..=100）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_ratio: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_test: Option<DateTime<Local>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,6 +96,54 @@ pub struct SupplierModel {
     /// 探测到的该模型支持的推理档位（`None` 表示未探测，空数组表示不支持推理）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_efforts: Option<Vec<String>>,
+}
+
+impl Default for SupplierModel {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            protocols: Vec::new(),
+            enabled: true,
+            default_protocol: None,
+            reasoning_effort: None,
+            context_length: None,
+            compact_ratio: None,
+            last_test: None,
+            latency_ms: None,
+            last_ok: None,
+            last_error: None,
+            tested_key_id: None,
+            reasoning_efforts: None,
+        }
+    }
+}
+
+impl SupplierModel {
+    /// 拉取或首次记录模型时使用：聊天模型默认开启，非聊天模型（生图/语音/视频/向量/重排等）默认关闭。
+    pub fn discovered(model: &str) -> Self {
+        let model = model.trim();
+        Self {
+            model: model.to_string(),
+            enabled: !crate::connectivity::is_non_chat_model(model),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct SupplierModelDefaultsInput {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub default_protocol: Option<Protocol>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub reasoning_efforts: Option<Vec<String>>,
+    #[serde(default)]
+    pub context_length: Option<String>,
+    #[serde(default)]
+    pub compact_ratio: Option<u8>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -154,6 +221,10 @@ pub enum SupplierError {
     KeyReferenced(String, String),
     #[error("供应商仍被以下绑定引用：{0}")]
     Referenced(String),
+    #[error("模型不存在：{0}")]
+    ModelNotFound(String),
+    #[error("该中转站尚未确认支持 {0} 协议")]
+    UnsupportedModelProtocol(&'static str),
 }
 
 pub fn new_id() -> String {
@@ -337,6 +408,9 @@ fn referencing_agents(
                     slot.bindings.iter().any(|binding| {
                         binding.supplier_id == supplier_id
                             && binding.key_id.as_deref() == Some(*key_id)
+                    }) || slot.supplier_bindings.iter().any(|binding| {
+                        binding.supplier_id == supplier_id
+                            && binding.key_id.as_deref() == Some(*key_id)
                     })
                 })
             });
@@ -377,6 +451,10 @@ pub fn remove_supplier(cfg: &mut Config, id: &str) -> Result<(), SupplierError> 
                 slot.bindings
                     .iter()
                     .any(|binding| binding.supplier_id == id)
+                    || slot
+                        .supplier_bindings
+                        .iter()
+                        .any(|binding| binding.supplier_id == id)
             })
         }) {
             references.push(kind.display_name().to_string());
@@ -401,10 +479,7 @@ pub fn merge_discovered_models(supplier: &mut Supplier, models: Vec<String>) {
             continue;
         }
         if !supplier.models.iter().any(|entry| entry.model == model) {
-            supplier.models.push(SupplierModel {
-                model: model.to_string(),
-                ..SupplierModel::default()
-            });
+            supplier.models.push(SupplierModel::discovered(model));
         }
     }
 }
@@ -424,10 +499,7 @@ pub fn replace_discovered_models(supplier: &mut Supplier, models: Vec<String>) {
             .iter()
             .find(|entry| entry.model == model)
             .cloned()
-            .unwrap_or_else(|| SupplierModel {
-                model: model.to_string(),
-                ..SupplierModel::default()
-            });
+            .unwrap_or_else(|| SupplierModel::discovered(model));
         entry.model = model.to_string();
         next.push(entry);
     }
@@ -471,14 +543,13 @@ pub fn record_model_test(
         }
     } else {
         supplier.models.push(SupplierModel {
-            model: model.to_string(),
             protocols: if ok { vec![protocol] } else { Vec::new() },
             last_test: Some(Local::now()),
             latency_ms: Some(latency_ms),
             last_ok: Some(ok),
             last_error: error,
             tested_key_id,
-            reasoning_efforts: None,
+            ..SupplierModel::discovered(model)
         });
     }
     Ok(())
@@ -548,7 +619,6 @@ pub fn record_model_outcomes(
             }
         } else {
             supplier.models.push(SupplierModel {
-                model: model.to_string(),
                 protocols: Protocol::normalize_all(ok_protocols),
                 last_test: Some(now),
                 latency_ms: Some(chosen.result.latency_ms),
@@ -559,7 +629,7 @@ pub fn record_model_outcomes(
                     chosen.result.error.clone()
                 },
                 tested_key_id: tested_key_id.clone(),
-                reasoning_efforts: None,
+                ..SupplierModel::discovered(model)
             });
         }
     }
@@ -585,12 +655,75 @@ pub fn record_model_reasoning_efforts(
         entry.reasoning_efforts = Some(normalized);
     } else {
         supplier.models.push(SupplierModel {
-            model: model.to_string(),
             reasoning_efforts: Some(normalized),
-            ..SupplierModel::default()
+            ..SupplierModel::discovered(model)
         });
     }
     Ok(())
+}
+
+/// 快速切换中转站下某个模型的暴露开关（供整站绑定展开使用）。
+pub fn set_model_enabled(
+    cfg: &mut Config,
+    supplier_id: &str,
+    model: &str,
+    enabled: bool,
+) -> Result<(), SupplierError> {
+    let supplier = cfg
+        .supplier_mut(supplier_id)
+        .ok_or_else(|| SupplierError::NotFound(supplier_id.to_string()))?;
+    let model = model.trim();
+    let entry = supplier
+        .models
+        .iter_mut()
+        .find(|e| e.model == model)
+        .ok_or_else(|| SupplierError::ModelNotFound(model.to_string()))?;
+    entry.enabled = enabled;
+    Ok(())
+}
+
+/// 更新中转站下某个模型的暴露开关与默认参数。
+pub fn update_model_defaults(
+    cfg: &mut Config,
+    supplier_id: &str,
+    model: &str,
+    input: SupplierModelDefaultsInput,
+) -> Result<SupplierModel, SupplierError> {
+    let supplier = cfg
+        .supplier_mut(supplier_id)
+        .ok_or_else(|| SupplierError::NotFound(supplier_id.to_string()))?;
+    let model = model.trim();
+    if let Some(proto) = input.default_protocol
+        && !supplier.protocols.is_empty()
+        && !supplier.protocols.contains(&proto)
+    {
+        return Err(SupplierError::UnsupportedModelProtocol(proto.as_str()));
+    }
+    let entry = supplier
+        .models
+        .iter_mut()
+        .find(|e| e.model == model)
+        .ok_or_else(|| SupplierError::ModelNotFound(model.to_string()))?;
+
+    entry.enabled = input.enabled;
+    entry.default_protocol = input.default_protocol;
+    entry.reasoning_effort = input
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("none"))
+        .map(str::to_string);
+    entry.reasoning_efforts = input
+        .reasoning_efforts
+        .map(|list| crate::agent::normalize_reasoning_efforts(&list));
+    entry.context_length = input
+        .context_length
+        .as_deref()
+        .and_then(crate::agent::canonical_context_length);
+    entry.compact_ratio = input
+        .compact_ratio
+        .filter(|ratio| (70..=100).contains(ratio));
+    Ok(entry.clone())
 }
 
 pub fn find_model<'a>(supplier: &'a Supplier, model: &str) -> Option<&'a SupplierModel> {
@@ -825,6 +958,7 @@ mod tests {
                     claude_behaves_as: None,
                     grok_web_search: None,
                 }],
+                ..AgentSlot::default()
             }),
         );
 
@@ -933,6 +1067,7 @@ mod tests {
                     claude_behaves_as: None,
                     grok_web_search: None,
                 }],
+                ..AgentSlot::default()
             }),
         );
         assert!(matches!(
@@ -1053,5 +1188,110 @@ mod tests {
             supplier.default_key_id.as_deref(),
             Some(supplier.keys[0].id.as_str())
         );
+    }
+
+    #[test]
+    fn discovered_models_auto_disable_non_chat_and_preserve_user_defaults() {
+        let mut supplier = supplier_with_models(Vec::new());
+        replace_discovered_models(
+            &mut supplier,
+            vec![
+                "gpt-5".to_string(),
+                "dall-e-3".to_string(),
+                "text-embedding-3-small".to_string(),
+            ],
+        );
+        assert_eq!(supplier.models.len(), 3);
+        assert!(supplier.models[0].enabled);
+        assert!(!supplier.models[1].enabled);
+        assert!(!supplier.models[2].enabled);
+
+        let mut cfg = Config {
+            suppliers: vec![supplier],
+            ..Config::default()
+        };
+        let updated = update_model_defaults(
+            &mut cfg,
+            "s1",
+            "gpt-5",
+            SupplierModelDefaultsInput {
+                enabled: false,
+                default_protocol: Some(Protocol::Responses),
+                reasoning_effort: Some(" high ".to_string()),
+                reasoning_efforts: Some(vec!["high".to_string(), "low".to_string()]),
+                context_length: Some("200000".to_string()),
+                compact_ratio: Some(85),
+            },
+        )
+        .unwrap();
+        assert!(!updated.enabled);
+        assert_eq!(updated.default_protocol, Some(Protocol::Responses));
+        assert_eq!(updated.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(
+            updated.reasoning_efforts.as_deref(),
+            Some(&["low".to_string(), "high".to_string()][..])
+        );
+        assert_eq!(updated.context_length.as_deref(), Some("200k"));
+        assert_eq!(updated.compact_ratio, Some(85));
+
+        replace_discovered_models(&mut cfg.suppliers[0], vec!["gpt-5".to_string()]);
+        assert!(!cfg.suppliers[0].models[0].enabled);
+        assert_eq!(
+            cfg.suppliers[0].models[0].context_length.as_deref(),
+            Some("200k")
+        );
+    }
+
+    #[test]
+    fn refuses_removing_supplier_or_key_referenced_by_supplier_binding() {
+        let mut cfg = Config::default();
+        let sup = add_supplier(
+            &mut cfg,
+            supplier_input("relay", "https://api.example.com/v1"),
+        )
+        .unwrap();
+        let key_id = sup.keys[0].id.clone();
+        cfg.agent_mut(AgentKind::Codex).set(
+            Env::Wsl,
+            Some(AgentSlot {
+                connected: false,
+                supplier_bindings: vec![crate::agent::SupplierBinding {
+                    id: "sb1".to_string(),
+                    supplier_id: sup.id.clone(),
+                    key_id: Some(key_id),
+                    protocol: Protocol::Responses,
+                    enabled: true,
+                    reasoning_effort: None,
+                    plan_reasoning_effort: None,
+                    context_length: None,
+                    compact_ratio: None,
+                    claude_models: None,
+                    claude_lock_effort_env: None,
+                    claude_auth_mode: None,
+                    claude_behaves_as: None,
+                    grok_web_search: None,
+                    excluded_models: Vec::new(),
+                }],
+                ..AgentSlot::default()
+            }),
+        );
+
+        assert!(matches!(
+            remove_supplier(&mut cfg, &sup.id),
+            Err(SupplierError::Referenced(_))
+        ));
+        let edit_err = edit_supplier(
+            &mut cfg,
+            &sup.id,
+            SupplierInput {
+                name: "relay".to_string(),
+                base_url: "https://api.example.com/v1".to_string(),
+                remark: None,
+                protocols: None,
+                keys: vec![key_input("团队", "sk-2")],
+                default_key_id: None,
+            },
+        );
+        assert!(matches!(edit_err, Err(SupplierError::KeyReferenced(_, _))));
     }
 }

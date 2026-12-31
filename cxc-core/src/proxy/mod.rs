@@ -909,6 +909,7 @@ mod tests {
                         "relay-b/gpt-5.4",
                     ),
                 ],
+                ..AgentSlot::default()
             }),
         );
 
@@ -1066,6 +1067,7 @@ mod tests {
                     "claude-sonnet-4-6",
                     "relay-c/claude-sonnet-4-6",
                 )],
+                ..AgentSlot::default()
             }),
         );
         cfg.agent_mut(AgentKind::Antigravity).set(
@@ -1081,6 +1083,7 @@ mod tests {
                     "gemini-2.5-pro",
                     "relay-g/gemini-2.5-pro",
                 )],
+                ..AgentSlot::default()
             }),
         );
 
@@ -1168,6 +1171,7 @@ mod tests {
                     "gpt-4o",
                     "dead/gpt-4o",
                 )],
+                ..AgentSlot::default()
             }),
         );
 
@@ -1259,6 +1263,7 @@ mod tests {
                     "gpt-4o",
                     "streamrelay/gpt-4o",
                 )],
+                ..AgentSlot::default()
             }),
         );
 

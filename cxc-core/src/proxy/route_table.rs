@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use crate::agent::{AgentKind, ClaudeAuthMode};
 use crate::config::{Config, Env};
 use crate::protocol::Protocol;
-use crate::supplier::effective_key;
 
 /// 单条可路由到上游的已解析模型条目（不携带任何锁引用，可安全跨 `.await`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,13 +124,24 @@ pub fn resolve_antigravity_wire_protocol(cfg: &Config, env: Env) -> Protocol {
     let default_proto = cfg
         .agent(AgentKind::Antigravity)
         .get(env)
-        .and_then(|s| s.default_binding())
-        .or_else(|| {
-            cfg.agent(AgentKind::Agy)
-                .get(env)
-                .and_then(|s| s.default_binding())
+        .and_then(|s| {
+            s.default_binding().map(|b| b.protocol).or_else(|| {
+                s.supplier_bindings
+                    .iter()
+                    .find(|b| b.enabled)
+                    .map(|b| b.protocol)
+            })
         })
-        .map(|b| b.protocol);
+        .or_else(|| {
+            cfg.agent(AgentKind::Agy).get(env).and_then(|s| {
+                s.default_binding().map(|b| b.protocol).or_else(|| {
+                    s.supplier_bindings
+                        .iter()
+                        .find(|b| b.enabled)
+                        .map(|b| b.protocol)
+                })
+            })
+        });
     match default_proto {
         Some(Protocol::Genai) => Protocol::Genai,
         _ => Protocol::ChatCompletions,
@@ -144,56 +154,25 @@ fn collect_slot_routes(
     env: Env,
     filter_protocol: Option<Protocol>,
 ) -> Vec<ResolvedRoute> {
-    let Some(slot) = cfg.agent(kind).get(env) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for binding in &slot.bindings {
-        if !binding.enabled {
-            continue;
-        }
-        if let Some(expected) = filter_protocol
-            && binding.protocol != expected
-        {
-            continue;
-        }
-        let Some(supplier) = cfg.supplier(&binding.supplier_id) else {
-            continue;
-        };
-        let Some(key) = effective_key(supplier, binding.key_id.as_deref()) else {
-            continue;
-        };
-        let alias = if binding.alias.trim().is_empty() {
-            crate::agent::default_alias(supplier, &binding.model)
-        } else {
-            binding.alias.trim().to_string()
-        };
-        let supported_reasoning_efforts =
-            binding.supported_reasoning_efforts.clone().or_else(|| {
-                supplier
-                    .models
-                    .iter()
-                    .find(|m| m.model == binding.model.trim())
-                    .and_then(|m| m.reasoning_efforts.clone())
-            });
-        out.push(ResolvedRoute {
-            binding_id: binding.id.clone(),
-            display_name: format!("{} ({})", binding.model.trim(), supplier.name.trim()),
-            alias,
-            real_model: binding.model.trim().to_string(),
-            protocol: binding.protocol,
-            base_url: supplier.base_url.trim().trim_end_matches('/').to_string(),
-            api_key: key.api_key.trim().to_string(),
-            supplier_name: supplier.name.trim().to_string(),
-            reasoning_effort: binding.reasoning_effort_level().map(str::to_string),
-            supported_reasoning_efforts,
-            context_tokens: binding.context_tokens(),
-            compact_token_limit: binding.compact_token_limit(),
-            claude_auth_mode: binding.claude_auth_mode.unwrap_or_default(),
-            claude_behaves_as: binding.claude_behaves_as.clone(),
-        });
-    }
-    out
+    crate::agent::expand_slot_routes(cfg, kind, env, filter_protocol)
+        .into_iter()
+        .map(|route| ResolvedRoute {
+            binding_id: route.binding_id,
+            alias: route.alias,
+            display_name: route.display_name,
+            real_model: route.real_model,
+            protocol: route.protocol,
+            base_url: route.base_url,
+            api_key: route.api_key,
+            supplier_name: route.supplier_name,
+            reasoning_effort: route.reasoning_effort,
+            supported_reasoning_efforts: route.supported_reasoning_efforts,
+            context_tokens: route.context_tokens,
+            compact_token_limit: route.compact_token_limit,
+            claude_auth_mode: route.claude_auth_mode.unwrap_or_default(),
+            claude_behaves_as: route.claude_behaves_as,
+        })
+        .collect()
 }
 
 fn strip_1m_case_insensitive(model: &str) -> Option<&str> {
@@ -305,6 +284,7 @@ mod tests {
                         false,
                     ),
                 ],
+                ..AgentSlot::default()
             }),
         );
 
@@ -382,6 +362,7 @@ mod tests {
                         true,
                     ),
                 ],
+                ..AgentSlot::default()
             }),
         );
         cfg.agent_mut(AgentKind::Agy).set(
@@ -398,6 +379,7 @@ mod tests {
                     "relay/gemini-2.5-flash",
                     true,
                 )],
+                ..AgentSlot::default()
             }),
         );
 
@@ -454,6 +436,7 @@ mod tests {
                     "relay/claude-sonnet-4-6",
                     true,
                 )],
+                ..AgentSlot::default()
             }),
         );
 

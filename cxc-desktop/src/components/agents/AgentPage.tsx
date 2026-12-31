@@ -44,18 +44,23 @@ import type {
   ModelTestResult,
   Protocol,
   ReasoningProbeReport,
+  SupplierBinding,
+  SupplierBindingInput,
 } from "@/lib/types";
 import {
   AGENT_KINDS,
   AGENT_LABELS,
   agentProxyUrl,
   defaultBinding,
+  defaultRouteAlias,
+  expandSlotRoutes,
   maskToken,
   slotOf,
 } from "@/lib/types";
 import { AgentMark } from "./AgentMark";
 import { BindingRow } from "./BindingRow";
-import { BindingDialog } from "./BindingDialog";
+import { BindingDialog, type BindingPrefill } from "./BindingDialog";
+import { SupplierBindingCard } from "./SupplierBindingCard";
 
 interface AgentPageProps {
   config: Config;
@@ -71,7 +76,12 @@ interface AgentPageProps {
   onEdit: (id: string, input: AgentConfigInput) => Promise<void>;
   onDelete: (binding: AgentConfig) => Promise<void>;
   onSetDefault: (binding: AgentConfig) => Promise<void>;
+  onSetDefaultAlias: (alias: string) => Promise<void>;
   onToggleEnabled: (binding: AgentConfig) => Promise<void>;
+  onAddSupplierBinding: (input: SupplierBindingInput) => Promise<void>;
+  onEditSupplierBinding: (id: string, input: SupplierBindingInput) => Promise<void>;
+  onDeleteSupplierBinding: (binding: SupplierBinding) => void;
+  onToggleSupplierBindingEnabled: (binding: SupplierBinding) => Promise<void>;
   onSetWireProtocol: (protocol: Protocol) => Promise<void>;
   onConnect: () => Promise<void>;
   onRewrite: () => Promise<void>;
@@ -146,7 +156,12 @@ export function AgentPage({
   onEdit,
   onDelete,
   onSetDefault,
+  onSetDefaultAlias,
   onToggleEnabled,
+  onAddSupplierBinding,
+  onEditSupplierBinding,
+  onDeleteSupplierBinding,
+  onToggleSupplierBindingEnabled,
   onSetWireProtocol,
   onConnect,
   onRewrite,
@@ -156,9 +171,16 @@ export function AgentPage({
   onProbeReasoning,
   onRefreshModels,
 }: AgentPageProps) {
-  const [dialog, setDialog] = useState<{ open: boolean; binding: AgentConfig | null }>({
+  const [dialog, setDialog] = useState<{
+    open: boolean;
+    binding: AgentConfig | null;
+    supplierBinding: SupplierBinding | null;
+    prefill: BindingPrefill | null;
+  }>({
     open: false,
     binding: null,
+    supplierBinding: null,
+    prefill: null,
   });
   const [previewState, setPreviewState] = useState<{
     open: boolean;
@@ -226,15 +248,15 @@ export function AgentPage({
           (item) => item.kind === kind && item.env === info.env,
         );
         const slot = slotOf(config, kind, info.env);
-        const def = defaultBinding(config, kind, info.env);
+        const expandedCount = expandSlotRoutes(config, kind, info.env).length;
         const entry = {
           key: `${kind}:${info.env}`,
           kind,
           info,
-          count: slot?.bindings.length ?? 0,
+          count: expandedCount,
           connected: Boolean(slot?.connected),
           detection,
-          defaultAlias: def?.alias || def?.model,
+          defaultAlias: defaultRouteAlias(config, kind, info.env),
         };
         if (detection?.installed || detection?.configured) {
           installedList.push(entry);
@@ -279,9 +301,18 @@ export function AgentPage({
 
   const slot = slotOf(config, activeAgent, activeEnv);
   const bindings = slot?.bindings ?? [];
+  const supplierBindings = slot?.supplier_bindings ?? [];
+  const expandedRoutes = useMemo(
+    () => expandSlotRoutes(config, activeAgent, activeEnv),
+    [config, activeAgent, activeEnv],
+  );
   const connected = Boolean(slot?.connected);
-  const defaultId = defaultBinding(config, activeAgent, activeEnv)?.id ?? null;
-  const hasEnabled = bindings.some((b) => b.enabled);
+  const currentDefaultAlias = defaultRouteAlias(config, activeAgent, activeEnv);
+  const defaultId =
+    slot?.default_alias
+      ? null
+      : (defaultBinding(config, activeAgent, activeEnv)?.id ?? null);
+  const hasEnabled = expandedRoutes.length > 0;
   const detection = detected.find(
     (item) => item.kind === activeAgent && item.env === activeEnv,
   );
@@ -304,14 +335,14 @@ export function AgentPage({
 
   const sharedEnabledCount = useMemo(() => {
     if (!isAntigravityShared) return 0;
-    const ag = slotOf(config, "antigravity", activeEnv)?.bindings ?? [];
-    const agy = slotOf(config, "agy", activeEnv)?.bindings ?? [];
+    const ag = expandSlotRoutes(config, "antigravity", activeEnv, sharedWireProtocol);
+    const agy = expandSlotRoutes(config, "agy", activeEnv, sharedWireProtocol);
     const aliases = new Set<string>();
-    for (const b of [...ag, ...agy]) {
-      if (b.enabled) aliases.add(b.alias || b.model);
+    for (const r of [...ag, ...agy]) {
+      aliases.add(r.alias);
     }
     return aliases.size;
-  }, [isAntigravityShared, config, activeEnv]);
+  }, [isAntigravityShared, config, activeEnv, sharedWireProtocol]);
 
   const localProxyUrl = agentProxyUrl(
     activeAgent,
@@ -332,6 +363,20 @@ export function AgentPage({
         .includes(query);
     });
   }, [bindings, search, config.suppliers, activeAgent, selectedInfo]);
+
+  const visibleSupplierBindings = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return supplierBindings;
+    const agentTerms = `${AGENT_LABELS[activeAgent]} ${selectedInfo?.label ?? ""}`;
+    return supplierBindings.filter((sb) => {
+      const supplier = config.suppliers.find((item) => item.id === sb.supplier_id);
+      const modelNames = supplier?.models.map((m) => m.model).join(" ") ?? "";
+      return [supplier?.name ?? "", supplier?.base_url ?? "", modelNames, agentTerms]
+        .join(" ")
+        .toLowerCase()
+        .includes(query);
+    });
+  }, [supplierBindings, search, config.suppliers, activeAgent, selectedInfo]);
 
   const moveItem = (fromKey: string, toKey: string, after: boolean) => {
     if (fromKey === toKey) return;
@@ -448,7 +493,21 @@ export function AgentPage({
       } else {
         await onAdd(input, setDefault);
       }
-      setDialog({ open: false, binding: null });
+      setDialog({ open: false, binding: null, supplierBinding: null, prefill: null });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitSupplier = async (input: SupplierBindingInput) => {
+    setSaving(true);
+    try {
+      if (dialog.supplierBinding) {
+        await onEditSupplierBinding(dialog.supplierBinding.id, input);
+      } else {
+        await onAddSupplierBinding(input);
+      }
+      setDialog({ open: false, binding: null, supplierBinding: null, prefill: null });
     } finally {
       setSaving(false);
     }
@@ -785,7 +844,7 @@ export function AgentPage({
                       : t.statusDisconnected}
                 </span>
                 <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                  {t.bindings} {bindings.length}
+                  {t.bindings} {expandedRoutes.length}
                 </span>
               </div>
             </div>
@@ -858,7 +917,14 @@ export function AgentPage({
 
               <Button
                 size="sm"
-                onClick={() => setDialog({ open: true, binding: null })}
+                onClick={() =>
+                  setDialog({
+                    open: true,
+                    binding: null,
+                    supplierBinding: null,
+                    prefill: null,
+                  })
+                }
                 disabled={busy || saving}
                 className="ml-1 gap-1.5 bg-primary text-primary-foreground hover:bg-primary/90"
               >
@@ -1036,37 +1102,94 @@ export function AgentPage({
         </header>
 
         <div className="space-y-2">
-          {bindings.length === 0 ? (
+          {bindings.length === 0 && supplierBindings.length === 0 ? (
             <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-card py-14 text-center">
               <p className="text-sm text-muted-foreground">{t.noBindings}</p>
-              <Button size="sm" onClick={() => setDialog({ open: true, binding: null })}>
+              <Button
+                size="sm"
+                onClick={() =>
+                  setDialog({
+                    open: true,
+                    binding: null,
+                    supplierBinding: null,
+                    prefill: null,
+                  })
+                }
+              >
                 <Plus className="size-3.5" />
                 {t.newBinding}
               </Button>
             </div>
-          ) : visible.length === 0 ? (
+          ) : visible.length === 0 && visibleSupplierBindings.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border bg-card py-12 text-center text-xs text-muted-foreground">
               {t.emptySearch}
             </div>
           ) : (
-            visible.map((binding) => (
-              <BindingRow
-                key={binding.id}
-                binding={binding}
-                supplier={config.suppliers.find(
-                  (item) => item.id === binding.supplier_id,
-                )}
-                isDefault={binding.id === defaultId}
-                busy={busy || saving}
-                testing={testingId === binding.id}
-                t={t}
-                onSetDefault={() => void onSetDefault(binding)}
-                onToggleEnabled={() => void onToggleEnabled(binding)}
-                onEdit={() => setDialog({ open: true, binding })}
-                onDelete={() => void onDelete(binding)}
-                onTest={() => void test(binding)}
-              />
-            ))
+            <>
+              {visibleSupplierBindings.map((sb) => (
+                <SupplierBindingCard
+                  key={sb.id}
+                  binding={sb}
+                  supplier={config.suppliers.find(
+                    (item) => item.id === sb.supplier_id,
+                  )}
+                  expandedRoutes={expandedRoutes}
+                  singleBindings={bindings}
+                  defaultAliasValue={currentDefaultAlias}
+                  busy={busy || saving}
+                  t={t}
+                  onToggleEnabled={() => void onToggleSupplierBindingEnabled(sb)}
+                  onEdit={() =>
+                    setDialog({
+                      open: true,
+                      binding: null,
+                      supplierBinding: sb,
+                      prefill: null,
+                    })
+                  }
+                  onDelete={() => onDeleteSupplierBinding(sb)}
+                  onSetDefaultAlias={(alias) => void onSetDefaultAlias(alias)}
+                  onOverrideModel={(supplierId, model, protocol, keyId) =>
+                    setDialog({
+                      open: true,
+                      binding: null,
+                      supplierBinding: null,
+                      prefill: {
+                        supplier_id: supplierId,
+                        model,
+                        protocol,
+                        key_id: keyId,
+                      },
+                    })
+                  }
+                />
+              ))}
+              {visible.map((binding) => (
+                <BindingRow
+                  key={binding.id}
+                  binding={binding}
+                  supplier={config.suppliers.find(
+                    (item) => item.id === binding.supplier_id,
+                  )}
+                  isDefault={binding.id === defaultId}
+                  busy={busy || saving}
+                  testing={testingId === binding.id}
+                  t={t}
+                  onSetDefault={() => void onSetDefault(binding)}
+                  onToggleEnabled={() => void onToggleEnabled(binding)}
+                  onEdit={() =>
+                    setDialog({
+                      open: true,
+                      binding,
+                      supplierBinding: null,
+                      prefill: null,
+                    })
+                  }
+                  onDelete={() => void onDelete(binding)}
+                  onTest={() => void test(binding)}
+                />
+              ))}
+            </>
           )}
         </div>
       </div>
@@ -1077,13 +1200,24 @@ export function AgentPage({
         env={activeEnv}
         envLabel={selectedInfo?.label}
         binding={dialog.binding}
+        supplierBinding={dialog.supplierBinding}
+        existingSupplierBindings={supplierBindings}
+        prefill={dialog.prefill}
         existingAliases={bindings.map((b) => b.alias)}
         suppliers={config.suppliers}
         isDefault={dialog.binding?.id === defaultId}
         t={t}
         saving={saving}
-        onClose={() => setDialog({ open: false, binding: null })}
+        onClose={() =>
+          setDialog({
+            open: false,
+            binding: null,
+            supplierBinding: null,
+            prefill: null,
+          })
+        }
         onSubmit={submit}
+        onSubmitSupplier={submitSupplier}
         onTest={onTest}
         onProbeReasoning={onProbeReasoning}
         onRefreshModels={onRefreshModels}

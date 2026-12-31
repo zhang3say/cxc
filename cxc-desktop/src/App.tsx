@@ -34,7 +34,10 @@ import type {
   ProxyStatusSnapshot,
   ReasoningProbeReport,
   Supplier,
+  SupplierBinding,
+  SupplierBindingInput,
   SupplierInput,
+  SupplierModelDefaultsInput,
   SyncConfig,
   UpdateInfo,
   UpdateStatus,
@@ -365,10 +368,14 @@ export default function App() {
   const deleteSupplier = (supplier: Supplier) => {
     const referenced = config
       ? Object.values(config.agents).some((envs) =>
-          [envs?.wsl, envs?.windows].some((slot) =>
-            slot?.bindings.some(
-              (binding: AgentConfig) => binding.supplier_id === supplier.id,
-            ),
+          [envs?.wsl, envs?.windows].some(
+            (slot) =>
+              slot?.bindings.some(
+                (binding: AgentConfig) => binding.supplier_id === supplier.id,
+              ) ||
+              slot?.supplier_bindings?.some(
+                (binding: SupplierBinding) => binding.supplier_id === supplier.id,
+              ),
           ),
         )
       : false;
@@ -410,8 +417,10 @@ export default function App() {
     setBusy((current) => ({ ...current, [supplier.id]: "models" }));
     try {
       const result = await api.fetchSupplierModels(supplier.id);
-      setConfig(result.config);
-      showToast(`${t.modelsFetched}: ${result.models.length}`, "success");
+      await applyActionResponse(
+        { config: result.config, warnings: result.warnings ?? [] },
+        `${t.modelsFetched}: ${result.models.length}`,
+      );
     } catch (error) {
       showToast(errorText(error), "error");
     } finally {
@@ -421,6 +430,28 @@ export default function App() {
         return next;
       });
     }
+  };
+
+  const toggleSupplierModelEnabled = async (
+    supplierId: string,
+    model: string,
+    enabled: boolean,
+  ) => {
+    try {
+      const res = await api.setSupplierModelEnabled(supplierId, model, enabled);
+      await applyActionResponse(res, undefined);
+    } catch (error) {
+      showToast(errorText(error), "error");
+    }
+  };
+
+  const updateSupplierModelDefaults = async (
+    supplierId: string,
+    model: string,
+    input: SupplierModelDefaultsInput,
+  ) => {
+    const res = await api.updateSupplierModelDefaults(supplierId, model, input);
+    await applyActionResponse(res, t.modelDefaultsSaved);
   };
 
   const testAll = async (supplier: Supplier, keyId?: string) => {
@@ -610,6 +641,80 @@ export default function App() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const setDefaultRouteAlias = async (alias: string) => {
+    setSaving(true);
+    try {
+      const res = await api.setDefaultRouteAlias(agent, env, alias);
+      await applyActionResponse(res, t.bindingDefaultUpdated);
+    } catch (error) {
+      showToast(errorText(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const addSupplierBinding = async (input: SupplierBindingInput) => {
+    setSaving(true);
+    try {
+      const res = await api.addSupplierBinding(agent, env, input);
+      await applyActionResponse(res, t.supplierBindingSaved);
+    } catch (error) {
+      showToast(errorText(error), "error");
+      throw error;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const editSupplierBinding = async (
+    id: string,
+    input: SupplierBindingInput,
+  ) => {
+    setSaving(true);
+    try {
+      const res = await api.editSupplierBinding(agent, env, id, input);
+      await applyActionResponse(res, t.supplierBindingSaved);
+    } catch (error) {
+      showToast(errorText(error), "error");
+      throw error;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleSupplierBindingEnabled = async (binding: SupplierBinding) => {
+    setSaving(true);
+    try {
+      const res = await api.setSupplierBindingEnabled(
+        agent,
+        env,
+        binding.id,
+        !binding.enabled,
+      );
+      await applyActionResponse(res, t.bindingEnabledUpdated);
+    } catch (error) {
+      showToast(errorText(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteSupplierBinding = (binding: SupplierBinding) => {
+    const supplier = config?.suppliers.find(
+      (item) => item.id === binding.supplier_id,
+    );
+    const name = supplier?.name ?? binding.supplier_id;
+    setConfirm({
+      title: t.supplierBindingDeleteTitle,
+      description: t.supplierBindingDeleteConfirm(name),
+      confirmLabel: t.delete,
+      onConfirm: async () => {
+        const res = await api.deleteSupplierBinding(agent, env, binding.id);
+        await applyActionResponse(res, t.supplierBindingDeleted);
+      },
+    });
   };
 
   const toggleBindingEnabled = async (binding: AgentConfig) => {
@@ -870,7 +975,12 @@ export default function App() {
           onEdit={editBinding}
           onDelete={deleteBinding}
           onSetDefault={setDefaultBinding}
+          onSetDefaultAlias={setDefaultRouteAlias}
           onToggleEnabled={toggleBindingEnabled}
+          onAddSupplierBinding={addSupplierBinding}
+          onEditSupplierBinding={editSupplierBinding}
+          onDeleteSupplierBinding={deleteSupplierBinding}
+          onToggleSupplierBindingEnabled={toggleSupplierBindingEnabled}
           onSetWireProtocol={setAntigravityWireProtocol}
           onConnect={connectCurrentAgent}
           onRewrite={rewriteCurrentAgent}
@@ -897,6 +1007,9 @@ export default function App() {
         onTestAll={testAll}
         onCancelTestAll={cancelTestAll}
         onTestModelAll={testModelAllProtocols}
+        onToggleModelEnabled={toggleSupplierModelEnabled}
+        onUpdateModelDefaults={updateSupplierModelDefaults}
+        onProbeReasoning={probeModelReasoning}
       />
     );
   };

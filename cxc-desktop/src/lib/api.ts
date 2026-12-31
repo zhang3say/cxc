@@ -15,7 +15,9 @@ import type {
   Protocol,
   ProxyStatusSnapshot,
   ReasoningProbeResponse,
+  SupplierBindingInput,
   SupplierInput,
+  SupplierModelDefaultsInput,
   SyncConfig,
   SyncResponse,
   UpdateInfo,
@@ -55,7 +57,26 @@ export const api = {
   probeSupplier: (id: string) =>
     call<{ config: Config; report: ProbeReport }>("probe_supplier", { id }),
   fetchSupplierModels: (id: string) =>
-    call<{ config: Config; models: string[] }>("fetch_supplier_models", { id }),
+    call<{ config: Config; models: string[]; warnings?: string[] }>(
+      "fetch_supplier_models",
+      { id },
+    ),
+  setSupplierModelEnabled: (id: string, model: string, enabled: boolean) =>
+    call<ConfigActionResponse>("set_supplier_model_enabled", {
+      id,
+      model,
+      enabled,
+    }),
+  updateSupplierModelDefaults: (
+    id: string,
+    model: string,
+    input: SupplierModelDefaultsInput,
+  ) =>
+    call<ConfigActionResponse>("update_supplier_model_defaults", {
+      id,
+      model,
+      input,
+    }),
   testSupplierModel: (
     id: string,
     model: string,
@@ -112,12 +133,45 @@ export const api = {
     call<ConfigActionResponse>("delete_binding", { agent, env, id }),
   setDefaultBinding: (agent: AgentKind, env: Env, id: string) =>
     call<ConfigActionResponse>("set_default_binding", { agent, env, id }),
+  setDefaultRouteAlias: (agent: AgentKind, env: Env, alias: string) =>
+    call<ConfigActionResponse>("set_default_route_alias", { agent, env, alias }),
   setBindingEnabled: (
     agent: AgentKind,
     env: Env,
     id: string,
     enabled: boolean,
   ) => call<ConfigActionResponse>("set_binding_enabled", { agent, env, id, enabled }),
+  addSupplierBinding: (
+    agent: AgentKind,
+    env: Env,
+    input: SupplierBindingInput,
+  ) => call<ConfigActionResponse>("add_supplier_binding", { agent, env, input }),
+  editSupplierBinding: (
+    agent: AgentKind,
+    env: Env,
+    id: string,
+    input: SupplierBindingInput,
+  ) =>
+    call<ConfigActionResponse>("edit_supplier_binding", {
+      agent,
+      env,
+      id,
+      input,
+    }),
+  deleteSupplierBinding: (agent: AgentKind, env: Env, id: string) =>
+    call<ConfigActionResponse>("delete_supplier_binding", { agent, env, id }),
+  setSupplierBindingEnabled: (
+    agent: AgentKind,
+    env: Env,
+    id: string,
+    enabled: boolean,
+  ) =>
+    call<ConfigActionResponse>("set_supplier_binding_enabled", {
+      agent,
+      env,
+      id,
+      enabled,
+    }),
   setAntigravityWireProtocol: (
     agent: AgentKind,
     env: Env,

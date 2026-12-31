@@ -49,6 +49,16 @@ export interface ConfigActionResponse {
 export interface SupplierModel {
   model: string;
   protocols: Protocol[];
+  /** 是否在 Agent 整站绑定时对外暴露该模型。缺省视为 `true`。 */
+  enabled?: boolean;
+  /** 模型级默认协议（为空时跟随整站绑定协议）。 */
+  default_protocol?: Protocol;
+  /** 模型级默认推理强度。 */
+  reasoning_effort?: string;
+  /** 模型级默认上下文长度（如 `200k` / `1m`）。 */
+  context_length?: string;
+  /** 模型级默认压缩比例（70–100）。 */
+  compact_ratio?: number;
   last_test?: string;
   latency_ms?: number;
   last_ok?: boolean;
@@ -56,6 +66,15 @@ export interface SupplierModel {
   tested_key_id?: string;
   /** 探测到的该模型支持的推理档位（`undefined` 未探测，`[]` 不支持推理）。 */
   reasoning_efforts?: string[];
+}
+
+export interface SupplierModelDefaultsInput {
+  enabled: boolean;
+  default_protocol?: Protocol;
+  reasoning_effort?: string;
+  reasoning_efforts?: string[];
+  context_length?: string;
+  compact_ratio?: number;
 }
 
 export interface SupplierKey {
@@ -116,15 +135,70 @@ export interface AgentConfig {
   grok_web_search?: GrokWebSearch;
 }
 
+/** 某个 Agent（工具 + 环境）下的一条整站绑定：展开该中转站所有已启用模型。 */
+export interface SupplierBinding {
+  id: string;
+  supplier_id: string;
+  key_id?: string;
+  protocol: Protocol;
+  enabled: boolean;
+  reasoning_effort?: string;
+  plan_reasoning_effort?: string;
+  context_length?: string;
+  compact_ratio?: number;
+  claude_models?: ClaudeModels;
+  claude_lock_effort_env?: boolean;
+  claude_auth_mode?: ClaudeAuthMode;
+  claude_behaves_as?: string;
+  grok_web_search?: GrokWebSearch;
+  excluded_models?: string[];
+}
+
+export interface SupplierBindingInput {
+  supplier_id: string;
+  key_id?: string;
+  protocol: Protocol;
+  enabled?: boolean;
+  reasoning_effort?: string;
+  plan_reasoning_effort?: string;
+  context_length?: string;
+  compact_ratio?: number;
+  claude_models?: ClaudeModels;
+  claude_lock_effort_env?: boolean;
+  claude_auth_mode?: ClaudeAuthMode;
+  claude_behaves_as?: string;
+  grok_web_search?: GrokWebSearch;
+  excluded_models?: string[];
+}
+
+/** 统一展开后的单条生效路由（单模型绑定或整站绑定展开）。 */
+export interface ExpandedRoute {
+  binding_id: string;
+  from_supplier_binding: boolean;
+  supplier_binding_id?: string;
+  supplier_id: string;
+  supplier_name: string;
+  alias: string;
+  real_model: string;
+  protocol: Protocol;
+  reasoning_effort?: string;
+  supported_reasoning_efforts?: string[];
+  context_length?: string;
+  compact_ratio?: number;
+}
+
 /** 一个 (工具, 环境) 下保存的路由集合与本机接入状态。 */
 export interface AgentSlot {
   /** 本机是否已接入 CXC 本地代理（不参与 Gist 同步）。 */
   connected: boolean;
-  /** 默认选中的绑定 id。 */
+  /** 默认选中的单模型绑定 id。 */
   default_binding_id?: string | null;
+  /** 默认选中的路由别名（用于整站展开模型）。 */
+  default_alias?: string | null;
   /** 仅 Antigravity / agy 槽位使用：限制为 `chat_completions` 或 `genai`。 */
   antigravity_wire_protocol?: Protocol | null;
   bindings: AgentConfig[];
+  supplier_bindings?: SupplierBinding[];
 }
 
 export interface AgentEnvs {
@@ -485,7 +559,7 @@ export function slotOf(
   return config.agents[kind]?.[env] ?? undefined;
 }
 
-/** 槽位当前默认的启用绑定。 */
+/** 槽位当前默认的启用单模型绑定。 */
 export function defaultBinding(
   config: Config,
   kind: AgentKind,
@@ -500,6 +574,143 @@ export function defaultBinding(
     if (matched) return matched;
   }
   return slot.bindings.find((binding) => binding.enabled);
+}
+
+/** 与后端 `agent::expand_slot_routes` 规则对齐的前端路由展开函数。 */
+export function expandSlotRoutes(
+  config: Config,
+  kind: AgentKind,
+  env: Env,
+  filterProtocol?: Protocol,
+): ExpandedRoute[] {
+  const slot = slotOf(config, kind, env);
+  if (!slot) return [];
+  const capabilities = CAPABILITIES[kind];
+  const out: ExpandedRoute[] = [];
+  const singleAliases = new Set<string>();
+  const seenAliases = new Set<string>();
+
+  for (const binding of slot.bindings) {
+    if (!binding.enabled) continue;
+    if (filterProtocol && binding.protocol !== filterProtocol) continue;
+    const supplier = config.suppliers.find((s) => s.id === binding.supplier_id);
+    if (!supplier || !effectiveKey(supplier, binding.key_id)) continue;
+    const modelName = binding.model.trim();
+    if (!modelName) continue;
+    const modelMeta = supplier.models.find((m) => m.model === modelName);
+    const alias = binding.alias.trim() || defaultAlias(supplier, modelName);
+
+    singleAliases.add(alias);
+    seenAliases.add(alias);
+    out.push({
+      binding_id: binding.id,
+      from_supplier_binding: false,
+      supplier_id: supplier.id,
+      supplier_name: supplier.name,
+      alias,
+      real_model: modelName,
+      protocol: binding.protocol,
+      reasoning_effort: capabilities.reasoning_effort
+        ? binding.reasoning_effort || modelMeta?.reasoning_effort
+        : undefined,
+      supported_reasoning_efforts: capabilities.reasoning_effort
+        ? (binding.supported_reasoning_efforts ?? modelMeta?.reasoning_efforts)
+        : undefined,
+      context_length: capabilities.context_length
+        ? binding.context_length || modelMeta?.context_length
+        : undefined,
+      compact_ratio: capabilities.compact_ratio
+        ? (binding.compact_ratio ?? modelMeta?.compact_ratio)
+        : undefined,
+    });
+  }
+
+  for (const sb of slot.supplier_bindings ?? []) {
+    if (!sb.enabled) continue;
+    const supplier = config.suppliers.find((s) => s.id === sb.supplier_id);
+    if (!supplier || !effectiveKey(supplier, sb.key_id)) continue;
+    const excluded = new Set(sb.excluded_models ?? []);
+
+    for (const modelMeta of supplier.models) {
+      if (modelMeta.enabled === false) continue;
+      const modelName = modelMeta.model.trim();
+      if (!modelName || excluded.has(modelName)) continue;
+      const effectiveProto =
+        modelMeta.default_protocol &&
+        capabilities.protocols.includes(modelMeta.default_protocol) &&
+        supplier.protocols.includes(modelMeta.default_protocol)
+          ? modelMeta.default_protocol
+          : sb.protocol;
+      if (
+        !capabilities.protocols.includes(effectiveProto) ||
+        !supplier.protocols.includes(effectiveProto)
+      ) {
+        continue;
+      }
+      if (filterProtocol && effectiveProto !== filterProtocol) continue;
+
+      const rawAlias = defaultAlias(supplier, modelName);
+      if (singleAliases.has(rawAlias)) continue;
+      let alias = rawAlias;
+      if (seenAliases.has(alias)) {
+        let n = 2;
+        const slash = rawAlias.indexOf("/");
+        while (seenAliases.has(alias)) {
+          alias =
+            slash > 0
+              ? `${rawAlias.slice(0, slash)}-${n}${rawAlias.slice(slash)}`
+              : `${rawAlias}-${n}`;
+          n += 1;
+        }
+      }
+      seenAliases.add(alias);
+      out.push({
+        binding_id: `supplier:${sb.id}:${modelName}`,
+        from_supplier_binding: true,
+        supplier_binding_id: sb.id,
+        supplier_id: supplier.id,
+        supplier_name: supplier.name,
+        alias,
+        real_model: modelName,
+        protocol: effectiveProto,
+        reasoning_effort: capabilities.reasoning_effort
+          ? modelMeta.reasoning_effort || sb.reasoning_effort
+          : undefined,
+        supported_reasoning_efforts: capabilities.reasoning_effort
+          ? modelMeta.reasoning_efforts
+          : undefined,
+        context_length: capabilities.context_length
+          ? modelMeta.context_length || sb.context_length
+          : undefined,
+        compact_ratio: capabilities.compact_ratio
+          ? (modelMeta.compact_ratio ?? sb.compact_ratio)
+          : undefined,
+      });
+    }
+  }
+
+  return out;
+}
+
+/** 槽位当前默认模型的别名（兼容单模型与整站展开路由）。 */
+export function defaultRouteAlias(
+  config: Config,
+  kind: AgentKind,
+  env: Env,
+): string | undefined {
+  const slot = slotOf(config, kind, env);
+  if (!slot) return undefined;
+  const routes = expandSlotRoutes(config, kind, env);
+  if (routes.length === 0) return undefined;
+  if (slot.default_binding_id) {
+    const matched = routes.find((r) => r.binding_id === slot.default_binding_id);
+    if (matched) return matched.alias;
+  }
+  if (slot.default_alias) {
+    const matched = routes.find((r) => r.alias === slot.default_alias);
+    if (matched) return matched.alias;
+  }
+  return routes[0]?.alias;
 }
 
 /** 生成供应商短标识（与 Rust `supplier_slug` 规则一致）。 */

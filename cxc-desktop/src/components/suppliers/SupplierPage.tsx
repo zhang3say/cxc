@@ -11,6 +11,8 @@ import {
   Plus,
   RefreshCw,
   Server,
+  SlidersHorizontal,
+  Sparkles,
   Square,
   Trash2,
   XCircle,
@@ -20,13 +22,24 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import type { Messages } from "@/lib/i18n";
-import type { Config, Protocol, Supplier, SupplierModel } from "@/lib/types";
-import { PROTOCOL_LABELS, effectiveKey } from "@/lib/types";
+import type {
+  Config,
+  Protocol,
+  ReasoningProbeReport,
+  Supplier,
+  SupplierModel,
+  SupplierModelDefaultsInput,
+} from "@/lib/types";
+import { PROTOCOL_FULL_LABELS, PROTOCOL_LABELS, effectiveKey } from "@/lib/types";
 import { CxcSelect } from "@/components/ui/select";
+import { errorText } from "@/lib/utils";
 
 export const PROTOCOL_BADGE_CLASSES: Record<Protocol, string> = {
   chat_completions:
@@ -430,6 +443,22 @@ interface SupplierPageProps {
     protocols: Protocol[],
     keyId?: string,
   ) => Promise<void>;
+  onToggleModelEnabled: (
+    supplierId: string,
+    model: string,
+    enabled: boolean,
+  ) => Promise<void>;
+  onUpdateModelDefaults: (
+    supplierId: string,
+    model: string,
+    input: SupplierModelDefaultsInput,
+  ) => Promise<void>;
+  onProbeReasoning: (
+    supplierId: string,
+    model: string,
+    protocol: Protocol,
+    keyId?: string,
+  ) => Promise<ReasoningProbeReport>;
 }
 
 export function SupplierPage({
@@ -446,14 +475,21 @@ export function SupplierPage({
   onTestAll,
   onCancelTestAll,
   onTestModelAll,
+  onToggleModelEnabled,
+  onUpdateModelDefaults,
+  onProbeReasoning,
 }: SupplierPageProps) {
   const [detailId, setDetailId] = useState<string | null>(null);
   const [testKeyId, setTestKeyId] = useState<string | undefined>(undefined);
+  const [editingModel, setEditingModel] = useState<SupplierModel | null>(null);
   const [view, setView] = useState<ViewMode>(initialView);
   const [modelQuery, setModelQuery] = useState("");
   const [modelFilter, setModelFilter] = useState<"all" | "ok" | "fail">("all");
   const detail = config.suppliers.find((supplier) => supplier.id === detailId) ?? null;
   const testAccount = effectiveKey(detail ?? undefined, testKeyId);
+  const enabledModelsCount = detail
+    ? detail.models.filter((item) => item.enabled !== false).length
+    : 0;
 
   useEffect(() => {
     setModelQuery("");
@@ -611,7 +647,7 @@ export function SupplierPage({
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <ProtocolBadges protocols={detail.protocols} />
                   <span className="whitespace-nowrap text-[10px] text-muted-foreground">
-                    {detail.models.length} {t.modelsCount}
+                    {t.modelsEnabledSummary(enabledModelsCount, detail.models.length)}
                   </span>
                   <span className="text-[10px] text-muted-foreground/40">·</span>
                   <span className="whitespace-nowrap text-[10px] text-muted-foreground">
@@ -735,10 +771,13 @@ export function SupplierPage({
                     <table className="w-full table-fixed text-left text-xs">
                       <thead className="bg-muted/50 text-[11px] uppercase tracking-wider text-muted-foreground">
                         <tr>
+                          <th className="w-11 px-2 py-2 text-center font-semibold">
+                            <span className="sr-only">{t.enableModel}</span>
+                          </th>
                           <th className="px-3 py-2 font-semibold">{t.model}</th>
                           <th className="w-[152px] px-3 py-2 font-semibold">{t.status}</th>
-                          <th className="w-11 px-2 py-2 text-right font-semibold">
-                            <span className="sr-only">{t.test}</span>
+                          <th className="w-[72px] px-2 py-2 text-right font-semibold">
+                            <span className="sr-only">{t.actions}</span>
                           </th>
                         </tr>
                       </thead>
@@ -746,7 +785,7 @@ export function SupplierPage({
                         {filteredModels.length === 0 ? (
                           <tr>
                             <td
-                              colSpan={3}
+                              colSpan={4}
                               className="px-3 py-6 text-center text-xs text-muted-foreground"
                             >
                               {t.emptySearch}
@@ -763,6 +802,14 @@ export function SupplierPage({
                                 detail.keys.find((key) => key.id === model.tested_key_id)?.name
                               }
                               t={t}
+                              onToggleEnabled={() =>
+                                void onToggleModelEnabled(
+                                  detail.id,
+                                  model.model,
+                                  model.enabled === false,
+                                )
+                              }
+                              onConfigure={() => setEditingModel(model)}
                               onTestAll={() =>
                                 onTestModelAll(
                                   detail,
@@ -783,7 +830,301 @@ export function SupplierPage({
           ) : null}
         </DialogContent>
       </Dialog>
+
+      {detail && editingModel ? (
+        <ModelDefaultsDialog
+          supplier={detail}
+          model={editingModel}
+          keyId={testAccount?.id}
+          t={t}
+          onClose={() => setEditingModel(null)}
+          onSave={async (input) => {
+            await onUpdateModelDefaults(detail.id, editingModel.model, input);
+            setEditingModel(null);
+          }}
+          onProbeReasoning={(protocol) =>
+            onProbeReasoning(detail.id, editingModel.model, protocol, testAccount?.id)
+          }
+        />
+      ) : null}
     </>
+  );
+}
+
+const DEFAULT_EFFORT_OPTIONS = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+function ModelDefaultsDialog({
+  supplier,
+  model,
+  keyId,
+  t,
+  onClose,
+  onSave,
+  onProbeReasoning,
+}: {
+  supplier: Supplier;
+  model: SupplierModel;
+  keyId?: string;
+  t: Messages;
+  onClose: () => void;
+  onSave: (input: SupplierModelDefaultsInput) => Promise<void>;
+  onProbeReasoning: (protocol: Protocol) => Promise<ReasoningProbeReport>;
+}) {
+  const [enabled, setEnabled] = useState(model.enabled !== false);
+  const [defaultProtocol, setDefaultProtocol] = useState<string>(
+    model.default_protocol ?? "",
+  );
+  const [reasoningEffort, setReasoningEffort] = useState(
+    model.reasoning_effort ?? "",
+  );
+  const [reasoningEfforts, setReasoningEfforts] = useState<string[] | undefined>(
+    model.reasoning_efforts,
+  );
+  const [contextLength, setContextLength] = useState(model.context_length ?? "");
+  const [compactRatio, setCompactRatio] = useState(
+    model.compact_ratio != null ? String(model.compact_ratio) : "",
+  );
+  const [probing, setProbing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const protocolChoices: Protocol[] =
+    supplier.protocols.length > 0
+      ? supplier.protocols
+      : ["chat_completions", "responses", "messages", "genai"];
+
+  const toggleEffort = (lvl: string) => {
+    setReasoningEfforts((current) => {
+      const base = current ? [...current] : [];
+      if (base.includes(lvl)) {
+        return base.filter((item) => item !== lvl);
+      }
+      return [...base, lvl].sort(
+        (a, b) =>
+          DEFAULT_EFFORT_OPTIONS.indexOf(a) - DEFAULT_EFFORT_OPTIONS.indexOf(b),
+      );
+    });
+  };
+
+  const runProbe = async () => {
+    setProbing(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const proto =
+        (defaultProtocol as Protocol) ||
+        model.protocols[0] ||
+        protocolChoices[0];
+      const report = await onProbeReasoning(proto);
+      setReasoningEfforts(report.supported);
+      setNotice(
+        report.supported.length > 0
+          ? t.reasoningProbeDone(report.supported.join(" / "))
+          : t.reasoningUnsupported,
+      );
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const save = async () => {
+    const compactNum = compactRatio.trim() ? Number(compactRatio) : undefined;
+    if (
+      compactNum != null &&
+      (!Number.isInteger(compactNum) || compactNum < 70 || compactNum > 100)
+    ) {
+      setError(t.compactRange);
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave({
+        enabled,
+        default_protocol: defaultProtocol
+          ? (defaultProtocol as Protocol)
+          : undefined,
+        reasoning_effort: reasoningEffort || undefined,
+        reasoning_efforts: reasoningEfforts,
+        context_length: contextLength.trim() || undefined,
+        compact_ratio: compactNum,
+      });
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        className="flex max-h-[85vh] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-6 shadow-2xl sm:max-w-md"
+        data-key-id={keyId ?? ""}
+      >
+        <DialogHeader className="mb-4 shrink-0 border-b border-border pb-3">
+          <DialogTitle className="text-base font-bold">{t.modelDefaultsTitle}</DialogTitle>
+          <DialogDescription className="truncate font-mono text-xs text-muted-foreground">
+            {model.model}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="min-h-0 space-y-3.5 overflow-y-auto pr-1">
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            {t.modelDefaultsDesc}
+          </p>
+
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-muted/35 px-3 py-2.5">
+            <input
+              type="checkbox"
+              checked={enabled}
+              onChange={(event) => setEnabled(event.target.checked)}
+              className="size-4 rounded border-border accent-primary"
+            />
+            <span className="text-xs font-semibold text-foreground">
+              {t.modelEnabledLabel}
+            </span>
+          </label>
+
+          <div className="space-y-1.5">
+            <Label className="text-xs font-semibold text-muted-foreground">
+              {t.modelDefaultProtocol}
+            </Label>
+            <CxcSelect
+              value={defaultProtocol}
+              onValueChange={setDefaultProtocol}
+              options={[
+                { value: "", label: t.followBindingProtocol },
+                ...protocolChoices.map((proto) => ({
+                  value: proto,
+                  label: PROTOCOL_FULL_LABELS[proto],
+                })),
+              ]}
+            />
+          </div>
+
+          <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground">
+                {t.reasoningEffort}
+              </Label>
+              <CxcSelect
+                value={reasoningEffort}
+                onValueChange={setReasoningEffort}
+                options={[
+                  { value: "", label: t.none },
+                  ...(reasoningEfforts && reasoningEfforts.length > 0
+                    ? reasoningEfforts
+                    : DEFAULT_EFFORT_OPTIONS
+                  ).map((item) => ({ value: item, label: item })),
+                ]}
+              />
+            </div>
+
+            <div className="space-y-1.5 border-t border-border/60 pt-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-[11px] font-semibold text-muted-foreground">
+                  {t.supportedReasoningLabel}
+                </Label>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={probing || saving}
+                  onClick={() => void runProbe()}
+                >
+                  {probing ? (
+                    <Loader2 className="size-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="size-3" />
+                  )}
+                  {probing ? t.probingReasoning : t.probeReasoning}
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {DEFAULT_EFFORT_OPTIONS.map((lvl) => {
+                  const active = reasoningEfforts?.includes(lvl) ?? false;
+                  return (
+                    <button
+                      key={lvl}
+                      type="button"
+                      onClick={() => toggleEffort(lvl)}
+                      className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium transition-colors ${
+                        active
+                          ? "border-primary/50 bg-primary/10 text-primary"
+                          : "border-border bg-card text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {lvl}
+                    </button>
+                  );
+                })}
+              </div>
+              {notice ? (
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                  {notice}
+                </p>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground">
+                {t.contextLength}
+              </Label>
+              <Input
+                value={contextLength}
+                onChange={(event) => setContextLength(event.target.value)}
+                placeholder="200k / 500k / 1m"
+                className="h-9 rounded-md border-border bg-input font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground">
+                {t.compactRatio}
+              </Label>
+              <Input
+                type="number"
+                min={70}
+                max={100}
+                step={1}
+                value={compactRatio}
+                onChange={(event) => setCompactRatio(event.target.value)}
+                placeholder="70–100"
+                className="h-9 rounded-md border-border bg-input font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          {error ? (
+            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300">
+              {error}
+            </p>
+          ) : null}
+        </div>
+
+        <DialogFooter className="mt-4 shrink-0 border-t border-border pt-3">
+          <Button size="sm" variant="ghost" onClick={onClose} disabled={saving}>
+            {t.cancel}
+          </Button>
+          <Button size="sm" onClick={() => void save()} disabled={saving}>
+            {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            {saving ? t.saving : t.save}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -793,6 +1134,8 @@ function ModelRow({
   busy,
   keyName,
   t,
+  onToggleEnabled,
+  onConfigure,
   onTestAll,
 }: {
   model: SupplierModel;
@@ -801,11 +1144,14 @@ function ModelRow({
   busy: boolean;
   keyName?: string;
   t: Messages;
+  onToggleEnabled: () => void;
+  onConfigure: () => void;
   onTestAll: () => Promise<void>;
 }) {
   // 测试状态按行独立：只让被点的那一行转圈。
   const [testing, setTesting] = useState(false);
   const locked = busy || testing;
+  const isEnabled = model.enabled !== false;
 
   const runTest = async () => {
     if (locked) return;
@@ -818,7 +1164,17 @@ function ModelRow({
   };
 
   return (
-    <tr className="border-t border-border/40 align-middle">
+    <tr className={`border-t border-border/40 align-middle transition-colors ${isEnabled ? "" : "opacity-55"}`}>
+      <td className="px-2 py-2 text-center">
+        <input
+          type="checkbox"
+          checked={isEnabled}
+          onChange={onToggleEnabled}
+          title={isEnabled ? t.disableModel : t.enableModel}
+          aria-label={isEnabled ? t.disableModel : t.enableModel}
+          className="size-3.5 cursor-pointer rounded border-border accent-primary"
+        />
+      </td>
       <td className="px-3 py-2">
         <span
           className="block truncate font-mono text-[10.5px] text-foreground/85"
@@ -826,8 +1182,33 @@ function ModelRow({
         >
           {model.model}
         </span>
-        <div className="mt-1">
+        <div className="mt-1 flex flex-wrap items-center gap-1">
           <ProtocolBadges protocols={protocols} compact />
+          {!isEnabled ? (
+            <span className="rounded border border-border bg-muted px-1 py-0 text-[9.5px] font-medium text-muted-foreground">
+              {t.modelDisabledTag}
+            </span>
+          ) : null}
+          {model.default_protocol ? (
+            <span className="rounded border border-border bg-muted/60 px-1 py-0 text-[9.5px] text-muted-foreground">
+              默认:{PROTOCOL_LABELS[model.default_protocol]}
+            </span>
+          ) : null}
+          {model.reasoning_effort ? (
+            <span className="rounded border border-border bg-muted/60 px-1 py-0 text-[9.5px] text-muted-foreground">
+              {model.reasoning_effort}
+            </span>
+          ) : null}
+          {model.context_length ? (
+            <span className="rounded border border-border bg-muted/60 px-1 py-0 font-mono text-[9.5px] text-muted-foreground">
+              {model.context_length}
+            </span>
+          ) : null}
+          {model.compact_ratio ? (
+            <span className="rounded border border-border bg-muted/60 px-1 py-0 font-mono text-[9.5px] text-muted-foreground">
+              {model.compact_ratio}%
+            </span>
+          ) : null}
         </div>
       </td>
       <td className="px-3 py-2">
@@ -860,19 +1241,30 @@ function ModelRow({
         ) : null}
       </td>
       <td className="px-2 py-2 text-right">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          disabled={locked}
-          onClick={() => void runTest()}
-          title={t.testThisModel}
-        >
-          {testing ? (
-            <Loader2 className="size-3 animate-spin" />
-          ) : (
-            <Activity className="size-3" />
-          )}
-        </Button>
+        <div className="flex items-center justify-end gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={onConfigure}
+            title={t.configureModelDefaults}
+            aria-label={t.configureModelDefaults}
+          >
+            <SlidersHorizontal className="size-3" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            disabled={locked}
+            onClick={() => void runTest()}
+            title={t.testThisModel}
+          >
+            {testing ? (
+              <Loader2 className="size-3 animate-spin" />
+            ) : (
+              <Activity className="size-3" />
+            )}
+          </Button>
+        </div>
       </td>
     </tr>
   );
