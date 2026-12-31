@@ -3,6 +3,7 @@ import { mockInvoke } from "./mock";
 import type {
   AgentConfigInput,
   AgentKind,
+  AgentUsageSnapshot,
   ApplyPreview,
   BulkTestResponse,
   Config,
@@ -190,6 +191,8 @@ export const api = {
     call<Config>("disconnect_agent", { agent, env }),
   previewAgentApply: (agent: AgentKind, env: Env) =>
     call<ApplyPreview>("preview_agent_apply", { agent, env }),
+  getAgentUsage: (agent: AgentKind, env: Env, forceRefresh = false) =>
+    call<AgentUsageSnapshot>("get_agent_usage", { agent, env, forceRefresh }),
 
   getSyncConfig: () => call<SyncConfig>("get_sync_config"),
   saveSyncConfig: (sync: SyncConfig) => call<Config>("save_sync_config", { sync }),

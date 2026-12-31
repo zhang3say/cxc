@@ -34,11 +34,13 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { api } from "@/lib/api";
 import type { Messages } from "@/lib/i18n";
 import type {
   AgentConfig,
   AgentConfigInput,
   AgentKind,
+  AgentUsageSnapshot,
   ApplyPreview,
   Config,
   DetectedAgent,
@@ -58,11 +60,14 @@ import {
   defaultRouteAlias,
   expandSlotRoutes,
   slotOf,
+  supportsOfficialUsage,
+  usageCacheKey,
 } from "@/lib/types";
 import { AgentMark } from "./AgentMark";
 import { BindingRow } from "./BindingRow";
 import { BindingDialog, type BindingPrefill } from "./BindingDialog";
 import { SupplierBindingCard } from "./SupplierBindingCard";
+import { HeaderUsageBar, SidebarUsageLine } from "./UsageBar";
 
 interface AgentPageProps {
   config: Config;
@@ -198,6 +203,9 @@ export function AgentPage({
   const [showUndetected, setShowUndetected] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [usageMap, setUsageMap] = useState<Record<string, AgentUsageSnapshot>>({});
+  const [usageLoading, setUsageLoading] = useState<Record<string, boolean>>({});
+  const fetchedUsageKeysRef = useRef<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem(COLLAPSED_KEY) === "1",
   );
@@ -298,6 +306,36 @@ export function AgentPage({
   useEffect(() => {
     setMoreOpen(false);
   }, [activeAgent, activeEnv]);
+
+  const fetchUsage = async (
+    targetAgent: AgentKind,
+    targetEnv: Env,
+    forceRefresh: boolean,
+  ) => {
+    if (!supportsOfficialUsage(targetAgent)) return;
+    const key = usageCacheKey(targetAgent, targetEnv);
+    setUsageLoading((current) => ({ ...current, [key]: true }));
+    try {
+      const snap = await api.getAgentUsage(targetAgent, targetEnv, forceRefresh);
+      setUsageMap((current) => ({ ...current, [key]: snap }));
+    } catch {
+      // 官方额度查询失败时静默忽略，不干扰主流程
+    } finally {
+      setUsageLoading((current) => ({ ...current, [key]: false }));
+    }
+  };
+
+  // 打开后对已安装且支持官方额度查询的 Agent 懒加载一次（零后台定时轮询）。
+  useEffect(() => {
+    for (const item of navigation) {
+      if (!item.detection?.installed) continue;
+      if (!supportsOfficialUsage(item.kind)) continue;
+      const key = usageCacheKey(item.kind, item.info.env);
+      if (fetchedUsageKeysRef.current.has(key)) continue;
+      fetchedUsageKeysRef.current.add(key);
+      void fetchUsage(item.kind, item.info.env, false);
+    }
+  }, [navigation]);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -747,6 +785,10 @@ export function AgentPage({
                           >
                             {subtitle}
                           </span>
+                          <SidebarUsageLine
+                            snapshot={usageMap[usageCacheKey(item.kind, item.info.env)]}
+                            t={t}
+                          />
                         </span>
 
                         <StatusDot
@@ -1026,6 +1068,15 @@ export function AgentPage({
               </div>
             </div>
           </div>
+
+          <TooltipProvider delayDuration={180}>
+            <HeaderUsageBar
+              snapshot={usageMap[usageCacheKey(activeAgent, activeEnv)]}
+              loading={Boolean(usageLoading[usageCacheKey(activeAgent, activeEnv)])}
+              t={t}
+              onRefresh={() => void fetchUsage(activeAgent, activeEnv, true)}
+            />
+          </TooltipProvider>
 
           {isAntigravityShared ? (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">

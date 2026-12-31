@@ -21,3 +21,19 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
         Command::new(program)
     }
 }
+
+/// 创建异步 Tokio 子进程命令（Windows 同样附加 `CREATE_NO_WINDOW`）。
+pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = tokio::process::Command::new(program);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        tokio::process::Command::new(program)
+    }
+}

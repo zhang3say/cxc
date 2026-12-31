@@ -9,3 +9,4 @@ pub mod proxy;
 pub mod supplier;
 pub mod sync;
 pub mod target;
+pub mod usage;

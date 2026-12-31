@@ -1261,6 +1261,17 @@ fn preview_agent_apply(agent: String, env: String) -> Result<target::ApplyPrevie
 }
 
 #[tauri::command]
+async fn get_agent_usage(
+    agent: String,
+    env: String,
+    force_refresh: Option<bool>,
+) -> Result<cxc_core::usage::AgentUsageSnapshot, String> {
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    Ok(cxc_core::usage::get_agent_usage(kind, env, force_refresh.unwrap_or(false)).await)
+}
+
+#[tauri::command]
 fn get_sync_config() -> Result<SyncConfig, String> {
     Ok(config::get_sync_config(&load_config()?))
 }
@@ -1703,6 +1714,7 @@ pub fn run() {
             rewrite_agent,
             disconnect_agent,
             preview_agent_apply,
+            get_agent_usage,
             get_sync_config,
             save_sync_config,
             test_gist_connection,

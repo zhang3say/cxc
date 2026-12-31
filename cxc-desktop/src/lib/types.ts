@@ -371,6 +371,50 @@ export interface UpdateAsset {
   size: number;
 }
 
+export type UsageAvailability =
+  | "available"
+  | "not_logged_in"
+  | "unsupported"
+  | "error";
+
+export interface UsageWindow {
+  window: string;
+  label: string;
+  remaining_percent: number;
+  resets_at?: string;
+}
+
+export interface UsageGroup {
+  name: string;
+  windows: UsageWindow[];
+}
+
+export interface AgentUsageSnapshot {
+  agent: AgentKind;
+  env: Env;
+  availability: UsageAvailability;
+  plan?: string;
+  groups: UsageGroup[];
+  error?: string;
+  fetched_at: string;
+}
+
+/** 是否支持通过官方 CLI / 内置 JSON-RPC 零消耗查询实时剩余额度。 */
+export function supportsOfficialUsage(kind: AgentKind): boolean {
+  return (
+    kind === "codex" ||
+    kind === "agy" ||
+    kind === "antigravity" ||
+    kind === "grok"
+  );
+}
+
+/** 前端共享缓存键：`agy` 与 `antigravity` 同环境共享同一 Google 账号额度池。 */
+export function usageCacheKey(kind: AgentKind, env: Env): string {
+  const canonical = kind === "antigravity" ? "agy" : kind;
+  return `${canonical}:${env}`;
+}
+
 export interface UpdateInfo {
   current_version: string;
   latest_version: string;

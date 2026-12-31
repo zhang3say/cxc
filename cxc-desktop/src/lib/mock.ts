@@ -2,6 +2,7 @@ import type {
   AgentConfig,
   AgentConfigInput,
   AgentKind,
+  AgentUsageSnapshot,
   ApplyPreview,
   ClaudeModels,
   Config,
@@ -1318,6 +1319,94 @@ export async function mockInvoke<T>(
       if (config.sync) config.sync.last_synced_at = new Date().toISOString();
       save(config);
       return { config: clone(config), report, warnings: [] } as T;
+    }
+
+    case "get_agent_usage": {
+      await delay(180);
+      const agent = args?.agent as AgentKind;
+      const env = args?.env as Env;
+      const now = new Date().toISOString();
+      if (agent === "agy" || agent === "antigravity") {
+        const snap: AgentUsageSnapshot = {
+          agent,
+          env,
+          availability: "available",
+          groups: [
+            {
+              name: "Gemini Models",
+              windows: [
+                {
+                  window: "5h",
+                  label: "5h",
+                  remaining_percent: 100,
+                  resets_at: new Date(Date.now() + 4 * 3600_000).toISOString(),
+                },
+                {
+                  window: "weekly",
+                  label: "weekly",
+                  remaining_percent: 48.5,
+                  resets_at: new Date(Date.now() + 5 * 86400_000).toISOString(),
+                },
+              ],
+            },
+            {
+              name: "Claude and GPT models",
+              windows: [
+                {
+                  window: "5h",
+                  label: "5h",
+                  remaining_percent: 100,
+                },
+                {
+                  window: "weekly",
+                  label: "weekly",
+                  remaining_percent: 88,
+                  resets_at: new Date(Date.now() + 3 * 86400_000).toISOString(),
+                },
+              ],
+            },
+          ],
+          fetched_at: now,
+        };
+        return snap as T;
+      }
+      if (agent === "codex") {
+        const snap: AgentUsageSnapshot = {
+          agent,
+          env,
+          availability: "available",
+          plan: "plus",
+          groups: [
+            {
+              name: "Codex",
+              windows: [
+                {
+                  window: "5h",
+                  label: "5h",
+                  remaining_percent: 76,
+                  resets_at: new Date(Date.now() + 3 * 3600_000).toISOString(),
+                },
+                {
+                  window: "weekly",
+                  label: "weekly",
+                  remaining_percent: 38,
+                  resets_at: new Date(Date.now() + 4 * 86400_000).toISOString(),
+                },
+              ],
+            },
+          ],
+          fetched_at: now,
+        };
+        return snap as T;
+      }
+      const fallback: AgentUsageSnapshot = {
+        agent,
+        env,
+        availability: "unsupported",
+        groups: [],
+        fetched_at: now,
+      };
+      return fallback as T;
     }
 
     case "get_app_version":
