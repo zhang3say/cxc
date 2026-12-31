@@ -9,6 +9,7 @@ import {
   Eye,
   FileCode2,
   GripVertical,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   Plug,
@@ -190,6 +191,8 @@ export function AgentPage({
     error: string | null;
   }>({ open: false, loading: false, data: null, error: null });
   const previewReqIdRef = useRef(0);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedProxyUrl, setCopiedProxyUrl] = useState(false);
   const [showUndetected, setShowUndetected] = useState(false);
@@ -291,6 +294,28 @@ export function AgentPage({
     if (currentItem || !activeItem) return;
     onSelect(activeItem.kind, activeItem.info.env);
   }, [activeItem, currentItem, onSelect]);
+
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [activeAgent, activeEnv]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!moreMenuRef.current?.contains(event.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMoreOpen(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [moreOpen]);
 
   useEffect(
     () => () => {
@@ -836,7 +861,7 @@ export function AgentPage({
       </TooltipProvider>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
-        <header className="shrink-0 border-b border-border px-6 pt-4 pb-3.5">
+        <header className="shrink-0 border-b border-border px-6 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <div className="flex min-w-0 items-center gap-2.5">
               <AgentMark agent={activeAgent} />
@@ -864,69 +889,31 @@ export function AgentPage({
               </span>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1">
-              <TooltipProvider delayDuration={180}>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      disabled={busy || saving || !hasEnabled}
-                      onClick={() => void openPreview()}
-                      aria-label={t.previewWrite}
-                    >
-                      <Eye className="size-3.5" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">{t.previewWrite}</TooltipContent>
-                </Tooltip>
-
-                {connected ? (
-                  <>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          disabled={busy || saving || !hasEnabled}
-                          onClick={() => void onRewrite()}
-                          aria-label={t.rewrite}
-                        >
-                          <RefreshCw className="size-3.5" />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent side="bottom">{t.rewrite}</TooltipContent>
-                    </Tooltip>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          disabled={busy || saving}
-                          onClick={() => void onDisconnect()}
-                          aria-label={t.disconnect}
-                          className="text-status-warn hover:bg-status-warn-bg hover:text-status-warn"
-                        >
-                          <Unplug className="size-3.5" />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent side="bottom">{t.disconnect}</TooltipContent>
-                    </Tooltip>
-                  </>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy || saving || !hasEnabled}
-                    onClick={() => void onConnect()}
-                    className="mr-1 border-border-strong text-status-ok hover:bg-status-ok-bg hover:text-status-ok"
-                    title={!hasEnabled ? t.noEnabledRoutesHint : undefined}
-                  >
-                    <Plug className="size-3.5" />
-                    {t.connectProxy}
-                  </Button>
-                )}
-              </TooltipProvider>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {connected ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || saving}
+                  onClick={() => void onDisconnect()}
+                  className="text-muted-foreground hover:bg-status-warn-bg hover:text-status-warn"
+                >
+                  <Unplug className="size-3.5" />
+                  {t.disconnect}
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || saving || !hasEnabled}
+                  onClick={() => void onConnect()}
+                  className="border-border-strong text-status-ok hover:bg-status-ok-bg hover:text-status-ok"
+                  title={!hasEnabled ? t.noEnabledRoutesHint : undefined}
+                >
+                  <Plug className="size-3.5" />
+                  {t.connectProxy}
+                </Button>
+              )}
 
               <Button
                 size="sm"
@@ -939,58 +926,114 @@ export function AgentPage({
                   })
                 }
                 disabled={busy || saving}
-                className="ml-1"
               >
                 <Plus className="size-3.5" />
                 {t.newBinding}
               </Button>
-            </div>
-          </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-            {compactVersion ? (
-              <span className="shrink-0 font-mono" title={versionMetaTitle}>
-                {compactVersion}
-              </span>
-            ) : (
-              <span className="shrink-0" title={versionMetaTitle}>
-                {sourceLabel(detection, t)}
-              </span>
-            )}
-
-            {displayPath ? (
-              <>
-                <span className="text-border-strong">·</span>
-                <button
-                  type="button"
-                  onClick={() => void copyText(displayPath, setCopiedPath)}
-                  className="inline-flex max-w-[260px] cursor-pointer items-center gap-1 font-mono text-muted-foreground transition-colors hover:text-foreground hover:underline"
-                  title={`${t.copyPath}: ${displayPath}`}
+              <div ref={moreMenuRef} className="relative">
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  onClick={() => setMoreOpen((open) => !open)}
+                  aria-label={t.moreActions}
+                  aria-expanded={moreOpen}
+                  title={t.moreActions}
                 >
-                  <span className="truncate">{displayPath}</span>
-                  {copiedPath ? (
-                    <Check className="size-3 shrink-0 text-status-ok" />
-                  ) : (
-                    <Copy className="size-3 shrink-0 text-subtle-foreground opacity-70" />
-                  )}
-                </button>
-              </>
-            ) : null}
+                  <MoreHorizontal className="size-4" />
+                </Button>
 
-            <span className="text-border-strong">·</span>
-            <button
-              type="button"
-              onClick={() => void copyText(localProxyUrl, setCopiedProxyUrl)}
-              className="inline-flex max-w-full cursor-pointer items-center gap-1 font-mono text-foreground transition-colors hover:text-primary hover:underline"
-              title={`${t.copyUrl}: ${localProxyUrl}`}
-            >
-              <span className="truncate">{compactProxyLabel}</span>
-              {copiedProxyUrl ? (
-                <Check className="size-3 shrink-0 text-status-ok" />
-              ) : (
-                <Copy className="size-3 shrink-0 text-subtle-foreground opacity-70" />
-              )}
-            </button>
+                {moreOpen ? (
+                  <div className="absolute right-0 top-full z-50 mt-1.5 w-80 overflow-hidden rounded-lg border border-border-strong bg-popover text-popover-foreground shadow-lg">
+                    <div className="space-y-2 px-3.5 py-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-muted-foreground">
+                          {t.agentDetailsTitle}
+                        </span>
+                        <span
+                          className="truncate font-mono text-subtle-foreground"
+                          title={versionMetaTitle}
+                        >
+                          {compactVersion || sourceLabel(detection, t)}
+                        </span>
+                      </div>
+
+                      {displayPath ? (
+                        <div className="space-y-0.5">
+                          <span className="block text-subtle-foreground">
+                            {t.configPath}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void copyText(displayPath, setCopiedPath)}
+                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left font-mono text-foreground transition-colors duration-150 hover:bg-accent"
+                            title={`${t.copyPath}: ${displayPath}`}
+                          >
+                            <span className="truncate">{displayPath}</span>
+                            {copiedPath ? (
+                              <Check className="size-3.5 shrink-0 text-status-ok" />
+                            ) : (
+                              <Copy className="size-3 shrink-0 text-subtle-foreground" />
+                            )}
+                          </button>
+                        </div>
+                      ) : null}
+
+                      <div className="space-y-0.5">
+                        <span className="block text-subtle-foreground">
+                          {t.proxyLocalUrlLabel}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText(localProxyUrl, setCopiedProxyUrl)
+                          }
+                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left font-mono text-foreground transition-colors duration-150 hover:bg-accent"
+                          title={`${t.copyUrl}: ${localProxyUrl}`}
+                        >
+                          <span className="truncate">{compactProxyLabel}</span>
+                          {copiedProxyUrl ? (
+                            <Check className="size-3.5 shrink-0 text-status-ok" />
+                          ) : (
+                            <Copy className="size-3 shrink-0 text-subtle-foreground" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="border-t border-border p-1">
+                      <button
+                        type="button"
+                        disabled={busy || saving || !hasEnabled}
+                        onClick={() => {
+                          setMoreOpen(false);
+                          void openPreview();
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors duration-150 hover:bg-accent disabled:pointer-events-none disabled:opacity-45"
+                      >
+                        <Eye className="size-3.5 text-muted-foreground" />
+                        <span>{t.previewWrite}</span>
+                      </button>
+
+                      {connected ? (
+                        <button
+                          type="button"
+                          disabled={busy || saving || !hasEnabled}
+                          onClick={() => {
+                            setMoreOpen(false);
+                            void onRewrite();
+                          }}
+                          className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors duration-150 hover:bg-accent disabled:pointer-events-none disabled:opacity-45"
+                        >
+                          <RefreshCw className="size-3.5 text-muted-foreground" />
+                          <span>{t.rewrite}</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </div>
           </div>
 
           {isAntigravityShared ? (

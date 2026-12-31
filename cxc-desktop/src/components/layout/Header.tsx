@@ -170,11 +170,12 @@ export function Header({
                 <span>:{port}</span>
               </button>
             </TooltipTrigger>
-            <TooltipContent side="bottom" align="end" className="max-w-xs">
+            <TooltipContent side="bottom" align="end" className="max-w-xs space-y-1">
               <p className="font-semibold">
                 {running ? t.proxyRunning : t.proxyStopped}
               </p>
-              <p className="mt-0.5 font-mono text-xs opacity-85">{statusDetail}</p>
+              <p className="font-mono text-xs opacity-85">{statusDetail}</p>
+              <p className="text-xs leading-relaxed opacity-80">{t.proxyScopeNote}</p>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>

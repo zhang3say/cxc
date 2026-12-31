@@ -509,6 +509,10 @@ export function SettingsDialog({
                   </p>
                 </div>
 
+                <p className="py-3 text-xs leading-relaxed text-muted-foreground">
+                  {t.proxyScopeNote}
+                </p>
+
                 <div className="space-y-2 py-3.5">
                   <Label>{t.proxyPortLabel}</Label>
                   <div className="flex items-center gap-2">
