@@ -62,6 +62,9 @@ pub struct AgentUsageSnapshot {
     /// 套餐等级（如 "plus"、"pro"），未知时为 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    /// 官方登录账号标识（如邮箱），未知时为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     pub groups: Vec<UsageGroup>,
     /// 仅在 availability == Error 时填充简短原因
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,6 +80,7 @@ impl AgentUsageSnapshot {
             env,
             availability: UsageAvailability::Unsupported,
             plan: None,
+            account: None,
             groups: Vec::new(),
             error: None,
             fetched_at: Utc::now().to_rfc3339(),
@@ -89,6 +93,7 @@ impl AgentUsageSnapshot {
             env,
             availability: UsageAvailability::NotLoggedIn,
             plan: None,
+            account: None,
             groups: Vec::new(),
             error: None,
             fetched_at: Utc::now().to_rfc3339(),
@@ -101,6 +106,7 @@ impl AgentUsageSnapshot {
             env,
             availability: UsageAvailability::Error,
             plan: None,
+            account: None,
             groups: Vec::new(),
             error: Some(message.into()),
             fetched_at: Utc::now().to_rfc3339(),
@@ -353,6 +359,7 @@ mod tests {
             env: Env::Wsl,
             availability: UsageAvailability::Available,
             plan: None,
+            account: Some("demo@gmail.com".into()),
             groups: vec![UsageGroup {
                 name: "Gemini Models".into(),
                 windows: vec![UsageWindow {

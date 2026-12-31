@@ -1331,6 +1331,7 @@ export async function mockInvoke<T>(
           agent,
           env,
           availability: "available",
+          account: "leezi@gmail.com",
           groups: [
             {
               name: "Gemini Models",
@@ -1376,6 +1377,7 @@ export async function mockInvoke<T>(
           env,
           availability: "available",
           plan: "plus",
+          account: "leezi@example.com",
           groups: [
             {
               name: "Codex",

@@ -50,7 +50,12 @@ struct AgyUsageBucket {
 }
 
 pub(crate) async fn fetch_usage(agent: AgentKind, env: Env) -> AgentUsageSnapshot {
-    let output = match run_capture(env, "agy", &["usage", "--json"]).await {
+    let (usage_res, status_res) = tokio::join!(
+        run_capture(env, "agy", &["usage", "--json"]),
+        run_capture(env, "agy", &["login", "--status"]),
+    );
+
+    let output = match usage_res {
         Ok(out) => out,
         Err(err) => {
             if err.contains("No such file")
@@ -63,7 +68,41 @@ pub(crate) async fn fetch_usage(agent: AgentKind, env: Env) -> AgentUsageSnapsho
         }
     };
 
-    parse_agy_output(agent, env, &output.stdout, &output.stderr, output.status_ok)
+    let mut snap = parse_agy_output(agent, env, &output.stdout, &output.stderr, output.status_ok);
+    if snap.availability == UsageAvailability::Available
+        && let Ok(status_out) = status_res
+        && status_out.status_ok
+    {
+        snap.account = parse_agy_login_status(&status_out.stdout);
+    }
+    snap
+}
+
+pub(crate) fn parse_agy_login_status(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("Signed in as ")
+            .or_else(|| trimmed.strip_prefix("Logged in as "))
+        {
+            let ident = rest
+                .split(|c: char| c.is_whitespace() || c == '(')
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(val) = ident {
+                return Some(val.trim_end_matches('.').to_string());
+            }
+        }
+        for token in trimmed.split_whitespace() {
+            let clean =
+                token.trim_matches(|c: char| matches!(c, '(' | ')' | '.' | ',' | '"' | '\''));
+            if clean.contains('@') && clean.contains('.') && clean.len() >= 5 {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn parse_agy_output(
@@ -186,6 +225,7 @@ pub(crate) fn parse_agy_output(
         env,
         availability: UsageAvailability::Available,
         plan: None,
+        account: None,
         groups,
         error: None,
         fetched_at: Utc::now().to_rfc3339(),
@@ -284,5 +324,14 @@ mod tests {
         );
         assert_eq!(snap.availability, UsageAvailability::Error);
         assert_eq!(snap.error.as_deref(), Some("backend unavailable"));
+    }
+
+    #[test]
+    fn parses_agy_login_status_email() {
+        assert_eq!(
+            parse_agy_login_status("Signed in as alice@gmail.com (Google OAuth).\n").as_deref(),
+            Some("alice@gmail.com")
+        );
+        assert_eq!(parse_agy_login_status("Not signed in."), None);
     }
 }

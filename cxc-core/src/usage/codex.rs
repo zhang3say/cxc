@@ -107,10 +107,19 @@ async fn query_codex_app_server(agent: AgentKind, env: Env) -> AgentUsageSnapsho
         "method": "account/rateLimits/read",
         "params": null
     });
+    let account_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "account/read",
+        "params": { "refreshToken": false }
+    });
 
     let write_ok = async {
         stdin
-            .write_all(format!("{init_req}\n{initialized_notif}\n{rate_limits_req}\n").as_bytes())
+            .write_all(
+                format!("{init_req}\n{initialized_notif}\n{rate_limits_req}\n{account_req}\n")
+                    .as_bytes(),
+            )
             .await?;
         stdin.flush().await
     }
@@ -122,7 +131,8 @@ async fn query_codex_app_server(agent: AgentKind, env: Env) -> AgentUsageSnapsho
     }
 
     let mut reader = BufReader::new(stdout).lines();
-    let mut response_line: Option<Value> = None;
+    let mut rate_limits_rpc: Option<Value> = None;
+    let mut account_rpc: Option<Value> = None;
 
     while let Ok(Some(line)) = reader.next_line().await {
         let trimmed = line.trim();
@@ -134,21 +144,72 @@ async fn query_codex_app_server(agent: AgentKind, env: Env) -> AgentUsageSnapsho
         };
         let id = val.get("id").and_then(|v| v.as_i64());
         if id == Some(2) {
-            response_line = Some(val);
-            break;
-        }
-        if id == Some(1) && val.get("error").is_some() {
-            response_line = Some(val);
+            rate_limits_rpc = Some(val);
+            if account_rpc.is_some() {
+                break;
+            }
+        } else if id == Some(3) {
+            account_rpc = Some(val);
+            if rate_limits_rpc.is_some() {
+                break;
+            }
+        } else if id == Some(1) && val.get("error").is_some() {
+            rate_limits_rpc = Some(val);
             break;
         }
     }
 
     let _ = child.kill().await;
 
-    match response_line {
+    let mut snapshot = match rate_limits_rpc {
         Some(rpc) => parse_codex_rpc_response(agent, env, &rpc),
         None => AgentUsageSnapshot::unsupported(agent, env),
+    };
+
+    if let Some(acc_rpc) = account_rpc {
+        let (acc_label, acc_plan) = parse_codex_account_response(&acc_rpc);
+        if snapshot.account.is_none() {
+            snapshot.account = acc_label;
+        }
+        if snapshot.plan.is_none() {
+            snapshot.plan = acc_plan;
+        }
     }
+
+    snapshot
+}
+
+pub(crate) fn parse_codex_account_response(rpc: &Value) -> (Option<String>, Option<String>) {
+    let Some(account) = rpc.get("result").and_then(|r| r.get("account")) else {
+        return (None, None);
+    };
+    if account.get("type").and_then(|v| v.as_str()) != Some("chatgpt") {
+        return (None, None);
+    }
+    let email = account
+        .get("email")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let workspace = account
+        .get("workspaceName")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let label = match (email, workspace) {
+        (Some(mail), Some(ws)) => Some(format!("{mail} · {ws}")),
+        (Some(mail), None) => Some(mail),
+        (None, Some(ws)) => Some(ws.to_string()),
+        (None, None) => None,
+    };
+    let plan = account
+        .get("planType")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "unknown")
+        .map(str::to_string);
+    (label, plan)
 }
 
 pub(crate) fn parse_codex_rpc_response(
@@ -223,6 +284,7 @@ pub(crate) fn parse_codex_rpc_response(
         env,
         availability: UsageAvailability::Available,
         plan,
+        account: None,
         groups,
         error: None,
         fetched_at: Utc::now().to_rfc3339(),
@@ -350,5 +412,25 @@ mod tests {
         });
         let snap = parse_codex_rpc_response(AgentKind::Codex, Env::Wsl, &rpc);
         assert_eq!(snap.availability, UsageAvailability::Unsupported);
+    }
+
+    #[test]
+    fn parses_codex_account_email_and_plan() {
+        let rpc = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "result": {
+                "requiresOpenaiAuth": true,
+                "account": {
+                    "type": "chatgpt",
+                    "email": "bob@example.com",
+                    "planType": "pro",
+                    "workspaceName": "Acme"
+                }
+            }
+        });
+        let (label, plan) = parse_codex_account_response(&rpc);
+        assert_eq!(label.as_deref(), Some("bob@example.com · Acme"));
+        assert_eq!(plan.as_deref(), Some("pro"));
     }
 }

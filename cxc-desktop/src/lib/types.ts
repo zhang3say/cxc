@@ -394,6 +394,7 @@ export interface AgentUsageSnapshot {
   env: Env;
   availability: UsageAvailability;
   plan?: string;
+  account?: string;
   groups: UsageGroup[];
   error?: string;
   fetched_at: string;

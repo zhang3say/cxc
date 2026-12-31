@@ -150,8 +150,12 @@ export function HeaderUsageBar({
       <Tooltip>
         <TooltipTrigger asChild>
           <div className="inline-flex cursor-default flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="text-subtle-foreground">
-              {t.usageTitle}
+            <span className="truncate text-subtle-foreground">
+              {snapshot.account ? (
+                <span className="font-mono">{snapshot.account}</span>
+              ) : (
+                t.usageTitle
+              )}
               {snapshot.plan ? ` (${snapshot.plan})` : ""}
             </span>
             {items.map((item) => (
@@ -180,14 +184,21 @@ export function HeaderUsageBar({
           hideArrow
           className="w-72 max-w-none rounded-lg border border-border-strong bg-popover p-3.5 text-popover-foreground shadow-lg"
         >
-          <div className="flex items-center justify-between gap-3 border-b border-border pb-2">
-            <span className="text-xs font-semibold text-foreground">
-              {t.usageTitle}
-            </span>
-            {snapshot.plan ? (
-              <span className="font-mono text-xs text-subtle-foreground">
-                {snapshot.plan}
+          <div className="space-y-0.5 border-b border-border pb-2">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-foreground">
+                {t.usageTitle}
               </span>
+              {snapshot.plan ? (
+                <span className="font-mono text-xs text-subtle-foreground">
+                  {snapshot.plan}
+                </span>
+              ) : null}
+            </div>
+            {snapshot.account ? (
+              <div className="truncate font-mono text-xs text-muted-foreground">
+                {snapshot.account}
+              </div>
             ) : null}
           </div>
           <div className="mt-2.5 space-y-3">

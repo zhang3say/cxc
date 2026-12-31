@@ -101,6 +101,11 @@ pub(crate) fn parse_grok_output(
             .get("plan")
             .and_then(|v| v.as_str())
             .map(str::to_string),
+        account: json
+            .get("email")
+            .or_else(|| json.get("account"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
         groups: vec![UsageGroup {
             name: "Grok".to_string(),
             windows,
