@@ -230,12 +230,7 @@ impl AgentAdapter for ClaudeAdapter {
         custom_dir: Option<&Path>,
         env: Env,
     ) -> (ManagedState, Option<String>, Vec<String>) {
-        let mut warnings = Vec::new();
-        if let Some(warning) =
-            format_claude_desktop_warning(env, crate::detect::has_claude_desktop_in_env(env))
-        {
-            warnings.push(warning);
-        }
+        let warnings = Vec::new();
         let Some(slot) = expected else {
             return (ManagedState::Disconnected, None, warnings);
         };
@@ -385,13 +380,7 @@ impl AgentAdapter for ClaudeAdapter {
                 value: level.to_string(),
             });
         }
-        let mut notes = Vec::new();
-        if let Some(warning) = format_claude_desktop_warning(
-            slot.env,
-            crate::detect::has_claude_desktop_in_env(slot.env),
-        ) {
-            notes.push(warning);
-        }
+        let notes = Vec::new();
         Ok(ApplyPreview {
             files: vec![PreviewFile {
                 path: path.to_string_lossy().to_string(),
@@ -401,21 +390,6 @@ impl AgentAdapter for ClaudeAdapter {
             notes,
         })
     }
-}
-
-fn format_claude_desktop_warning(env: Env, has_desktop: bool) -> Option<String> {
-    if !has_desktop {
-        return None;
-    }
-    let msg = match env {
-        Env::Windows => {
-            "检测到 Claude Desktop：此处 settings.json 对终端 claude CLI 与 VS Code 扩展生效；Claude Desktop Code 标签页登录官方账号时会覆盖 ANTHROPIC_BASE_URL，需在 Desktop 的「Developer → Configure Third-Party Inference」中配置网关"
-        }
-        Env::Wsl => {
-            "检测到 Claude Desktop WSL 远端环境：WSL 会话与 WSL 内 claude CLI 均读取此处 ~/.claude/settings.json；但若在 Claude Desktop 中登录官方账号，Code 标签页会覆盖 ANTHROPIC_BASE_URL，需在 Desktop 的「Developer → Configure Third-Party Inference」中配置网关"
-        }
-    };
-    Some(msg.to_string())
 }
 
 fn tier_model(
@@ -537,17 +511,6 @@ mod tests {
         assert_eq!(settings["env"]["ANTHROPIC_API_KEY"], "cxc_local_api_key");
         assert!(settings["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
         assert_eq!(settings["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "75");
-    }
-
-    #[test]
-    fn formats_claude_desktop_warning() {
-        assert_eq!(format_claude_desktop_warning(Env::Windows, false), None);
-        let win = format_claude_desktop_warning(Env::Windows, true).unwrap();
-        assert!(win.contains("ANTHROPIC_BASE_URL"));
-        assert!(win.contains("Configure Third-Party Inference"));
-        let wsl = format_claude_desktop_warning(Env::Wsl, true).unwrap();
-        assert!(wsl.contains("WSL 会话与 WSL 内 claude CLI"));
-        assert!(wsl.contains("ANTHROPIC_BASE_URL"));
     }
 
     #[test]

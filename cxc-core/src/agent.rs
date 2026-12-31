@@ -11,6 +11,7 @@ use crate::target::AgentAdapter;
 pub enum AgentKind {
     Codex,
     Claude,
+    ClaudeDesktop,
     Grok,
     #[serde(rename = "opencode")]
     OpenCode,
@@ -19,9 +20,10 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 6] = [
+    pub const ALL: [AgentKind; 7] = [
         AgentKind::Codex,
         AgentKind::Claude,
+        AgentKind::ClaudeDesktop,
         AgentKind::Grok,
         AgentKind::OpenCode,
         AgentKind::Agy,
@@ -32,6 +34,7 @@ impl AgentKind {
         match self {
             AgentKind::Codex => "codex",
             AgentKind::Claude => "claude",
+            AgentKind::ClaudeDesktop => "claude_desktop",
             AgentKind::Grok => "grok",
             AgentKind::OpenCode => "opencode",
             AgentKind::Agy => "agy",
@@ -43,6 +46,7 @@ impl AgentKind {
         match self {
             AgentKind::Codex => "Codex",
             AgentKind::Claude => "Claude Code",
+            AgentKind::ClaudeDesktop => "Claude Desktop",
             AgentKind::Grok => "Grok CLI",
             AgentKind::OpenCode => "OpenCode",
             AgentKind::Agy => "Antigravity CLI",
@@ -53,7 +57,7 @@ impl AgentKind {
     pub fn binary_name(self) -> &'static str {
         match self {
             AgentKind::Codex => "codex",
-            AgentKind::Claude => "claude",
+            AgentKind::Claude | AgentKind::ClaudeDesktop => "claude",
             AgentKind::Grok => "grok",
             AgentKind::OpenCode => "opencode",
             AgentKind::Agy => "agy",
@@ -65,6 +69,7 @@ impl AgentKind {
         match value.trim() {
             "codex" => Some(AgentKind::Codex),
             "claude" => Some(AgentKind::Claude),
+            "claude_desktop" => Some(AgentKind::ClaudeDesktop),
             "grok" => Some(AgentKind::Grok),
             "opencode" => Some(AgentKind::OpenCode),
             "agy" => Some(AgentKind::Agy),
@@ -95,6 +100,17 @@ impl AgentKind {
                 compact_ratio: true,
                 claude_models: true,
                 claude_effort_lock: true,
+                claude_auth_mode: true,
+                grok_web_search: false,
+            },
+            AgentKind::ClaudeDesktop => AgentCapabilities {
+                protocols: vec![Protocol::Messages],
+                reasoning_effort: true,
+                plan_reasoning_effort: false,
+                context_length: true,
+                compact_ratio: false,
+                claude_models: false,
+                claude_effort_lock: false,
                 claude_auth_mode: true,
                 grok_web_search: false,
             },
@@ -157,7 +173,9 @@ impl AgentKind {
     pub fn reasoning_options(self) -> Vec<&'static str> {
         match self {
             AgentKind::Codex => vec!["low", "medium", "high", "xhigh", "max", "ultra"],
-            AgentKind::Claude => vec!["low", "medium", "high", "xhigh", "max"],
+            AgentKind::Claude | AgentKind::ClaudeDesktop => {
+                vec!["low", "medium", "high", "xhigh", "max"]
+            }
             AgentKind::Grok => vec!["minimal", "low", "medium", "high", "xhigh", "max"],
             AgentKind::OpenCode => vec!["minimal", "low", "medium", "high", "xhigh"],
             AgentKind::Agy => Vec::new(),
@@ -169,7 +187,7 @@ impl AgentKind {
     pub fn preferred_protocol(self) -> Protocol {
         match self {
             AgentKind::Codex => Protocol::Responses,
-            AgentKind::Claude => Protocol::Messages,
+            AgentKind::Claude | AgentKind::ClaudeDesktop => Protocol::Messages,
             AgentKind::Grok => Protocol::ChatCompletions,
             AgentKind::OpenCode => Protocol::ChatCompletions,
             AgentKind::Agy => Protocol::ChatCompletions,
@@ -642,6 +660,8 @@ pub struct Agents {
     #[serde(default)]
     pub claude: AgentEnvs,
     #[serde(default)]
+    pub claude_desktop: AgentEnvs,
+    #[serde(default)]
     pub grok: AgentEnvs,
     #[serde(default)]
     pub opencode: AgentEnvs,
@@ -656,6 +676,7 @@ impl Agents {
         match kind {
             AgentKind::Codex => &self.codex,
             AgentKind::Claude => &self.claude,
+            AgentKind::ClaudeDesktop => &self.claude_desktop,
             AgentKind::Grok => &self.grok,
             AgentKind::OpenCode => &self.opencode,
             AgentKind::Agy => &self.agy,
@@ -667,6 +688,7 @@ impl Agents {
         match kind {
             AgentKind::Codex => &mut self.codex,
             AgentKind::Claude => &mut self.claude,
+            AgentKind::ClaudeDesktop => &mut self.claude_desktop,
             AgentKind::Grok => &mut self.grok,
             AgentKind::OpenCode => &mut self.opencode,
             AgentKind::Agy => &mut self.agy,
@@ -1129,7 +1151,9 @@ fn normalize_supplier_binding(
             .context_length
             .as_deref()
             .and_then(canonical_context_length)
-            .filter(|length| kind != AgentKind::Claude || length == "1m")
+            .filter(|length| {
+                !matches!(kind, AgentKind::Claude | AgentKind::ClaudeDesktop) || length == "1m"
+            })
     } else {
         None
     };
@@ -1155,7 +1179,7 @@ fn normalize_supplier_binding(
     } else {
         None
     };
-    let claude_behaves_as = if kind == AgentKind::Claude {
+    let claude_behaves_as = if matches!(kind, AgentKind::Claude | AgentKind::ClaudeDesktop) {
         normalize_optional(input.claude_behaves_as)
     } else {
         None
@@ -1268,7 +1292,9 @@ pub fn expand_slot_routes(
                         .and_then(|m| m.context_length.as_deref())
                         .and_then(canonical_context_length)
                 })
-                .filter(|len| kind != AgentKind::Claude || len == "1m")
+                .filter(|len| {
+                    !matches!(kind, AgentKind::Claude | AgentKind::ClaudeDesktop) || len == "1m"
+                })
         } else {
             None
         };
@@ -1383,7 +1409,9 @@ pub fn expand_slot_routes(
                             .as_deref()
                             .and_then(canonical_context_length)
                     })
-                    .filter(|len| kind != AgentKind::Claude || len == "1m")
+                    .filter(|len| {
+                        !matches!(kind, AgentKind::Claude | AgentKind::ClaudeDesktop) || len == "1m"
+                    })
             } else {
                 None
             };
@@ -1797,7 +1825,9 @@ fn normalize_config(
             .context_length
             .as_deref()
             .and_then(canonical_context_length)
-            .filter(|length| kind != AgentKind::Claude || length == "1m")
+            .filter(|length| {
+                !matches!(kind, AgentKind::Claude | AgentKind::ClaudeDesktop) || length == "1m"
+            })
     } else {
         None
     };
@@ -1838,7 +1868,7 @@ fn normalize_config(
         None => default_alias(supplier, model),
     };
     let enabled = input.enabled.unwrap_or(true);
-    let claude_behaves_as = if kind == AgentKind::Claude {
+    let claude_behaves_as = if matches!(kind, AgentKind::Claude | AgentKind::ClaudeDesktop) {
         normalize_optional(input.claude_behaves_as)
     } else {
         None

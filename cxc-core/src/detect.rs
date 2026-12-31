@@ -183,6 +183,9 @@ pub fn detect_all(config: &Config) -> Vec<DetectedAgent> {
     let mut detected = Vec::new();
     for env in envs {
         for kind in AgentKind::ALL {
+            if kind == AgentKind::ClaudeDesktop && env != Env::Windows {
+                continue;
+            }
             detected.push(detect_one_with_snapshot(
                 kind,
                 env,
@@ -309,7 +312,7 @@ fn resolve_dir_with_snapshot(
                         .get("XDG_CONFIG_HOME")
                         .map(|v| (v, "XDG_CONFIG_HOME"))
                 }),
-            AgentKind::Agy | AgentKind::Antigravity => None,
+            AgentKind::ClaudeDesktop | AgentKind::Agy | AgentKind::Antigravity => None,
         };
         if let Some((_, var)) = env_pair
             && let Some(win_dir) = snap.env_win_dirs.get(var)
@@ -405,6 +408,19 @@ fn find_binary_and_version(
         return (None, None);
     }
 
+    if kind == AgentKind::ClaudeDesktop {
+        if env != Env::Windows {
+            return (None, None);
+        }
+        #[cfg(target_os = "windows")]
+        return (
+            dirs::home_dir().and_then(|home| find_windows_claude_desktop(&home)),
+            None,
+        );
+        #[cfg(not(target_os = "windows"))]
+        return (None, None);
+    }
+
     let name = kind.binary_name();
     let path = which::which(name).ok().or_else(|| {
         let home = dirs::home_dir()?;
@@ -415,12 +431,8 @@ fn find_binary_and_version(
     }
     if let Some(home) = dirs::home_dir() {
         #[cfg(target_os = "windows")]
-        if env == Env::Windows {
-            match kind {
-                AgentKind::Codex => return (find_windows_codex_desktop_bin(&home), None),
-                AgentKind::Claude => return (find_windows_claude_desktop(&home), None),
-                _ => {}
-            }
+        if env == Env::Windows && kind == AgentKind::Codex {
+            return (find_windows_codex_desktop_bin(&home), None);
         }
         #[cfg(target_os = "linux")]
         if env == Env::Wsl {
@@ -570,55 +582,6 @@ pub(crate) fn find_windows_claude_desktop(win_home: &Path) -> Option<PathBuf> {
         }
     }
     None
-}
-
-pub(crate) fn has_claude_desktop_in_env(env: Env) -> bool {
-    match env {
-        Env::Windows => {
-            #[cfg(target_os = "linux")]
-            {
-                target::windows_home_from_wsl()
-                    .and_then(|h| find_windows_claude_desktop(&h))
-                    .is_some()
-            }
-            #[cfg(target_os = "windows")]
-            {
-                dirs::home_dir()
-                    .and_then(|h| find_windows_claude_desktop(&h))
-                    .is_some()
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-            {
-                false
-            }
-        }
-        Env::Wsl => {
-            #[cfg(target_os = "linux")]
-            {
-                dirs::home_dir().is_some_and(|home| {
-                    home.join(".claude/remote/ccd-cli").exists()
-                        || home.join(".claude/remote/srv").exists()
-                })
-            }
-            #[cfg(target_os = "macos")]
-            {
-                Path::new("/Applications/Claude.app").exists()
-                    || dirs::home_dir()
-                        .is_some_and(|home| home.join("Applications/Claude.app").exists())
-            }
-            #[cfg(target_os = "windows")]
-            {
-                target::wsl_home_from_windows().is_some_and(|home| {
-                    home.join(".claude/remote/ccd-cli").exists()
-                        || home.join(".claude/remote/srv").exists()
-                })
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-            {
-                false
-            }
-        }
-    }
 }
 
 fn parse_version_key(raw: &str) -> Vec<u64> {
@@ -996,6 +959,9 @@ fn read_asar_package_version(asar_path: &Path) -> Option<String> {
 #[cfg(target_os = "linux")]
 fn find_windows_binary_from_wsl(kind: AgentKind) -> Option<PathBuf> {
     let win_home = target::windows_home_from_wsl();
+    if kind == AgentKind::ClaudeDesktop {
+        return win_home.and_then(|home| find_windows_claude_desktop(&home));
+    }
     if kind == AgentKind::Antigravity {
         let mut candidates = Vec::new();
         if let Some(home) = &win_home {
@@ -1028,18 +994,10 @@ fn find_windows_binary_from_wsl(kind: AgentKind) -> Option<PathBuf> {
         if let Some(found) = candidates.into_iter().find(|p| p.exists()) {
             return Some(found);
         }
-        match kind {
-            AgentKind::Codex => {
-                if let Some(found) = find_windows_codex_desktop_bin(&home) {
-                    return Some(found);
-                }
-            }
-            AgentKind::Claude => {
-                if let Some(found) = find_windows_claude_desktop(&home) {
-                    return Some(found);
-                }
-            }
-            _ => {}
+        if kind == AgentKind::Codex
+            && let Some(found) = find_windows_codex_desktop_bin(&home)
+        {
+            return Some(found);
         }
     }
     None
@@ -1190,14 +1148,29 @@ mod tests {
     #[test]
     fn detects_every_reachable_agent() {
         let cfg = Config::default();
+        let envs = reachable_envs();
         let agents = detect_all(&cfg);
-        assert_eq!(agents.len(), AgentKind::ALL.len() * reachable_envs().len());
+        let expected: usize = envs
+            .iter()
+            .map(|&env| {
+                AgentKind::ALL
+                    .iter()
+                    .filter(|&&kind| kind != AgentKind::ClaudeDesktop || env == Env::Windows)
+                    .count()
+            })
+            .sum();
+        assert_eq!(agents.len(), expected);
         assert!(agents.iter().any(|agent| agent.kind == AgentKind::Codex));
         assert!(agents.iter().any(|agent| agent.kind == AgentKind::Agy));
         assert!(
             agents
                 .iter()
                 .any(|agent| agent.kind == AgentKind::Antigravity)
+        );
+        assert!(
+            !agents
+                .iter()
+                .any(|agent| agent.kind == AgentKind::ClaudeDesktop && agent.env == Env::Wsl)
         );
     }
 

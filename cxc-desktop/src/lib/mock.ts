@@ -260,6 +260,25 @@ function seed(): Config {
           ],
         },
       },
+      claude_desktop: {
+        windows: {
+          connected: false,
+          default_binding_id: "bind-cd-1",
+          bindings: [
+            {
+              id: "bind-cd-1",
+              supplier_id: "c3d4e5f60718293a",
+              protocol: "messages",
+              model: "claude-sonnet-4-5",
+              alias: "anthropic/claude-sonnet-4-5",
+              enabled: true,
+              reasoning_effort: "high",
+              context_length: "1m",
+              claude_behaves_as: "claude-sonnet-4-6",
+            },
+          ],
+        },
+      },
       grok: {
         wsl: {
           connected: false,
@@ -648,10 +667,14 @@ export async function mockInvoke<T>(
       const detected: DetectedAgent[] = [];
       for (const env of ENVS) {
         for (const kind of AGENT_KINDS) {
+          if (kind === "claude_desktop" && env !== "windows") continue;
           const isUninstalled =
             (kind === "claude" && env === "windows") ||
             (kind === "opencode" && env === "windows");
-          const dir = mockDefaultDir(kind, env);
+          const dir =
+            kind === "claude_desktop"
+              ? "C:\\Users\\leezi\\AppData\\Local\\Claude-3p"
+              : mockDefaultDir(kind, env);
           const fileName =
             kind === "codex" || kind === "grok"
               ? "config.toml"
@@ -664,11 +687,6 @@ export async function mockInvoke<T>(
           const isConnected = Boolean(slot?.connected);
           const isDrifted = mockDriftedKeys.has(`${kind}:${env}`) && isConnected;
           const warnings: string[] = [];
-          if (kind === "claude") {
-            warnings.push(
-              "Claude Desktop 会忽略 CLI modelPicker，请使用下方快捷复制按钮粘贴本地代理 URL 与 Token。",
-            );
-          }
           if (kind === "agy" || kind === "antigravity") {
             warnings.push(
               "共享 ~/.gemini/config/config.json 会同时影响 Antigravity 桌面端与 agy CLI",
@@ -685,7 +703,9 @@ export async function mockInvoke<T>(
                 ? `/home/leezi/.local/bin/${kind}`
                 : kind === "antigravity"
                   ? "C:\\Users\\leezi\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe"
-                  : `C:\\Users\\leezi\\AppData\\Local\\bin\\${kind}.exe`,
+                  : kind === "claude_desktop"
+                    ? "C:\\Users\\leezi\\AppData\\Local\\Packages\\AnthropicPBC.Claude_fnn82j28hfe8t"
+                    : `C:\\Users\\leezi\\AppData\\Local\\bin\\${kind}.exe`,
             version: isUninstalled
               ? undefined
               : kind === "codex"
@@ -697,11 +717,14 @@ export async function mockInvoke<T>(
                     : "1.0.0",
             install_source: isUninstalled
               ? undefined
-              : kind === "antigravity"
+              : kind === "antigravity" || kind === "claude_desktop"
                 ? "app_bundle"
                 : "native",
             config_dir: dir,
-            config_path: `${dir}${env === "windows" ? "\\" : "/"}${fileName}`,
+            config_path:
+              kind === "claude_desktop"
+                ? "HKCU\\SOFTWARE\\Policies\\Claude"
+                : `${dir}${env === "windows" ? "\\" : "/"}${fileName}`,
             config_source: "default",
             configured: !isUninstalled,
             managed_state: isDrifted

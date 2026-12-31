@@ -413,7 +413,10 @@ export function BindingDialog({
         ? claudeLockEffortEnv
         : undefined,
       claude_auth_mode: capabilities.claude_auth_mode ? claudeAuthMode : undefined,
-      claude_behaves_as: agent === "claude" ? claudeBehavesAs.trim() || undefined : undefined,
+      claude_behaves_as:
+        agent === "claude" || agent === "claude_desktop"
+          ? claudeBehavesAs.trim() || undefined
+          : undefined,
       grok_web_search: capabilities.grok_web_search
         ? webSearchMode === "model"
           ? { mode: "model", model: webSearchModel.trim() }
@@ -500,7 +503,9 @@ export function BindingDialog({
             ? claudeAuthMode
             : undefined,
           claude_behaves_as:
-            agent === "claude" ? claudeBehavesAs.trim() || undefined : undefined,
+            agent === "claude" || agent === "claude_desktop"
+              ? claudeBehavesAs.trim() || undefined
+              : undefined,
           grok_web_search: capabilities.grok_web_search
             ? webSearchMode === "model"
               ? { mode: "model", model: webSearchModel.trim() }
@@ -825,7 +830,7 @@ export function BindingDialog({
             </div>
           ) : null}
 
-          {agent === "claude" ? (
+          {agent === "claude" || agent === "claude_desktop" ? (
             <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3">
               <Label className="text-xs font-semibold text-muted-foreground">
                 {t.claudeBehavesAsLabel}
@@ -997,7 +1002,7 @@ export function BindingDialog({
                 <Label className="text-xs font-semibold text-muted-foreground">
                   {t.contextLength}
                 </Label>
-                {agent === "claude" ? (
+                {agent === "claude" || agent === "claude_desktop" ? (
                   <CxcSelect
                     value={context}
                     onValueChange={setContext}

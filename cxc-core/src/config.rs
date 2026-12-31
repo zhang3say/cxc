@@ -532,14 +532,15 @@ pub(crate) struct LegacyAgentsV5 {
 }
 
 impl LegacyAgentsV5 {
-    fn get(&self, kind: AgentKind) -> &LegacyAgentEnvsV5 {
+    fn get(&self, kind: AgentKind) -> Option<&LegacyAgentEnvsV5> {
         match kind {
-            AgentKind::Codex => &self.codex,
-            AgentKind::Claude => &self.claude,
-            AgentKind::Grok => &self.grok,
-            AgentKind::OpenCode => &self.opencode,
-            AgentKind::Agy => &self.agy,
-            AgentKind::Antigravity => &self.antigravity,
+            AgentKind::Codex => Some(&self.codex),
+            AgentKind::Claude => Some(&self.claude),
+            AgentKind::ClaudeDesktop => None,
+            AgentKind::Grok => Some(&self.grok),
+            AgentKind::OpenCode => Some(&self.opencode),
+            AgentKind::Agy => Some(&self.agy),
+            AgentKind::Antigravity => Some(&self.antigravity),
         }
     }
 }
@@ -547,7 +548,9 @@ impl LegacyAgentsV5 {
 pub(crate) fn agents_from_v5(legacy: LegacyAgentsV5) -> Agents {
     let mut agents = Agents::default();
     for kind in AgentKind::ALL {
-        let envs = legacy.get(kind);
+        let Some(envs) = legacy.get(kind) else {
+            continue;
+        };
         for (env, slot_opt) in [(Env::Wsl, &envs.wsl), (Env::Windows, &envs.windows)] {
             let Some(slot) = slot_opt else {
                 continue;
@@ -691,7 +694,7 @@ impl LegacyAgentsV3 {
             AgentKind::Claude => Some(&self.claude),
             AgentKind::Grok => Some(&self.grok),
             AgentKind::OpenCode => Some(&self.opencode),
-            AgentKind::Agy | AgentKind::Antigravity => None,
+            AgentKind::ClaudeDesktop | AgentKind::Agy | AgentKind::Antigravity => None,
         }
     }
 }
@@ -816,7 +819,7 @@ impl LegacyAgentsV2 {
             AgentKind::Claude => Some(&self.claude),
             AgentKind::Grok => Some(&self.grok),
             AgentKind::OpenCode => Some(&self.opencode),
-            AgentKind::Agy | AgentKind::Antigravity => None,
+            AgentKind::ClaudeDesktop | AgentKind::Agy | AgentKind::Antigravity => None,
         }
     }
 }

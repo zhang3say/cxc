@@ -1,6 +1,7 @@
 pub mod agy;
 pub mod antigravity;
 pub mod claude;
+pub mod claude_desktop;
 pub mod codex;
 pub mod grok;
 pub mod opencode;
@@ -113,6 +114,14 @@ impl ProxySlotView {
     pub fn claude_base_url(&self) -> String {
         format!(
             "http://127.0.0.1:{}/a/claude/{}",
+            self.port,
+            self.env.as_str()
+        )
+    }
+
+    pub fn claude_desktop_base_url(&self) -> String {
+        format!(
+            "http://127.0.0.1:{}/a/claude_desktop/{}",
             self.port,
             self.env.as_str()
         )
@@ -276,6 +285,7 @@ pub fn adapter_for(kind: AgentKind) -> Box<dyn AgentAdapter> {
     match kind {
         AgentKind::Codex => Box::new(codex::CodexAdapter::new()),
         AgentKind::Claude => Box::new(claude::ClaudeAdapter::new()),
+        AgentKind::ClaudeDesktop => Box::new(claude_desktop::ClaudeDesktopAdapter::new()),
         AgentKind::Grok => Box::new(grok::GrokAdapter::new()),
         AgentKind::OpenCode => Box::new(opencode::OpenCodeAdapter::new()),
         AgentKind::Agy => Box::new(agy::AgyAdapter::new()),
@@ -404,7 +414,7 @@ fn config_dir_from_host_env(kind: AgentKind) -> Option<(PathBuf, &'static str)> 
             non_empty_env("XDG_CONFIG_HOME")
                 .map(|v| (PathBuf::from(v).join("opencode"), "XDG_CONFIG_HOME"))
         }
-        AgentKind::Agy | AgentKind::Antigravity => None,
+        AgentKind::ClaudeDesktop | AgentKind::Agy | AgentKind::Antigravity => None,
     }
 }
 
@@ -420,6 +430,7 @@ pub fn default_dir_in_home(kind: AgentKind, home: &Path) -> PathBuf {
     match kind {
         AgentKind::Codex => home.join(".codex"),
         AgentKind::Claude => home.join(".claude"),
+        AgentKind::ClaudeDesktop => home.join("AppData").join("Local").join("Claude-3p"),
         AgentKind::Grok => home.join(".grok"),
         // 官方文档：OpenCode 在全平台（含 Windows）默认均使用 ~/.config/opencode
         AgentKind::OpenCode => home.join(".config").join("opencode"),

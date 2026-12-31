@@ -54,7 +54,6 @@ import {
   defaultBinding,
   defaultRouteAlias,
   expandSlotRoutes,
-  maskToken,
   slotOf,
 } from "@/lib/types";
 import { AgentMark } from "./AgentMark";
@@ -191,7 +190,6 @@ export function AgentPage({
   const previewReqIdRef = useRef(0);
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedProxyUrl, setCopiedProxyUrl] = useState(false);
-  const [copiedToken, setCopiedToken] = useState(false);
   const [showUndetected, setShowUndetected] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -244,6 +242,7 @@ export function AgentPage({
 
     for (const kind of AGENT_KINDS) {
       for (const info of orderedInfos) {
+        if (kind === "claude_desktop" && info.env !== "windows") continue;
         const detection = detected.find(
           (item) => item.kind === kind && item.env === info.env,
         );
@@ -1040,46 +1039,6 @@ export function AgentPage({
                   {t.antigravityLimitWarn(sharedEnabledCount)}
                 </p>
               ) : null}
-            </div>
-          ) : null}
-
-          {activeAgent === "claude" ? (
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-[11px]">
-              <span className="min-w-0 text-muted-foreground">
-                <span className="font-semibold text-foreground">
-                  {t.claudeDesktopTitle}：
-                </span>
-                {t.claudeDesktopHint}
-              </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-foreground">
-                  {maskToken(config.proxy.token)}
-                </code>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => void copyText(localProxyUrl, setCopiedProxyUrl)}
-                >
-                  {copiedProxyUrl ? (
-                    <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <Copy className="size-3" />
-                  )}
-                  {copiedProxyUrl ? t.copied : t.copyUrl}
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => void copyText(config.proxy.token, setCopiedToken)}
-                >
-                  {copiedToken ? (
-                    <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <Copy className="size-3" />
-                  )}
-                  {copiedToken ? t.copied : t.copyToken}
-                </Button>
-              </div>
             </div>
           ) : null}
 

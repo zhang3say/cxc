@@ -91,8 +91,8 @@ impl RouteTable {
         if let Some(found) = list.iter().find(|r| r.alias == requested) {
             return Some(found.clone());
         }
-        // Claude Code 选中 `[1m]` 变体时可能在模型名末尾携带 `[1m]`，兼容剥离匹配。
-        if kind == AgentKind::Claude
+        // Claude Code / Claude Desktop 选中 `[1m]` 变体时可能在模型名末尾携带 `[1m]`，兼容剥离匹配。
+        if matches!(kind, AgentKind::Claude | AgentKind::ClaudeDesktop)
             && let Some(stripped) = strip_1m_case_insensitive(requested)
         {
             return list.iter().find(|r| r.alias == stripped).cloned();

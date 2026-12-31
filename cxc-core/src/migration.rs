@@ -497,7 +497,7 @@ fn next_key_name(supplier: &Supplier) -> String {
 
 fn protocol_for(kind: AgentKind, wire_api: &str) -> Protocol {
     match kind {
-        AgentKind::Claude => Protocol::Messages,
+        AgentKind::Claude | AgentKind::ClaudeDesktop => Protocol::Messages,
         AgentKind::Codex => Protocol::Responses,
         AgentKind::Grok | AgentKind::OpenCode | AgentKind::Agy | AgentKind::Antigravity => {
             Protocol::parse(wire_api).unwrap_or(Protocol::ChatCompletions)

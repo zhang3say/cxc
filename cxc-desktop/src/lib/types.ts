@@ -3,6 +3,7 @@ export type Protocol = "chat_completions" | "responses" | "messages" | "genai";
 export type AgentKind =
   | "codex"
   | "claude"
+  | "claude_desktop"
   | "grok"
   | "opencode"
   | "agy"
@@ -209,6 +210,7 @@ export interface AgentEnvs {
 export interface Agents {
   codex: AgentEnvs;
   claude: AgentEnvs;
+  claude_desktop: AgentEnvs;
   grok: AgentEnvs;
   opencode: AgentEnvs;
   agy: AgentEnvs;
@@ -424,6 +426,7 @@ export interface AgentConfigInput {
 export const AGENT_KINDS: AgentKind[] = [
   "codex",
   "claude",
+  "claude_desktop",
   "grok",
   "opencode",
   "agy",
@@ -434,6 +437,7 @@ export const ENVS: Env[] = ["wsl", "windows"];
 export const AGENT_LABELS: Record<AgentKind, string> = {
   codex: "Codex",
   claude: "Claude Code",
+  claude_desktop: "Claude Desktop",
   grok: "Grok CLI",
   opencode: "OpenCode",
   agy: "Antigravity CLI",
@@ -479,6 +483,17 @@ export const CAPABILITIES: Record<AgentKind, AgentCapabilities> = {
     compact_ratio: true,
     claude_models: true,
     claude_effort_lock: true,
+    claude_auth_mode: true,
+    grok_web_search: false,
+  },
+  claude_desktop: {
+    protocols: ["messages"],
+    reasoning_effort: true,
+    plan_reasoning_effort: false,
+    context_length: true,
+    compact_ratio: false,
+    claude_models: false,
+    claude_effort_lock: false,
     claude_auth_mode: true,
     grok_web_search: false,
   },
@@ -531,6 +546,7 @@ export const CAPABILITIES: Record<AgentKind, AgentCapabilities> = {
 export const REASONING_OPTIONS: Record<AgentKind, string[]> = {
   codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
   claude: ["low", "medium", "high", "xhigh", "max"],
+  claude_desktop: ["low", "medium", "high", "xhigh", "max"],
   grok: ["minimal", "low", "medium", "high", "xhigh", "max"],
   opencode: ["minimal", "low", "medium", "high", "xhigh"],
   agy: [],
@@ -783,6 +799,8 @@ export function agentProxyUrl(
       return `${base}/a/codex/${env}/v1`;
     case "claude":
       return `${base}/a/claude/${env}`;
+    case "claude_desktop":
+      return `${base}/a/claude_desktop/${env}`;
     case "antigravity":
     case "agy":
       return wireProtocol === "genai"
@@ -798,6 +816,7 @@ export function emptyAgents(): Agents {
   return {
     codex: {},
     claude: {},
+    claude_desktop: {},
     grok: {},
     opencode: {},
     agy: {},

@@ -203,6 +203,20 @@ pub fn build_router(state: ProxyState) -> Router {
             "/a/claude/{env}/v1/messages/count_tokens",
             post(claude_count_tokens),
         )
+        // Claude Desktop 3P Gateway 专属端点（与 Claude Code 路由隔离）
+        .route(
+            "/a/claude_desktop/{env}/v1/models",
+            get(claude_desktop_models),
+        )
+        .route("/a/claude_desktop/{env}/api/hello", head(claude_hello))
+        .route(
+            "/a/claude_desktop/{env}/v1/messages",
+            post(claude_desktop_messages),
+        )
+        .route(
+            "/a/claude_desktop/{env}/v1/messages/count_tokens",
+            post(claude_desktop_count_tokens),
+        )
         // Antigravity OpenAI 别名路径（与 chat/v1 等价）
         .route(
             "/a/antigravity/{env}/openai/v1/models",
@@ -452,6 +466,63 @@ async fn claude_count_tokens(
     resolve_json_and_forward(
         &state,
         AgentKind::Claude,
+        env,
+        Protocol::Messages,
+        "messages/count_tokens",
+        &uri,
+        &headers,
+        body,
+    )
+    .await
+}
+
+async fn claude_desktop_models(
+    State(state): State<ProxyState>,
+    Path(env): Path<String>,
+) -> Response {
+    let Some(env) = parse_env_strict(&env) else {
+        return bad_target_response();
+    };
+    let routes = list_routes(&state, AgentKind::ClaudeDesktop, env, Protocol::Messages).await;
+    Json(catalog::anthropic_models_response(&routes)).into_response()
+}
+
+async fn claude_desktop_messages(
+    State(state): State<ProxyState>,
+    Path(env): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(env) = parse_env_strict(&env) else {
+        return bad_target_response();
+    };
+    resolve_json_and_forward(
+        &state,
+        AgentKind::ClaudeDesktop,
+        env,
+        Protocol::Messages,
+        "messages",
+        &uri,
+        &headers,
+        body,
+    )
+    .await
+}
+
+async fn claude_desktop_count_tokens(
+    State(state): State<ProxyState>,
+    Path(env): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(env) = parse_env_strict(&env) else {
+        return bad_target_response();
+    };
+    resolve_json_and_forward(
+        &state,
+        AgentKind::ClaudeDesktop,
         env,
         Protocol::Messages,
         "messages/count_tokens",
