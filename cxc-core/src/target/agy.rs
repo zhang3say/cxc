@@ -250,6 +250,7 @@ mod tests {
             display_name: "gemini-2.5-pro (Relay)".to_string(),
             protocol: Protocol::ChatCompletions,
             reasoning_effort: None,
+            supported_reasoning_efforts: None,
             plan_reasoning_effort: None,
             context_tokens: Some(1_000_000),
             compact_ratio: None,

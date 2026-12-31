@@ -43,6 +43,7 @@ import type {
   EnvInfo,
   ModelTestResult,
   Protocol,
+  ReasoningProbeReport,
 } from "@/lib/types";
 import {
   AGENT_KINDS,
@@ -82,6 +83,12 @@ interface AgentPageProps {
     protocol: Protocol,
     keyId?: string,
   ) => Promise<ModelTestResult>;
+  onProbeReasoning: (
+    supplierId: string,
+    model: string,
+    protocol: Protocol,
+    keyId?: string,
+  ) => Promise<ReasoningProbeReport>;
   onRefreshModels: (supplierId: string) => Promise<void>;
 }
 
@@ -146,6 +153,7 @@ export function AgentPage({
   onDisconnect,
   onPreview,
   onTest,
+  onProbeReasoning,
   onRefreshModels,
 }: AgentPageProps) {
   const [dialog, setDialog] = useState<{ open: boolean; binding: AgentConfig | null }>({
@@ -1077,6 +1085,7 @@ export function AgentPage({
         onClose={() => setDialog({ open: false, binding: null })}
         onSubmit={submit}
         onTest={onTest}
+        onProbeReasoning={onProbeReasoning}
         onRefreshModels={onRefreshModels}
       />
 

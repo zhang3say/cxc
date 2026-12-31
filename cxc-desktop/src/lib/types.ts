@@ -54,6 +54,8 @@ export interface SupplierModel {
   last_ok?: boolean;
   last_error?: string;
   tested_key_id?: string;
+  /** 探测到的该模型支持的推理档位（`undefined` 未探测，`[]` 不支持推理）。 */
+  reasoning_efforts?: string[];
 }
 
 export interface SupplierKey {
@@ -102,6 +104,8 @@ export interface AgentConfig {
   /** 是否启用该模型路由。 */
   enabled: boolean;
   reasoning_effort?: string;
+  /** 该模型支持的推理档位集合（`undefined` 继承模型目录探测结果，`[]` 不支持推理）。 */
+  supported_reasoning_efforts?: string[];
   plan_reasoning_effort?: string;
   context_length?: string;
   compact_ratio?: number;
@@ -248,6 +252,30 @@ export interface BulkTestProgress {
   outcome: ModelTestOutcome;
 }
 
+export interface ReasoningEffortProbeItem {
+  effort: string;
+  ok: boolean;
+  status?: number;
+  latency_ms: number;
+  has_reasoning_output: boolean;
+  error?: string;
+}
+
+export interface ReasoningProbeReport {
+  model: string;
+  protocol: Protocol;
+  supported: string[];
+  has_reasoning_signal: boolean;
+  strict: boolean;
+  items: ReasoningEffortProbeItem[];
+}
+
+export interface ReasoningProbeResponse {
+  config: Config;
+  report: ReasoningProbeReport;
+  warnings: string[];
+}
+
 export interface MergeReport {
   suppliers_added: number;
   suppliers_updated: number;
@@ -308,6 +336,7 @@ export interface AgentConfigInput {
   alias?: string;
   enabled?: boolean;
   reasoning_effort?: string;
+  supported_reasoning_efforts?: string[];
   plan_reasoning_effort?: string;
   context_length?: string;
   compact_ratio?: number;

@@ -71,6 +71,7 @@ pub struct ProxyRouteView {
     pub display_name: String,
     pub protocol: Protocol,
     pub reasoning_effort: Option<String>,
+    pub supported_reasoning_efforts: Option<Vec<String>>,
     pub plan_reasoning_effort: Option<String>,
     pub context_tokens: Option<u64>,
     pub compact_ratio: Option<u8>,
@@ -165,12 +166,20 @@ fn route_view_from_binding(cfg: &Config, binding: &AgentConfig) -> Option<ProxyR
     } else {
         binding.alias.trim().to_string()
     };
+    let supported_reasoning_efforts = binding.supported_reasoning_efforts.clone().or_else(|| {
+        supplier
+            .models
+            .iter()
+            .find(|m| m.model == binding.model.trim())
+            .and_then(|m| m.reasoning_efforts.clone())
+    });
     Some(ProxyRouteView {
         binding_id: binding.id.clone(),
         alias,
         display_name: format!("{} ({})", binding.model.trim(), supplier.name.trim()),
         protocol: binding.protocol,
         reasoning_effort: binding.reasoning_effort_level().map(str::to_string),
+        supported_reasoning_efforts,
         plan_reasoning_effort: binding.plan_reasoning_effort_level().map(str::to_string),
         context_tokens: binding.context_tokens(),
         compact_ratio: binding.compact_ratio_percent(),

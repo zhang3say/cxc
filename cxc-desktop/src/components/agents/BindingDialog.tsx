@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Loader2 } from "lucide-react";
+import { Activity, Loader2, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -25,6 +25,7 @@ import type {
   GrokWebSearch,
   ModelTestResult,
   Protocol,
+  ReasoningProbeReport,
 } from "@/lib/types";
 import {
   AGENT_LABELS,
@@ -56,6 +57,12 @@ interface BindingDialogProps {
     protocol: Protocol,
     keyId?: string,
   ) => Promise<ModelTestResult>;
+  onProbeReasoning: (
+    supplierId: string,
+    model: string,
+    protocol: Protocol,
+    keyId?: string,
+  ) => Promise<ReasoningProbeReport>;
   onRefreshModels: (supplierId: string) => Promise<void>;
 }
 
@@ -79,6 +86,7 @@ export function BindingDialog({
   onClose,
   onSubmit,
   onTest,
+  onProbeReasoning,
   onRefreshModels,
 }: BindingDialogProps) {
   const capabilities = CAPABILITIES[agent];
@@ -90,6 +98,14 @@ export function BindingDialog({
   const [aliasTouched, setAliasTouched] = useState(false);
   const [enabled, setEnabled] = useState(true);
   const [reasoning, setReasoning] = useState("");
+  const [supportedEfforts, setSupportedEfforts] = useState<string[] | undefined>(
+    undefined,
+  );
+  const [probingReasoning, setProbingReasoning] = useState(false);
+  const [reasoningNotice, setReasoningNotice] = useState<{
+    kind: "ok" | "warn" | "error";
+    text: string;
+  } | null>(null);
   const [planReasoning, setPlanReasoning] = useState("");
   const [context, setContext] = useState("");
   const [compact, setCompact] = useState("");
@@ -152,6 +168,14 @@ export function BindingDialog({
     setAliasTouched(Boolean(binding?.alias));
     setEnabled(binding?.enabled ?? true);
     setReasoning(binding?.reasoning_effort ?? "");
+    const initialModelEntry = initialSupplier?.models.find(
+      (item) => item.model === initialModel,
+    );
+    setSupportedEfforts(
+      binding?.supported_reasoning_efforts ??
+        initialModelEntry?.reasoning_efforts,
+    );
+    setReasoningNotice(null);
     setPlanReasoning(binding?.plan_reasoning_effort ?? "");
     setContext(binding?.context_length ?? "");
     setCompact(binding?.compact_ratio != null ? String(binding.compact_ratio) : "");
@@ -258,6 +282,9 @@ export function BindingDialog({
       alias: alias.trim(),
       enabled,
       reasoning_effort: capabilities.reasoning_effort ? reasoning || undefined : undefined,
+      supported_reasoning_efforts: capabilities.reasoning_effort
+        ? supportedEfforts
+        : undefined,
       plan_reasoning_effort: capabilities.plan_reasoning_effort
         ? planReasoning || undefined
         : undefined,
@@ -293,6 +320,54 @@ export function BindingDialog({
     } catch (submitError) {
       setError(errorText(submitError));
     }
+  };
+
+  const runProbeReasoning = async () => {
+    if (!supplierId || !model.trim()) return;
+    setProbingReasoning(true);
+    setReasoningNotice(null);
+    try {
+      const report = await onProbeReasoning(
+        supplierId,
+        model.trim(),
+        protocol,
+        keyId || undefined,
+      );
+      const allowed = REASONING_OPTIONS[agent];
+      const next = report.supported.filter((lvl) => allowed.includes(lvl));
+      setSupportedEfforts(next);
+      if (next.length > 0 && reasoning && !next.includes(reasoning)) {
+        setReasoning(next.includes("medium") ? "medium" : next[0]);
+      }
+      if (next.length === 0) {
+        setReasoningNotice({ kind: "warn", text: t.reasoningUnsupported });
+      } else if (!report.strict && next.length === allowed.length) {
+        setReasoningNotice({
+          kind: "warn",
+          text: `${t.reasoningProbeDone(next.join(" / "))} · ${t.reasoningLooseNote}`,
+        });
+      } else {
+        setReasoningNotice({
+          kind: "ok",
+          text: t.reasoningProbeDone(next.join(" / ")),
+        });
+      }
+    } catch (err) {
+      setReasoningNotice({ kind: "error", text: errorText(err) });
+    } finally {
+      setProbingReasoning(false);
+    }
+  };
+
+  const toggleSupportedEffort = (lvl: string) => {
+    setSupportedEfforts((current) => {
+      const base = current ? [...current] : [];
+      if (base.includes(lvl)) {
+        return base.filter((item) => item !== lvl);
+      }
+      const order = REASONING_OPTIONS[agent];
+      return [...base, lvl].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    });
   };
 
   const runTest = async () => {
@@ -509,35 +584,102 @@ export function BindingDialog({
           ) : null}
 
           {capabilities.reasoning_effort ? (
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold text-muted-foreground">
-                  {t.reasoningEffort}
-                </Label>
-                <CxcSelect
-                  value={reasoning}
-                  onValueChange={setReasoning}
-                  options={[
-                    { value: "", label: t.none },
-                    ...REASONING_OPTIONS[agent].map((item) => ({ value: item, label: item })),
-                  ]}
-                />
-              </div>
-              {capabilities.plan_reasoning_effort ? (
+            <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
+              <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-semibold text-muted-foreground">
-                    {t.planReasoningEffort}
+                    {t.reasoningEffort}
                   </Label>
                   <CxcSelect
-                    value={planReasoning}
-                    onValueChange={setPlanReasoning}
+                    value={reasoning}
+                    onValueChange={setReasoning}
                     options={[
                       { value: "", label: t.none },
-                      ...REASONING_OPTIONS[agent].map((item) => ({ value: item, label: item })),
+                      ...(supportedEfforts && supportedEfforts.length > 0
+                        ? supportedEfforts
+                        : REASONING_OPTIONS[agent]
+                      ).map((item) => ({ value: item, label: item })),
                     ]}
                   />
                 </div>
-              ) : null}
+                {capabilities.plan_reasoning_effort ? (
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-semibold text-muted-foreground">
+                      {t.planReasoningEffort}
+                    </Label>
+                    <CxcSelect
+                      value={planReasoning}
+                      onValueChange={setPlanReasoning}
+                      options={[
+                        { value: "", label: t.none },
+                        ...(supportedEfforts && supportedEfforts.length > 0
+                          ? supportedEfforts
+                          : REASONING_OPTIONS[agent]
+                        ).map((item) => ({ value: item, label: item })),
+                      ]}
+                    />
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-[11px] font-semibold text-muted-foreground">
+                    {t.supportedReasoningLabel}
+                  </Label>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={probingReasoning || saving || !supplierId || !model.trim()}
+                    onClick={() => void runProbeReasoning()}
+                  >
+                    {probingReasoning ? (
+                      <Loader2 className="size-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="size-3" />
+                    )}
+                    {probingReasoning ? t.probingReasoning : t.probeReasoning}
+                  </Button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {REASONING_OPTIONS[agent].map((lvl) => {
+                    const active = supportedEfforts?.includes(lvl) ?? false;
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => toggleSupportedEffort(lvl)}
+                        className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium transition-colors ${
+                          active
+                            ? "border-primary/50 bg-primary/10 text-primary"
+                            : "border-border bg-card text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {lvl}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {t.supportedReasoningHint}
+                </p>
+                {reasoningNotice ? (
+                  <p
+                    role="status"
+                    aria-live="polite"
+                    className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium ${
+                      reasoningNotice.kind === "ok"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                        : reasoningNotice.kind === "warn"
+                          ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200"
+                          : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300"
+                    }`}
+                  >
+                    {reasoningNotice.text}
+                  </p>
+                ) : null}
+              </div>
             </div>
           ) : null}
 

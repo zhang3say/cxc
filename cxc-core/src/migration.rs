@@ -396,6 +396,7 @@ fn build_config(
         alias: None,
         enabled: None,
         reasoning_effort: provider.reasoning_effort.clone(),
+        supported_reasoning_efforts: None,
         plan_reasoning_effort: provider.plan_reasoning_effort.clone(),
         context_length: provider.context_length.clone(),
         compact_ratio: provider.compact_ratio,

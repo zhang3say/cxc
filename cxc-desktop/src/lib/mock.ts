@@ -489,6 +489,7 @@ function buildConfig(
     alias,
     enabled: input.enabled ?? true,
     reasoning_effort: input.reasoning_effort || undefined,
+    supported_reasoning_efforts: input.supported_reasoning_efforts,
     plan_reasoning_effort: input.plan_reasoning_effort || undefined,
     context_length: input.context_length?.trim() || undefined,
     compact_ratio: input.compact_ratio,
@@ -969,6 +970,39 @@ export async function mockInvoke<T>(
 
     case "cancel_supplier_test":
       return false as T;
+
+    case "probe_model_reasoning": {
+      await delay(500);
+      const supplier = supplierOf(config, payload.id as string);
+      const model = payload.model as string;
+      const protocol = payload.protocol as Protocol;
+      const supported = ["low", "medium", "high"];
+      let entry = supplier.models.find((item) => item.model === model);
+      if (!entry) {
+        entry = { model, protocols: [] };
+        supplier.models.push(entry);
+      }
+      entry.reasoning_efforts = supported;
+      save(config);
+      return {
+        config: clone(config),
+        report: {
+          model,
+          protocol,
+          supported,
+          has_reasoning_signal: true,
+          strict: true,
+          items: supported.map((effort) => ({
+            effort,
+            ok: true,
+            status: 200,
+            latency_ms: 180,
+            has_reasoning_output: true,
+          })),
+        },
+        warnings: [],
+      } as T;
+    }
 
     case "add_binding": {
       const agent = agentKey(payload.agent as string);

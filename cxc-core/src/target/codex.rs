@@ -508,6 +508,7 @@ mod tests {
             display_name: "gpt-5.4 (Relay A)".to_string(),
             protocol,
             reasoning_effort: Some("high".to_string()),
+            supported_reasoning_efforts: None,
             plan_reasoning_effort: Some("xhigh".to_string()),
             context_tokens: Some(400_000),
             compact_ratio: Some(90),

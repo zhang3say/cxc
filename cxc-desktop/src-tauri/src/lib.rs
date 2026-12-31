@@ -1,6 +1,6 @@
 use cxc_core::agent::{self, AgentConfigInput, AgentKind};
 use cxc_core::config::{self, Config, Env};
-use cxc_core::connectivity::{self, ModelTestOutcome, ModelTestResult};
+use cxc_core::connectivity::{self, ModelTestOutcome, ModelTestResult, ReasoningProbeReport};
 use cxc_core::detect::{self, DetectedAgent};
 use cxc_core::protocol::{self, ProbeReport, Protocol};
 use cxc_core::proxy::wsl_bridge::{WslBridgeManager, WslBridgeStatus};
@@ -67,6 +67,13 @@ struct BulkTestResponse {
     total: usize,
     skipped: usize,
     cancelled: bool,
+}
+
+#[derive(Serialize)]
+struct ReasoningProbeResponse {
+    config: Config,
+    report: ReasoningProbeReport,
+    warnings: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -802,6 +809,53 @@ async fn test_supplier_model_all(
 }
 
 #[tauri::command]
+async fn probe_model_reasoning(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    model: String,
+    protocol: String,
+    key_id: Option<String>,
+) -> Result<ReasoningProbeResponse, String> {
+    let protocol = parse_protocol(&protocol)?;
+    let (supplier, api_key) = {
+        let cfg = load_config()?;
+        let supplier = cfg
+            .supplier(&id)
+            .cloned()
+            .ok_or_else(|| format!("供应商不存在：{id}"))?;
+        let key = supplier::effective_key(&supplier, key_id.as_deref())
+            .ok_or_else(|| format!("中转站没有可用账号：{id}"))?
+            .api_key
+            .clone();
+        (supplier, key)
+    };
+
+    let report = connectivity::probe_model_reasoning_efforts(
+        &supplier,
+        &api_key,
+        &model,
+        protocol,
+        &state.http,
+    )
+    .await;
+
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    supplier::record_model_reasoning_efforts(&mut cfg, &id, &model, report.supported.clone())
+        .map_err(|error| error.to_string())?;
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_all_connected_slots(&cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ReasoningProbeResponse {
+        config: cfg,
+        report,
+        warnings,
+    })
+}
+
+#[tauri::command]
 async fn add_binding(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
@@ -1467,6 +1521,7 @@ pub fn run() {
             test_supplier_model_all,
             test_supplier_models,
             cancel_supplier_test,
+            probe_model_reasoning,
             add_binding,
             edit_binding,
             delete_binding,

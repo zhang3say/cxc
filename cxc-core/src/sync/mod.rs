@@ -160,6 +160,7 @@ fn sanitize_supplier(supplier: &Supplier) -> Supplier {
                 last_ok: None,
                 last_error: None,
                 tested_key_id: None,
+                reasoning_efforts: None,
             })
             .collect(),
     }
@@ -404,6 +405,7 @@ mod tests {
             alias: format!("relay/{model}"),
             enabled: true,
             reasoning_effort: None,
+            supported_reasoning_efforts: None,
             plan_reasoning_effort: None,
             context_length: None,
             compact_ratio: None,

@@ -17,6 +17,7 @@ pub struct ResolvedRoute {
     pub api_key: String,
     pub supplier_name: String,
     pub reasoning_effort: Option<String>,
+    pub supported_reasoning_efforts: Option<Vec<String>>,
     pub context_tokens: Option<u64>,
     pub compact_token_limit: Option<u64>,
     pub claude_auth_mode: ClaudeAuthMode,
@@ -167,6 +168,14 @@ fn collect_slot_routes(
         } else {
             binding.alias.trim().to_string()
         };
+        let supported_reasoning_efforts =
+            binding.supported_reasoning_efforts.clone().or_else(|| {
+                supplier
+                    .models
+                    .iter()
+                    .find(|m| m.model == binding.model.trim())
+                    .and_then(|m| m.reasoning_efforts.clone())
+            });
         out.push(ResolvedRoute {
             binding_id: binding.id.clone(),
             display_name: format!("{} ({})", binding.model.trim(), supplier.name.trim()),
@@ -177,6 +186,7 @@ fn collect_slot_routes(
             api_key: key.api_key.trim().to_string(),
             supplier_name: supplier.name.trim().to_string(),
             reasoning_effort: binding.reasoning_effort_level().map(str::to_string),
+            supported_reasoning_efforts,
             context_tokens: binding.context_tokens(),
             compact_token_limit: binding.compact_token_limit(),
             claude_auth_mode: binding.claude_auth_mode.unwrap_or_default(),
@@ -219,6 +229,7 @@ mod tests {
             alias: alias.to_string(),
             enabled,
             reasoning_effort: Some("high".to_string()),
+            supported_reasoning_efforts: None,
             plan_reasoning_effort: None,
             context_length: None,
             compact_ratio: None,

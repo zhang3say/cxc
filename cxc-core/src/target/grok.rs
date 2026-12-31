@@ -219,6 +219,7 @@ impl AgentAdapter for GrokAdapter {
                 } else if let Some(table) = block.as_table_mut() {
                     table.remove("reasoning_effort");
                 }
+                apply_grok_reasoning_efforts(block, route);
             }
         }
 
@@ -460,6 +461,64 @@ fn apply_model_context_window(block: &mut Item, tokens: Option<u64>) {
     }
 }
 
+fn apply_grok_reasoning_efforts(block: &mut Item, route: &ProxyRouteView) {
+    const GROK_ALLOWED: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+    let label_of = |lvl: &str| match lvl {
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "X-High",
+        "max" => "Max",
+        _ => "Medium",
+    };
+
+    let Some(detected) = route.supported_reasoning_efforts.as_deref() else {
+        if let Some(table) = block.as_table_mut() {
+            table.remove("reasoning_efforts");
+            table.remove("supports_reasoning_effort");
+        }
+        return;
+    };
+
+    let filtered: Vec<&str> = GROK_ALLOWED
+        .iter()
+        .copied()
+        .filter(|allowed| detected.iter().any(|l| l == allowed))
+        .collect();
+
+    if filtered.is_empty() {
+        block["supports_reasoning_effort"] = toml_edit::value(false);
+        if let Some(table) = block.as_table_mut() {
+            table.remove("reasoning_efforts");
+            table.remove("reasoning_effort");
+        }
+        return;
+    }
+
+    let default_effort = route
+        .reasoning_effort
+        .as_deref()
+        .filter(|e| filtered.contains(e))
+        .or_else(|| filtered.iter().copied().find(|e| *e == "medium"))
+        .unwrap_or(filtered[0]);
+
+    let mut arr = toml_edit::Array::new();
+    for lvl in filtered {
+        let mut tbl = toml_edit::InlineTable::new();
+        tbl.insert("value", Value::from(lvl));
+        tbl.insert("label", Value::from(label_of(lvl)));
+        if lvl == default_effort {
+            tbl.insert("default", Value::from(true));
+        }
+        arr.push(Value::InlineTable(tbl));
+    }
+    block["reasoning_efforts"] = Item::Value(Value::Array(arr));
+    if let Some(table) = block.as_table_mut() {
+        table.remove("supports_reasoning_effort");
+    }
+}
+
 fn apply_web_search_view(doc: &mut DocumentMut, route: &ProxyRouteView) {
     let policy = route
         .grok_web_search
@@ -512,6 +571,11 @@ mod tests {
             display_name: alias.to_string(),
             protocol: proto,
             reasoning_effort: Some("high".to_string()),
+            supported_reasoning_efforts: Some(vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+            ]),
             plan_reasoning_effort: None,
             context_tokens: Some(200_000),
             compact_ratio: Some(80),
@@ -560,6 +624,48 @@ mod tests {
             doc["model"]["relay-b/grok-3"]["model_provider"].as_str(),
             Some("cxc-chat")
         );
+        let efforts = doc["model"]["relay-a/grok-4.5"]["reasoning_efforts"]
+            .as_array()
+            .expect("should write reasoning_efforts array of tables");
+        assert_eq!(efforts.len(), 3);
+        assert_eq!(
+            efforts.get(0).unwrap().as_inline_table().unwrap()["value"].as_str(),
+            Some("low")
+        );
+        assert_eq!(
+            efforts.get(2).unwrap().as_inline_table().unwrap()["default"].as_bool(),
+            Some(true)
+        );
+
+        let mut no_reason = make("g3", Protocol::ChatCompletions, "relay-c/plain");
+        no_reason.supported_reasoning_efforts = Some(Vec::new());
+        let slot_no_reason = ProxySlotView {
+            kind: AgentKind::Grok,
+            env: Env::Wsl,
+            port: 52033,
+            token: "cxc_local_grok_tok".to_string(),
+            default_route: Some(no_reason.clone()),
+            routes: vec![no_reason],
+            antigravity_wire_protocol: None,
+        };
+        adapter
+            .apply_slot(&slot_no_reason, Some(dir.path()))
+            .unwrap();
+        let doc2: DocumentMut = fs::read_to_string(dir.path().join("config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            doc2["model"]["relay-c/plain"]["supports_reasoning_effort"].as_bool(),
+            Some(false)
+        );
+        assert!(
+            doc2["model"]["relay-c/plain"]
+                .get("reasoning_efforts")
+                .is_none()
+        );
+
+        adapter.apply_slot(&slot, Some(dir.path())).unwrap();
 
         let (state, reason, _) = adapter.inspect_slot(Some(&slot), Some(dir.path()), Env::Wsl);
         assert_eq!(state, ManagedState::Active, "reason: {reason:?}");

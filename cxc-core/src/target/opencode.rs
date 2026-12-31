@@ -218,8 +218,34 @@ impl AgentAdapter for OpenCodeAdapter {
                     if !opts.is_empty() {
                         model_cfg.insert("options".to_string(), Value::Object(opts));
                     }
-                } else if let Some(level) = r.reasoning_effort.as_deref() {
-                    model_cfg.insert("settings".to_string(), json!({ "reasoningEffort": level }));
+                    if let Some(levels) = r.supported_reasoning_efforts.as_deref()
+                        && !levels.is_empty()
+                    {
+                        let mut variants = Map::new();
+                        for lvl in levels {
+                            variants.insert(lvl.clone(), json!({ "reasoningEffort": lvl }));
+                        }
+                        model_cfg.insert("variants".to_string(), Value::Object(variants));
+                    }
+                } else {
+                    if let Some(level) = r.reasoning_effort.as_deref() {
+                        model_cfg
+                            .insert("settings".to_string(), json!({ "reasoningEffort": level }));
+                    }
+                    if let Some(levels) = r.supported_reasoning_efforts.as_deref()
+                        && !levels.is_empty()
+                    {
+                        let variants: Vec<Value> = levels
+                            .iter()
+                            .map(|lvl| {
+                                json!({
+                                    "name": lvl,
+                                    "settings": { "reasoningEffort": lvl },
+                                })
+                            })
+                            .collect();
+                        model_cfg.insert("variants".to_string(), Value::Array(variants));
+                    }
                 }
                 models_map.insert(r.alias.clone(), Value::Object(model_cfg));
             }
@@ -493,6 +519,11 @@ mod tests {
             display_name: alias.to_string(),
             protocol: proto,
             reasoning_effort: Some("high".to_string()),
+            supported_reasoning_efforts: Some(vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+            ]),
             plan_reasoning_effort: None,
             context_tokens: Some(200_000),
             compact_ratio: Some(80),
@@ -548,6 +579,11 @@ mod tests {
             display_name: alias.to_string(),
             protocol: proto,
             reasoning_effort: Some("high".to_string()),
+            supported_reasoning_efforts: Some(vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+            ]),
             plan_reasoning_effort: None,
             context_tokens: Some(200_000),
             compact_ratio: Some(80),
@@ -597,6 +633,11 @@ mod tests {
             "http://127.0.0.1:52033/a/opencode/wsl/genai/v1beta"
         );
         assert!(doc["providers"].get("cxc-responses").is_none());
+        let variants = doc["providers"]["cxc-chat"]["models"]["relay-a/gpt-4o"]["variants"]
+            .as_array()
+            .expect("v2 variants should be array");
+        assert_eq!(variants.len(), 3);
+        assert_eq!(variants[0]["name"], "low");
 
         let (state, reason, _) = adapter.inspect_slot(Some(&slot), Some(dir.path()), Env::Wsl);
         assert_eq!(state, ManagedState::Active, "reason: {reason:?}");

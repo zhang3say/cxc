@@ -354,6 +354,7 @@ mod tests {
             api_key: "sk-upstream".to_string(),
             supplier_name: "Relay".to_string(),
             reasoning_effort: None,
+            supported_reasoning_efforts: None,
             context_tokens: None,
             compact_token_limit: None,
             claude_auth_mode: ClaudeAuthMode::AuthToken,

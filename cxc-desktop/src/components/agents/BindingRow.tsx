@@ -28,9 +28,19 @@ interface BindingRowProps {
   onTest: () => void;
 }
 
-function chips(binding: AgentConfig, t: Messages): string[] {
+function chips(
+  binding: AgentConfig,
+  supplier: Supplier | undefined,
+  t: Messages,
+): string[] {
   const list: string[] = [];
   if (binding.reasoning_effort) list.push(`${t.reasoning}: ${binding.reasoning_effort}`);
+  const efforts =
+    binding.supported_reasoning_efforts ??
+    supplier?.models.find((item) => item.model === binding.model)?.reasoning_efforts;
+  if (efforts) {
+    list.push(efforts.length > 0 ? efforts.join("/") : t.noReasoningChip);
+  }
   if (binding.plan_reasoning_effort) list.push(`plan: ${binding.plan_reasoning_effort}`);
   if (binding.context_length) list.push(`${t.context}: ${binding.context_length}`);
   if (binding.compact_ratio) list.push(`${t.compact}: ${binding.compact_ratio}%`);
@@ -138,9 +148,9 @@ export function BindingRow({
           ) : null}
         </p>
 
-        {chips(binding, t).length ? (
+        {chips(binding, supplier, t).length ? (
           <div className="mt-2 flex flex-wrap gap-1.5">
-            {chips(binding, t).map((chip) => (
+            {chips(binding, supplier, t).map((chip) => (
               <span
                 key={chip}
                 className="rounded-md border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"

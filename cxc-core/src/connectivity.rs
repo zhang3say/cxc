@@ -39,6 +39,214 @@ pub struct BulkTestSummary {
     pub cancelled: bool,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ReasoningEffortProbeItem {
+    pub effort: String,
+    pub ok: bool,
+    pub status: Option<u16>,
+    pub latency_ms: i64,
+    pub has_reasoning_output: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ReasoningProbeReport {
+    pub model: String,
+    pub protocol: Protocol,
+    pub supported: Vec<String>,
+    pub has_reasoning_signal: bool,
+    pub strict: bool,
+    pub items: Vec<ReasoningEffortProbeItem>,
+}
+
+fn reasoning_probe_candidates(protocol: Protocol) -> &'static [&'static str] {
+    match protocol {
+        Protocol::Responses | Protocol::ChatCompletions => {
+            &["minimal", "low", "medium", "high", "xhigh", "max"]
+        }
+        Protocol::Messages => &["low", "medium", "high", "xhigh", "max"],
+        Protocol::Genai => &["low", "medium", "high"],
+    }
+}
+
+fn reasoning_probe_body(protocol: Protocol, model: &str, effort: &str) -> Value {
+    match protocol {
+        Protocol::Responses => serde_json::json!({
+            "model": model,
+            "input": "hi",
+            "max_output_tokens": 16,
+            "stream": false,
+            "reasoning": { "effort": effort }
+        }),
+        Protocol::ChatCompletions => serde_json::json!({
+            "model": model,
+            "messages": [{ "role": "user", "content": "hi" }],
+            "max_tokens": 16,
+            "stream": false,
+            "reasoning_effort": effort
+        }),
+        Protocol::Messages => serde_json::json!({
+            "model": model,
+            "max_tokens": 16,
+            "messages": [{ "role": "user", "content": "hi" }],
+            "output_config": { "effort": effort }
+        }),
+        Protocol::Genai => serde_json::json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+            "generationConfig": {
+                "maxOutputTokens": 16,
+                "thinkingConfig": { "thinkingLevel": effort.to_ascii_uppercase() }
+            }
+        }),
+    }
+}
+
+fn detect_reasoning_signal(body: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    if let Some(choices) = v.get("choices").and_then(Value::as_array) {
+        for choice in choices {
+            if let Some(msg) = choice.get("message") {
+                for key in ["reasoning_content", "reasoning"] {
+                    if msg
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(output) = v.get("output").and_then(Value::as_array)
+        && output
+            .iter()
+            .any(|item| item.get("type").and_then(Value::as_str) == Some("reasoning"))
+    {
+        return true;
+    }
+    if let Some(content) = v.get("content").and_then(Value::as_array)
+        && content
+            .iter()
+            .any(|block| block.get("type").and_then(Value::as_str) == Some("thinking"))
+    {
+        return true;
+    }
+    let reasoning_tokens = v
+        .pointer("/usage/output_tokens_details/reasoning_tokens")
+        .or_else(|| v.pointer("/usage/completion_tokens_details/reasoning_tokens"))
+        .or_else(|| v.pointer("/usageMetadata/thoughtsTokenCount"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    reasoning_tokens > 0
+}
+
+/// 并发探测某个模型在指定协议下实际支持的推理档位列表。
+pub async fn probe_model_reasoning_efforts(
+    supplier: &Supplier,
+    api_key: &str,
+    model: &str,
+    protocol: Protocol,
+    client: &reqwest::Client,
+) -> ReasoningProbeReport {
+    let candidates = reasoning_probe_candidates(protocol);
+    let url = protocol.endpoint_for_model(&supplier.base_url, model);
+    let mut set = JoinSet::new();
+
+    for &effort in candidates {
+        let client = client.clone();
+        let url = url.clone();
+        let api_key = api_key.to_string();
+        let model = model.to_string();
+        let effort_str = effort.to_string();
+        set.spawn(async move {
+            let started = Instant::now();
+            let req = client
+                .post(&url)
+                .timeout(TEST_TIMEOUT)
+                .json(&reasoning_probe_body(protocol, &model, &effort_str));
+            let req = protocol.apply_headers(req, &api_key);
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let code = status.as_u16();
+                    let body = resp.text().await.unwrap_or_default();
+                    let latency_ms = started.elapsed().as_millis() as i64;
+                    let has_reasoning_output = detect_reasoning_signal(&body);
+                    if status.is_success() && extract_text(protocol, &body).is_some() {
+                        ReasoningEffortProbeItem {
+                            effort: effort_str,
+                            ok: true,
+                            status: Some(code),
+                            latency_ms,
+                            has_reasoning_output,
+                            error: None,
+                        }
+                    } else {
+                        let error = if status.is_success() {
+                            "响应中没有文本或思考内容".to_string()
+                        } else {
+                            categorize_api_error(code, &body)
+                        };
+                        ReasoningEffortProbeItem {
+                            effort: effort_str,
+                            ok: false,
+                            status: Some(code),
+                            latency_ms,
+                            has_reasoning_output,
+                            error: Some(error),
+                        }
+                    }
+                }
+                Err(err) => ReasoningEffortProbeItem {
+                    effort: effort_str,
+                    ok: false,
+                    status: None,
+                    latency_ms: started.elapsed().as_millis() as i64,
+                    has_reasoning_output: false,
+                    error: Some(protocol::categorize_network_error(&err)),
+                },
+            }
+        });
+    }
+
+    let mut items = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(item) = res {
+            items.push(item);
+        }
+    }
+    items.sort_by_key(|item| {
+        candidates
+            .iter()
+            .position(|c| *c == item.effort.as_str())
+            .unwrap_or(usize::MAX)
+    });
+
+    let supported: Vec<String> = items
+        .iter()
+        .filter(|item| item.ok)
+        .map(|item| item.effort.clone())
+        .collect();
+    let has_reasoning_signal = items.iter().any(|item| item.has_reasoning_output);
+    let has_rejected_param = items
+        .iter()
+        .any(|item| matches!(item.status, Some(400 | 422)));
+    let strict = !supported.is_empty() && has_rejected_param;
+
+    ReasoningProbeReport {
+        model: model.to_string(),
+        protocol,
+        supported,
+        has_reasoning_signal,
+        strict,
+        items,
+    }
+}
+
 /// 识别明显的非文本对话模型（生图 / 语音 / 视频 / 向量 / 审核），避免批量探测浪费请求与触发超时。
 pub fn is_non_chat_model(model: &str) -> bool {
     let lower = model.trim().to_ascii_lowercase();
@@ -732,6 +940,67 @@ mod tests {
         assert_eq!(outcomes.len(), 2);
         assert!(outcomes[0].result.ok);
         assert!(!outcomes[1].result.ok);
+    }
+
+    #[tokio::test]
+    async fn reasoning_probe_detects_strict_subset() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .respond_with(|req: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                let effort = body
+                    .pointer("/reasoning/effort")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if matches!(effort, "low" | "medium" | "high") {
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "output_text": "ok",
+                        "usage": { "output_tokens_details": { "reasoning_tokens": 12 } }
+                    }))
+                } else {
+                    ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                        "error": { "message": "unsupported effort" }
+                    }))
+                }
+            })
+            .mount(&server)
+            .await;
+
+        let report = probe_model_reasoning_efforts(
+            &test_supplier(server.uri()),
+            "sk-test",
+            "gpt-6.2-sol",
+            Protocol::Responses,
+            &reqwest::Client::new(),
+        )
+        .await;
+        assert_eq!(report.supported, vec!["low", "medium", "high"]);
+        assert!(report.strict);
+        assert!(report.has_reasoning_signal);
+    }
+
+    #[tokio::test]
+    async fn reasoning_probe_returns_empty_when_all_rejected() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": { "message": "reasoning_effort unsupported" }
+            })))
+            .mount(&server)
+            .await;
+
+        let report = probe_model_reasoning_efforts(
+            &test_supplier(server.uri()),
+            "sk-test",
+            "plain-model",
+            Protocol::ChatCompletions,
+            &reqwest::Client::new(),
+        )
+        .await;
+        assert!(report.supported.is_empty());
+        assert!(!report.strict);
     }
 
     #[test]

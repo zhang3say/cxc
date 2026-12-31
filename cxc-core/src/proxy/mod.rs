@@ -720,6 +720,7 @@ mod tests {
             alias: alias.to_string(),
             enabled: true,
             reasoning_effort: Some("high".to_string()),
+            supported_reasoning_efforts: None,
             plan_reasoning_effort: None,
             context_length: None,
             compact_ratio: None,

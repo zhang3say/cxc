@@ -74,6 +74,9 @@ pub struct SupplierModel {
     /// 最近一次测试使用的账号；`None` 表示迁移前的结果。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tested_key_id: Option<String>,
+    /// 探测到的该模型支持的推理档位（`None` 表示未探测，空数组表示不支持推理）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -475,6 +478,7 @@ pub fn record_model_test(
             last_ok: Some(ok),
             last_error: error,
             tested_key_id,
+            reasoning_efforts: None,
         });
     }
     Ok(())
@@ -555,8 +559,36 @@ pub fn record_model_outcomes(
                     chosen.result.error.clone()
                 },
                 tested_key_id: tested_key_id.clone(),
+                reasoning_efforts: None,
             });
         }
+    }
+    Ok(())
+}
+
+/// 记录模型探测到的支持推理档位（空列表表示已探测且不支持推理）。
+pub fn record_model_reasoning_efforts(
+    cfg: &mut Config,
+    supplier_id: &str,
+    model: &str,
+    efforts: Vec<String>,
+) -> Result<(), SupplierError> {
+    let supplier = cfg
+        .supplier_mut(supplier_id)
+        .ok_or_else(|| SupplierError::NotFound(supplier_id.to_string()))?;
+    let model = model.trim();
+    if model.is_empty() {
+        return Ok(());
+    }
+    let normalized = crate::agent::normalize_reasoning_efforts(&efforts);
+    if let Some(entry) = supplier.models.iter_mut().find(|e| e.model == model) {
+        entry.reasoning_efforts = Some(normalized);
+    } else {
+        supplier.models.push(SupplierModel {
+            model: model.to_string(),
+            reasoning_efforts: Some(normalized),
+            ..SupplierModel::default()
+        });
     }
     Ok(())
 }
@@ -783,6 +815,7 @@ mod tests {
                     alias: "relay/gpt-5".to_string(),
                     enabled: true,
                     reasoning_effort: None,
+                    supported_reasoning_efforts: None,
                     plan_reasoning_effort: None,
                     context_length: None,
                     compact_ratio: None,
@@ -890,6 +923,7 @@ mod tests {
                     alias: "relay/gpt-5".to_string(),
                     enabled: true,
                     reasoning_effort: None,
+                    supported_reasoning_efforts: None,
                     plan_reasoning_effort: None,
                     context_length: None,
                     compact_ratio: None,

@@ -14,6 +14,7 @@ import type {
   ProbeReport,
   Protocol,
   ProxyStatusSnapshot,
+  ReasoningProbeResponse,
   SupplierInput,
   SyncConfig,
   SyncResponse,
@@ -86,6 +87,18 @@ export const api = {
     }),
   cancelSupplierTest: (id: string) =>
     call<boolean>("cancel_supplier_test", { id }),
+  probeModelReasoning: (
+    id: string,
+    model: string,
+    protocol: Protocol,
+    keyId?: string,
+  ) =>
+    call<ReasoningProbeResponse>("probe_model_reasoning", {
+      id,
+      model,
+      protocol,
+      keyId,
+    }),
 
   addBinding: (
     agent: AgentKind,

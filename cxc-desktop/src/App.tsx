@@ -32,6 +32,7 @@ import type {
   ModelTestResult,
   Protocol,
   ProxyStatusSnapshot,
+  ReasoningProbeReport,
   Supplier,
   SupplierInput,
   SyncConfig,
@@ -40,6 +41,7 @@ import type {
 } from "@/lib/types";
 import {
   AGENT_LABELS,
+  CAPABILITIES,
   DEFAULT_PROXY_PORT,
   PROTOCOL_LABELS,
   emptyAgents,
@@ -527,11 +529,56 @@ export default function App() {
     }
   };
 
+  const probeModelReasoning = async (
+    supplierId: string,
+    model: string,
+    protocol: Protocol,
+    keyId?: string,
+  ): Promise<ReasoningProbeReport> => {
+    const res = await api.probeModelReasoning(supplierId, model, protocol, keyId);
+    await applyActionResponse(
+      { config: res.config, warnings: res.warnings },
+      undefined,
+    );
+    return res.report;
+  };
+
   const addBinding = async (input: AgentConfigInput, setDefault: boolean) => {
     setSaving(true);
     try {
       const res = await api.addBinding(agent, env, input, setDefault);
       await applyActionResponse(res, t.bindingSaved);
+
+      // 若该 Agent 支持推理档位且此模型尚未探测过，后台静默探测并自动写回已接入配置。
+      const modelEntry = res.config.suppliers
+        .find((item) => item.id === input.supplier_id)
+        ?.models.find((item) => item.model === input.model.trim());
+      if (
+        CAPABILITIES[agent].reasoning_effort &&
+        input.supported_reasoning_efforts === undefined &&
+        modelEntry?.reasoning_efforts === undefined
+      ) {
+        const targetSupplierId = input.supplier_id;
+        const targetModel = input.model.trim();
+        const targetProtocol = input.protocol;
+        const targetKeyId = input.key_id;
+        void api
+          .probeModelReasoning(
+            targetSupplierId,
+            targetModel,
+            targetProtocol,
+            targetKeyId,
+          )
+          .then(async (probeRes) => {
+            await applyActionResponse(
+              { config: probeRes.config, warnings: probeRes.warnings },
+              probeRes.report.supported.length > 0
+                ? `${targetModel} · ${t.reasoningProbeDone(probeRes.report.supported.join(" / "))}`
+                : `${targetModel} · ${t.reasoningUnsupported}`,
+            );
+          })
+          .catch(() => {});
+      }
     } catch (error) {
       showToast(errorText(error), "error");
       throw error;
@@ -830,6 +877,7 @@ export default function App() {
           onDisconnect={disconnectCurrentAgent}
           onPreview={previewCurrentAgent}
           onTest={testModel}
+          onProbeReasoning={probeModelReasoning}
           onRefreshModels={refreshModels}
         />
       );

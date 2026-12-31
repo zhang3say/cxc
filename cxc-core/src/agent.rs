@@ -286,6 +286,9 @@ pub struct AgentConfig {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    /// 该模型支持的推理档位集合（`None` 表示未探测或继承中转站模型目录探测结果，空列表表示不支持推理）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_reasoning_efforts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -346,6 +349,8 @@ pub struct AgentConfigInput {
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
+    pub supported_reasoning_efforts: Option<Vec<String>>,
+    #[serde(default)]
     pub plan_reasoning_effort: Option<String>,
     #[serde(default)]
     pub context_length: Option<String>,
@@ -373,6 +378,7 @@ impl Default for AgentConfigInput {
             alias: None,
             enabled: None,
             reasoning_effort: None,
+            supported_reasoning_efforts: None,
             plan_reasoning_effort: None,
             context_length: None,
             compact_ratio: None,
@@ -1117,6 +1123,13 @@ fn normalize_config(
     } else {
         None
     };
+    let supported_reasoning_efforts = if capabilities.reasoning_effort {
+        input
+            .supported_reasoning_efforts
+            .map(|list| normalize_reasoning_efforts(&list))
+    } else {
+        None
+    };
     let plan_reasoning_effort = if capabilities.plan_reasoning_effort {
         trimmed_level(input.plan_reasoning_effort.as_deref()).map(str::to_string)
     } else {
@@ -1183,6 +1196,7 @@ fn normalize_config(
         alias,
         enabled,
         reasoning_effort,
+        supported_reasoning_efforts,
         plan_reasoning_effort,
         context_length,
         compact_ratio,
@@ -1215,6 +1229,30 @@ fn normalize_optional(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+/// 将推理档位列表按标准强度顺序去重归一化。
+pub fn normalize_reasoning_efforts(levels: &[String]) -> Vec<String> {
+    const ORDER: [&str; 8] = [
+        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+    ];
+    let lowered: Vec<String> = levels
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut out = Vec::new();
+    for canonical in ORDER {
+        if lowered.iter().any(|item| item == canonical) {
+            out.push(canonical.to_string());
+        }
+    }
+    for item in lowered {
+        if !ORDER.contains(&item.as_str()) && !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
 }
 
 fn trimmed_level(value: Option<&str>) -> Option<&str> {
