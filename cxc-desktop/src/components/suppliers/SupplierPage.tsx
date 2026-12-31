@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  Check,
+  Copy,
   Download,
   Edit2,
   Loader2,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Search,
@@ -154,6 +157,9 @@ export function SupplierPage({
   const [editingModel, setEditingModel] = useState<SupplierModel | null>(null);
   const [modelQuery, setModelQuery] = useState("");
   const [modelFilter, setModelFilter] = useState<"all" | "ok" | "fail">("all");
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
 
   const suppliers = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -186,7 +192,37 @@ export function SupplierPage({
     setModelQuery("");
     setModelFilter("all");
     setTestKeyId(undefined);
+    setMoreOpen(false);
   }, [active?.id]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!moreMenuRef.current?.contains(event.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMoreOpen(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [moreOpen]);
+
+  const copyBaseUrl = async (url: string) => {
+    if (!url || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 1600);
+    } catch {
+      // 剪贴板不可用时静默忽略
+    }
+  };
 
   const testAccount = effectiveKey(active ?? undefined, testKeyId);
   const enabledModelsCount = active
@@ -268,19 +304,12 @@ export function SupplierPage({
                     type="button"
                     onClick={() => setSelectedId(supplier.id)}
                     aria-current={selected ? "true" : undefined}
-                    className={`group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
+                    className={`group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
                       selected
                         ? "bg-primary/[0.08] text-foreground"
                         : "text-muted-foreground hover:bg-accent hover:text-foreground"
                     }`}
                   >
-                    {selected ? (
-                      <span
-                        aria-hidden="true"
-                        className="absolute top-2 bottom-2 left-0 w-[2.5px] rounded-full bg-primary"
-                      />
-                    ) : null}
-
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1.5">
                         <StatusDot tone={status} size="sm" />
@@ -317,58 +346,19 @@ export function SupplierPage({
           </div>
         ) : (
           <>
-            <header className="shrink-0 border-b border-border px-6 pt-4 pb-3.5">
+            <header className="shrink-0 border-b border-border px-6 py-3.5">
               <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                    <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
-                      {active.name}
-                    </h2>
-                    {active.protocols.length > 0 ? (
-                      <span className="text-xs text-muted-foreground">
-                        {active.protocols.map((p) => PROTOCOL_LABELS[p]).join(" · ")}
-                      </span>
-                    ) : null}
-                    {active.remark ? (
-                      <span className="truncate text-xs text-subtle-foreground">
-                        · {active.remark}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div
-                    className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-subtle-foreground"
-                    title={
-                      active.last_probe
-                        ? `${t.lastProbe}: ${formatTime(active.last_probe)}`
-                        : undefined
-                    }
-                  >
-                    <span className="truncate font-mono">{active.base_url}</span>
-                    <span className="text-border-strong">·</span>
-                    <span>
-                      {active.keys.length} {t.accountsCount}
-                    </span>
-                    <span className="text-border-strong">·</span>
-                    <span>
-                      {t.modelsEnabledSummary(enabledModelsCount, active.models.length)}
-                    </span>
-                  </div>
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <StatusDot tone={statusOf(active)} size="sm" />
+                  <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
+                    {active.name}
+                  </h2>
+                  <span className="shrink-0 text-xs tabular-nums text-subtle-foreground">
+                    · {t.modelsEnabledSummary(enabledModelsCount, active.models.length)}
+                  </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={Boolean(activeAction)}
-                    onClick={() => onProbe(active)}
-                  >
-                    {activeAction === "probe" ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="size-3.5" />
-                    )}
-                    {t.probe}
-                  </Button>
+                <div className="flex shrink-0 items-center gap-1.5">
                   <Button
                     size="sm"
                     variant="outline"
@@ -382,20 +372,6 @@ export function SupplierPage({
                     )}
                     {t.fetchModels}
                   </Button>
-
-                  {active.keys.length > 1 ? (
-                    <div className="w-24">
-                      <CxcSelect
-                        value={testAccount?.id ?? ""}
-                        onValueChange={(value) => setTestKeyId(value)}
-                        options={active.keys.map((key) => ({
-                          value: key.id,
-                          label: key.name,
-                        }))}
-                        size="sm"
-                      />
-                    </div>
-                  ) : null}
 
                   {isTestingActive ? (
                     <>
@@ -425,27 +401,140 @@ export function SupplierPage({
                     </Button>
                   )}
 
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    disabled={Boolean(activeAction)}
-                    onClick={() => onEdit(active)}
-                    title={t.editSupplier}
-                    aria-label={t.editSupplier}
-                  >
-                    <Edit2 className="size-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    disabled={Boolean(activeAction)}
-                    onClick={() => onDelete(active)}
-                    className="text-status-danger hover:bg-status-danger-bg hover:text-status-danger"
-                    title={t.delete}
-                    aria-label={t.delete}
-                  >
-                    <Trash2 className="size-3.5" />
-                  </Button>
+                  <div ref={moreMenuRef} className="relative">
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      onClick={() => setMoreOpen((open) => !open)}
+                      aria-label={t.moreActions}
+                      aria-expanded={moreOpen}
+                      title={t.moreActions}
+                    >
+                      <MoreHorizontal className="size-4" />
+                    </Button>
+
+                    {moreOpen ? (
+                      <div className="absolute right-0 top-full z-50 mt-1.5 w-80 overflow-hidden rounded-lg border border-border-strong bg-popover text-popover-foreground shadow-lg">
+                        <div className="space-y-2.5 px-3.5 py-3 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-muted-foreground">
+                              {t.supplierDetailsTitle}
+                            </span>
+                            {active.last_probe ? (
+                              <span className="truncate text-subtle-foreground">
+                                {formatTime(active.last_probe)}
+                              </span>
+                            ) : null}
+                          </div>
+
+                          <div className="space-y-0.5">
+                            <span className="block text-subtle-foreground">
+                              {t.baseUrl}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void copyBaseUrl(active.base_url)}
+                              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left font-mono text-foreground transition-colors duration-150 hover:bg-accent"
+                              title={`${t.copyUrl}: ${active.base_url}`}
+                            >
+                              <span className="truncate">{active.base_url}</span>
+                              {copiedUrl ? (
+                                <Check className="size-3.5 shrink-0 text-status-ok" />
+                              ) : (
+                                <Copy className="size-3 shrink-0 text-subtle-foreground" />
+                              )}
+                            </button>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-subtle-foreground">{t.protocols}</span>
+                            <span className="truncate text-foreground">
+                              {active.protocols.length > 0
+                                ? active.protocols
+                                    .map((p) => PROTOCOL_LABELS[p])
+                                    .join(" · ")
+                                : "—"}
+                            </span>
+                          </div>
+
+                          {active.remark ? (
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="shrink-0 text-subtle-foreground">
+                                {t.remark}
+                              </span>
+                              <span className="text-right text-foreground">
+                                {active.remark}
+                              </span>
+                            </div>
+                          ) : null}
+
+                          {active.keys.length > 1 ? (
+                            <div className="flex items-center justify-between gap-2 pt-0.5">
+                              <span className="text-subtle-foreground">
+                                {t.testAccount}
+                              </span>
+                              <div className="w-32">
+                                <CxcSelect
+                                  value={testAccount?.id ?? ""}
+                                  onValueChange={(value) => setTestKeyId(value)}
+                                  options={active.keys.map((key) => ({
+                                    value: key.id,
+                                    label: key.name,
+                                  }))}
+                                  size="xs"
+                                />
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+
+                        <div className="border-t border-border p-1">
+                          <button
+                            type="button"
+                            disabled={Boolean(activeAction)}
+                            onClick={() => {
+                              setMoreOpen(false);
+                              onProbe(active);
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors duration-150 hover:bg-accent disabled:pointer-events-none disabled:opacity-45"
+                          >
+                            {activeAction === "probe" ? (
+                              <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+                            ) : (
+                              <RefreshCw className="size-3.5 text-muted-foreground" />
+                            )}
+                            <span>{t.probe}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={Boolean(activeAction)}
+                            onClick={() => {
+                              setMoreOpen(false);
+                              onEdit(active);
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors duration-150 hover:bg-accent disabled:pointer-events-none disabled:opacity-45"
+                          >
+                            <Edit2 className="size-3.5 text-muted-foreground" />
+                            <span>{t.editSupplier}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={Boolean(activeAction)}
+                            onClick={() => {
+                              setMoreOpen(false);
+                              onDelete(active);
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-status-danger transition-colors duration-150 hover:bg-status-danger-bg disabled:pointer-events-none disabled:opacity-45"
+                          >
+                            <Trash2 className="size-3.5" />
+                            <span>{t.delete}</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
               </div>
 

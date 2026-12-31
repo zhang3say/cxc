@@ -106,17 +106,10 @@ export function BindingRow({
 
   return (
     <div
-      className={`group relative flex flex-wrap items-center justify-between gap-3 border-b border-border py-3 pl-3 pr-1 transition-colors duration-150 hover:bg-accent/60 ${
+      className={`group flex flex-wrap items-center justify-between gap-3 border-b border-border px-1 py-3 transition-colors duration-150 hover:bg-accent/60 ${
         !binding.enabled ? "opacity-55" : ""
       }`}
     >
-      {isDefault && binding.enabled ? (
-        <span
-          aria-hidden="true"
-          className="absolute top-2.5 bottom-2.5 left-0 w-[2.5px] rounded-full bg-primary"
-        />
-      ) : null}
-
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
           <button

@@ -134,7 +134,6 @@ export function SupplierBindingCard({
   };
 
   const defaults = fallbackParts(binding, t);
-  const containsDefault = ownRoutes.some((r) => r.alias === defaultAliasValue);
 
   const summaryParts = [
     PROTOCOL_LABELS[binding.protocol],
@@ -151,18 +150,11 @@ export function SupplierBindingCard({
 
   return (
     <div
-      className={`relative border-b border-border px-1 py-3 transition-colors duration-150 ${
+      className={`border-b border-border px-1 py-3 transition-colors duration-150 ${
         !binding.enabled ? "opacity-55" : ""
       }`}
     >
-      {containsDefault && binding.enabled ? (
-        <span
-          aria-hidden="true"
-          className="absolute top-2.5 bottom-2.5 left-0 w-[2.5px] rounded-full bg-primary"
-        />
-      ) : null}
-
-      <div className={`flex flex-wrap items-center justify-between gap-3 ${containsDefault && binding.enabled ? "pl-2" : ""}`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <Server className="size-3.5 shrink-0 text-primary" />

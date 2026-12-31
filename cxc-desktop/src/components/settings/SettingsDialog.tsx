@@ -322,18 +322,12 @@ export function SettingsDialog({
                   key={id}
                   type="button"
                   onClick={() => setTab(id)}
-                  className={`relative flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-medium transition-colors duration-150 ${
+                  className={`flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-medium transition-colors duration-150 ${
                     active
                       ? "bg-primary/[0.08] text-foreground"
                       : "text-muted-foreground hover:bg-accent hover:text-foreground"
                   }`}
                 >
-                  {active ? (
-                    <span
-                      aria-hidden="true"
-                      className="absolute top-1.5 bottom-1.5 left-0 hidden w-[2.5px] rounded-full bg-primary sm:block"
-                    />
-                  ) : null}
                   <Icon className="size-3.5 shrink-0" />
                   <span className="truncate">{label}</span>
                 </button>

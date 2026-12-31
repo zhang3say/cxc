@@ -712,15 +712,6 @@ export function AgentPage({
                             : "text-muted-foreground hover:bg-accent hover:text-foreground"
                         }`}
                       >
-                        {selected ? (
-                          <span
-                            aria-hidden="true"
-                            className={`absolute top-2 bottom-2 left-0 w-[2.5px] rounded-full bg-primary ${
-                              collapsed ? "md:hidden" : ""
-                            }`}
-                          />
-                        ) : null}
-
                         <span className="relative shrink-0">
                           <AgentMark agent={item.kind} />
                           {collapsed ? (
