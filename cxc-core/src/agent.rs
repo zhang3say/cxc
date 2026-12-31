@@ -582,7 +582,8 @@ pub fn default_alias(supplier: &Supplier, model: &str) -> String {
     )
 }
 
-/// 校验模型别名：非空、≤ 128 字符、禁止空白、`#`、`:`。
+/// 校验模型别名：非空、≤ 128 字符、允许多个 `/`（如 `river/deepseek-ai/DeepSeek-V4.1-Flash-1214`），
+/// 禁止空白、`#`、`:`、`\`、`?`、首尾 `/`、连续 `//` 及 `.` / `..` 路径段。
 pub fn validate_alias(raw: &str) -> Result<String, AgentError> {
     let alias = raw.trim();
     if alias.is_empty() {
@@ -596,17 +597,24 @@ pub fn validate_alias(raw: &str) -> Result<String, AgentError> {
     if alias.chars().any(char::is_whitespace) {
         return Err(AgentError::InvalidAlias("别名不能包含空白字符".to_string()));
     }
-    if alias.contains('#') || alias.contains(':') {
-        return Err(AgentError::InvalidAlias("别名不能包含 # 或 :".to_string()));
+    if alias.contains('#') || alias.contains(':') || alias.contains('\\') || alias.contains('?') {
+        return Err(AgentError::InvalidAlias(
+            "别名不能包含 #、:、\\ 或 ?".to_string(),
+        ));
     }
     if alias.starts_with('/') || alias.ends_with('/') {
         return Err(AgentError::InvalidAlias(
             "别名不能以 / 开头或结尾".to_string(),
         ));
     }
-    if alias.matches('/').count() > 1 {
+    if alias.contains("//") {
         return Err(AgentError::InvalidAlias(
-            "别名最多允许包含一个 /".to_string(),
+            "别名不能包含连续的 //".to_string(),
+        ));
+    }
+    if alias.split('/').any(|seg| seg == "." || seg == "..") {
+        return Err(AgentError::InvalidAlias(
+            "别名路径段不能为 . 或 ..".to_string(),
         ));
     }
     Ok(alias.to_string())
@@ -1678,12 +1686,21 @@ mod tests {
             "relay-a/gpt-5.4"
         );
         assert_eq!(validate_alias("relay@gpt-5.4").unwrap(), "relay@gpt-5.4");
+        assert_eq!(
+            validate_alias("river/deepseek-ai/DeepSeek-V4.1-Flash-1214").unwrap(),
+            "river/deepseek-ai/DeepSeek-V4.1-Flash-1214"
+        );
         assert!(validate_alias("").is_err());
         assert!(validate_alias("a b").is_err());
         assert!(validate_alias("a#b").is_err());
         assert!(validate_alias("a:b").is_err());
-        assert!(validate_alias("a/b/c").is_err());
+        assert!(validate_alias("a?b").is_err());
+        assert!(validate_alias("a\\b").is_err());
+        assert!(validate_alias("a//b").is_err());
+        assert!(validate_alias("a/../b").is_err());
+        assert!(validate_alias("a/./b").is_err());
         assert!(validate_alias("/gpt-5").is_err());
+        assert!(validate_alias("gpt-5/").is_err());
 
         let existing = ["relay/gpt-5.4"];
         assert_eq!(

@@ -506,9 +506,19 @@ export function validateAlias(raw: string): string | null {
   if (!alias) return "别名不能为空";
   if ([...alias].length > 128) return "别名长度不能超过 128 个字符";
   if (/\s/.test(alias)) return "别名不能包含空白字符";
-  if (alias.includes("#") || alias.includes(":")) return "别名不能包含 # 或 :";
+  if (
+    alias.includes("#") ||
+    alias.includes(":") ||
+    alias.includes("\\") ||
+    alias.includes("?")
+  ) {
+    return "别名不能包含 #、:、\\ 或 ?";
+  }
   if (alias.startsWith("/") || alias.endsWith("/")) return "别名不能以 / 开头或结尾";
-  if ((alias.match(/\//g)?.length ?? 0) > 1) return "别名最多允许包含一个 /";
+  if (alias.includes("//")) return "别名不能包含连续的 //";
+  if (alias.split("/").some((seg) => seg === "." || seg === "..")) {
+    return "别名路径段不能为 . 或 ..";
+  }
   return null;
 }
 

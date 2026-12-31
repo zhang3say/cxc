@@ -378,6 +378,16 @@ mod tests {
             )
         );
         assert_eq!(
+            parse_genai_model_action(
+                "river/deepseek-ai/DeepSeek-V4.1-Flash-1214:streamGenerateContent"
+            )
+            .unwrap(),
+            (
+                "river/deepseek-ai/DeepSeek-V4.1-Flash-1214".to_string(),
+                "streamGenerateContent".to_string()
+            )
+        );
+        assert_eq!(
             parse_genai_model_action("relay@claude-sonnet:countTokens").unwrap(),
             ("relay@claude-sonnet".to_string(), "countTokens".to_string())
         );

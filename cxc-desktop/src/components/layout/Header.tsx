@@ -124,7 +124,7 @@ export function Header({
         </div>
       </div>
 
-      <div className="group relative w-48 transition-all duration-200 focus-within:w-64 sm:w-56">
+      <div className="group relative w-52 transition-[width] duration-200 focus-within:w-64 sm:w-60">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/70 transition-colors group-focus-within:text-primary" />
         <Input
           ref={searchRef}
@@ -132,7 +132,7 @@ export function Header({
           onChange={(event) => onSearch(event.target.value)}
           placeholder={placeholder}
           aria-label={t.searchPlaceholder}
-          className="h-8 w-full rounded-md border border-border bg-muted/50 pl-8 pr-12 text-xs shadow-none transition-colors placeholder:text-muted-foreground/65 focus:border-primary focus:bg-background focus-visible:ring-0"
+          className="h-8 w-full rounded-md border border-border bg-muted/50 pl-8 pr-14 text-xs shadow-none transition-colors placeholder:text-muted-foreground/65 focus:border-primary focus:bg-background focus-visible:ring-0"
         />
         {search ? (
           <button

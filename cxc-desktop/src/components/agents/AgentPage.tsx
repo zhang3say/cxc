@@ -507,6 +507,17 @@ export function AgentPage({
   }
 
   const isDrifted = detection?.managed_state === "drifted";
+  const compactVersion = detection?.version
+    ? detection.version.replace(/\s*[([].*$/, "").trim()
+    : "";
+  const compactProxyLabel = localProxyUrl.replace(/^https?:\/\//, "");
+  const versionMetaTitle = [
+    detection?.version ? `${t.cliVersion}: ${detection.version}` : "",
+    detection?.install_source ? `${t.installSource}: ${detection.install_source}` : "",
+    sourceLabel(detection, t),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className="flex flex-col gap-5 md:flex-row md:items-start">
@@ -732,118 +743,116 @@ export function AgentPage({
         </nav>
       </TooltipProvider>
 
-      <div className="min-w-0 flex-1 space-y-3.5">
-        <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-3">
+      <div className="min-w-0 flex-1 space-y-3">
+        <header className="border-b border-border pb-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <div className="flex min-w-0 items-center gap-2.5">
               <AgentMark agent={activeAgent} />
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="truncate text-base font-bold tracking-tight text-foreground">
-                    {selectedTitle}
-                  </h2>
-                  <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                    {t.bindings} {bindings.length}
-                  </span>
-                  {isDrifted ? (
-                    <span className="rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300">
-                      {t.statusDrifted}
-                    </span>
-                  ) : connected ? (
-                    <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
-                      {t.statusActive}
-                    </span>
-                  ) : (
-                    <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                      {t.statusDisconnected}
-                    </span>
-                  )}
-                </div>
-
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  {detection?.version ? (
-                    <span className="font-mono text-[11px]">
-                      {t.cliVersion}: {detection.version}
-                    </span>
-                  ) : null}
-                  {detection?.install_source ? (
-                    <span className="text-[11px]">
-                      {t.installSource}: {detection.install_source}
-                    </span>
-                  ) : null}
-                  <span className="text-[11px]">{sourceLabel(detection, t)}</span>
-                </div>
-
-                {displayPath ? (
-                  <button
-                    type="button"
-                    onClick={() => void copyText(displayPath, setCopiedPath)}
-                    className="mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-                    title={t.copyPath}
-                  >
-                    <span className="truncate">{displayPath}</span>
-                    {copiedPath ? (
-                      <Check className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    ) : (
-                      <Copy className="size-3 shrink-0 opacity-70" />
-                    )}
-                  </button>
-                ) : null}
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                <h2 className="truncate text-base font-bold tracking-tight text-foreground">
+                  {selectedTitle}
+                </h2>
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${
+                    isDrifted
+                      ? "text-amber-700 dark:text-amber-300"
+                      : connected
+                        ? "text-emerald-700 dark:text-emerald-400"
+                        : "text-muted-foreground"
+                  }`}
+                >
+                  <span
+                    className={`size-1.5 rounded-full ${
+                      isDrifted
+                        ? "bg-amber-500"
+                        : connected
+                          ? "bg-emerald-500"
+                          : "bg-muted-foreground/45"
+                    }`}
+                  />
+                  {isDrifted
+                    ? t.statusDrifted
+                    : connected
+                      ? t.statusActive
+                      : t.statusDisconnected}
+                </span>
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                  {t.bindings} {bindings.length}
+                </span>
               </div>
             </div>
 
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy || saving || !hasEnabled}
-                onClick={() => void openPreview()}
-              >
-                <Eye className="size-3.5" />
-                {t.previewWrite}
-              </Button>
+            <div className="flex shrink-0 items-center gap-1">
+              <TooltipProvider delayDuration={180}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      disabled={busy || saving || !hasEnabled}
+                      onClick={() => void openPreview()}
+                      aria-label={t.previewWrite}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      <Eye className="size-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">{t.previewWrite}</TooltipContent>
+                </Tooltip>
 
-              {connected ? (
-                <>
+                {connected ? (
+                  <>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          disabled={busy || saving || !hasEnabled}
+                          onClick={() => void onRewrite()}
+                          aria-label={t.rewrite}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          <RefreshCw className="size-3.5" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">{t.rewrite}</TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          disabled={busy || saving}
+                          onClick={() => void onDisconnect()}
+                          aria-label={t.disconnect}
+                          className="text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-400"
+                        >
+                          <Unplug className="size-3.5" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">{t.disconnect}</TooltipContent>
+                    </Tooltip>
+                  </>
+                ) : (
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={busy || saving || !hasEnabled}
-                    onClick={() => void onRewrite()}
+                    onClick={() => void onConnect()}
+                    className="mr-1 border-emerald-300/80 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-500/40 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
+                    title={!hasEnabled ? t.noEnabledRoutesHint : undefined}
                   >
-                    <RefreshCw className="size-3.5" />
-                    {t.rewrite}
+                    <Plug className="size-3.5" />
+                    {t.connectProxy}
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy || saving}
-                    onClick={() => void onDisconnect()}
-                    className="border-amber-300/70 text-amber-700 hover:bg-amber-50 dark:border-amber-500/40 dark:text-amber-300 dark:hover:bg-amber-500/15"
-                  >
-                    <Unplug className="size-3.5" />
-                    {t.disconnect}
-                  </Button>
-                </>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy || saving || !hasEnabled}
-                  onClick={() => void onConnect()}
-                  className="border-emerald-300/80 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-500/40 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
-                  title={!hasEnabled ? t.noEnabledRoutesHint : undefined}
-                >
-                  <Plug className="size-3.5" />
-                  {t.connectProxy}
-                </Button>
-              )}
+                )}
+              </TooltipProvider>
 
               <Button
                 size="sm"
                 onClick={() => setDialog({ open: true, binding: null })}
                 disabled={busy || saving}
-                className="gap-1.5 bg-primary text-primary-foreground hover:bg-primary/90"
+                className="ml-1 gap-1.5 bg-primary text-primary-foreground hover:bg-primary/90"
               >
                 <Plus className="size-3.5" />
                 {t.newBinding}
@@ -851,40 +860,66 @@ export function AgentPage({
             </div>
           </div>
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="shrink-0 text-[11px] font-semibold text-muted-foreground">
-                {t.proxyLocalUrlLabel}
+          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">
+            {compactVersion ? (
+              <span
+                className="shrink-0 font-mono text-[11px]"
+                title={versionMetaTitle}
+              >
+                {compactVersion}
               </span>
-              <code className="truncate font-mono text-[11px] text-foreground">
-                {localProxyUrl}
-              </code>
-            </div>
-            <Button
-              size="xs"
-              variant="outline"
+            ) : (
+              <span className="shrink-0 text-[11px]" title={versionMetaTitle}>
+                {sourceLabel(detection, t)}
+              </span>
+            )}
+
+            {displayPath ? (
+              <>
+                <span className="text-border">·</span>
+                <button
+                  type="button"
+                  onClick={() => void copyText(displayPath, setCopiedPath)}
+                  className="inline-flex max-w-[260px] items-center gap-1 font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                  title={`${t.copyPath}：${displayPath}`}
+                >
+                  <span className="truncate">{displayPath}</span>
+                  {copiedPath ? (
+                    <Check className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <Copy className="size-2.5 shrink-0 opacity-60" />
+                  )}
+                </button>
+              </>
+            ) : null}
+
+            <span className="text-border">·</span>
+            <button
+              type="button"
               onClick={() => void copyText(localProxyUrl, setCopiedProxyUrl)}
+              className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-foreground/80 transition-colors hover:text-primary"
+              title={`${t.copyUrl}：${localProxyUrl}`}
             >
+              <span className="truncate">{compactProxyLabel}</span>
               {copiedProxyUrl ? (
-                <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
+                <Check className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
               ) : (
-                <Copy className="size-3" />
+                <Copy className="size-2.5 shrink-0 opacity-60" />
               )}
-              {copiedProxyUrl ? t.copied : t.copyUrl}
-            </Button>
+            </button>
           </div>
 
           {isAntigravityShared ? (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2">
-              <div className="min-w-0 space-y-0.5">
-                <p className="text-[11px] font-semibold text-foreground">
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+              <div className="min-w-0">
+                <span className="text-[11px] font-semibold text-foreground">
                   {t.antigravityWireLabel}
-                </p>
-                <p className="text-[11px] text-muted-foreground">
+                </span>
+                <span className="ml-2 text-[11px] text-muted-foreground">
                   {t.antigravitySharedHint}
-                </p>
+                </span>
               </div>
-              <div className="flex shrink-0 items-center gap-1 rounded-lg border border-border bg-card p-0.5">
+              <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-muted/60 p-0.5">
                 {(
                   [
                     { value: "chat_completions" as Protocol, label: t.antigravityWireOpenai },
@@ -896,9 +931,9 @@ export function AgentPage({
                     type="button"
                     disabled={busy || saving}
                     onClick={() => void onSetWireProtocol(option.value)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
                       sharedWireProtocol === option.value
-                        ? "bg-primary text-primary-foreground shadow-xs"
+                        ? "bg-card text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
@@ -907,7 +942,7 @@ export function AgentPage({
                 ))}
               </div>
               {sharedEnabledCount > 32 ? (
-                <p className="w-full rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
+                <p className="w-full text-[11px] text-amber-700 dark:text-amber-300">
                   {t.antigravityLimitWarn(sharedEnabledCount)}
                 </p>
               ) : null}
@@ -915,22 +950,20 @@ export function AgentPage({
           ) : null}
 
           {activeAgent === "claude" ? (
-            <div className="mt-3 space-y-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2.5 dark:border-sky-500/30 dark:bg-sky-500/10">
-              <div className="space-y-0.5">
-                <p className="text-xs font-semibold text-sky-900 dark:text-sky-200">
-                  {t.claudeDesktopTitle}
-                </p>
-                <p className="text-[11px] text-sky-800/85 dark:text-sky-300/85">
-                  {t.claudeDesktopHint}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <code className="rounded bg-card px-2 py-1 font-mono text-[11px] text-foreground">
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-[11px]">
+              <span className="min-w-0 text-muted-foreground">
+                <span className="font-semibold text-foreground">
+                  {t.claudeDesktopTitle}：
+                </span>
+                {t.claudeDesktopHint}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-foreground">
                   {maskToken(config.proxy.token)}
                 </code>
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="ghost"
                   onClick={() => void copyText(localProxyUrl, setCopiedProxyUrl)}
                 >
                   {copiedProxyUrl ? (
@@ -942,7 +975,7 @@ export function AgentPage({
                 </Button>
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="ghost"
                   onClick={() => void copyText(config.proxy.token, setCopiedToken)}
                 >
                   {copiedToken ? (
@@ -957,44 +990,42 @@ export function AgentPage({
           ) : null}
 
           {isDrifted && connected ? (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300/80 bg-amber-50/80 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
               <div className="flex min-w-0 items-center gap-2">
-                <AlertTriangle className="size-4 shrink-0" />
-                <span className="font-semibold">{t.driftedBanner}</span>
+                <AlertTriangle className="size-3.5 shrink-0" />
+                <span className="font-medium">{t.driftedBanner}</span>
                 {detection?.drift_reason ? (
-                  <span className="truncate font-mono text-[11px] opacity-90">
+                  <span className="truncate font-mono text-[11px] opacity-85">
                     ({detection.drift_reason})
                   </span>
                 ) : null}
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={busy || saving}
-                  onClick={() => void onRewrite()}
-                >
-                  <RefreshCw className="size-3" />
-                  {t.reapply}
-                </Button>
-              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || saving}
+                onClick={() => void onRewrite()}
+              >
+                <RefreshCw className="size-3" />
+                {t.reapply}
+              </Button>
             </div>
           ) : null}
 
           {detection?.warnings?.length ? (
-            <div className="mt-3 space-y-1">
+            <div className="mt-2 space-y-1">
               {detection.warnings.map((warning, index) => (
                 <div
                   key={`${index}-${warning}`}
-                  className="flex items-start gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-[11.5px] text-muted-foreground"
+                  className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300"
                 >
-                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                  <AlertTriangle className="mt-0.5 size-3 shrink-0" />
                   <span>{warning}</span>
                 </div>
               ))}
             </div>
           ) : null}
-        </div>
+        </header>
 
         <div className="space-y-2">
           {bindings.length === 0 ? (
