@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { CxcSelect } from "@/components/ui/select";
 import { ModelPicker } from "@/components/ui/model-picker";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Switch } from "@/components/ui/switch";
 import { errorText } from "@/lib/utils";
 import type { Messages } from "@/lib/i18n";
 import type {
@@ -777,22 +778,22 @@ export function BindingDialog({
             </div>
           )}
 
-          <label className="flex cursor-pointer items-start gap-2.5 border-t border-border pt-3.5">
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(event) => setEnabled(event.target.checked)}
-              className="mt-0.5 size-3.5 rounded accent-primary"
-            />
-            <span className="space-y-0.5">
+          <div className="flex items-start justify-between gap-4 border-t border-border pt-3.5">
+            <div className="space-y-0.5">
               <span className="block text-[13px] font-medium text-foreground">
                 {t.routeEnabledLabel}
               </span>
               <span className="block text-xs leading-relaxed text-muted-foreground">
                 {t.routeEnabledHint}
               </span>
-            </span>
-          </label>
+            </div>
+            <Switch
+              checked={enabled}
+              onCheckedChange={setEnabled}
+              aria-label={t.routeEnabledLabel}
+              className="mt-0.5"
+            />
+          </div>
 
           {mode === "single" && testResult ? (
             <div
@@ -932,22 +933,22 @@ export function BindingDialog({
           {capabilities.claude_effort_lock || capabilities.claude_auth_mode ? (
             <div className="space-y-3 border-t border-border pt-3.5">
               {capabilities.claude_effort_lock ? (
-                <label className="flex cursor-pointer items-start gap-2.5">
-                  <input
-                    type="checkbox"
-                    checked={claudeLockEffortEnv}
-                    onChange={(event) => setClaudeLockEffortEnv(event.target.checked)}
-                    className="mt-0.5 size-3.5 rounded accent-primary"
-                  />
-                  <span className="space-y-0.5">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="space-y-0.5">
                     <span className="block text-[13px] font-medium text-foreground">
                       {t.claudeLockEffortEnv}
                     </span>
                     <span className="block text-xs leading-relaxed text-muted-foreground">
                       {t.claudeLockEffortEnvHint}
                     </span>
-                  </span>
-                </label>
+                  </div>
+                  <Switch
+                    checked={claudeLockEffortEnv}
+                    onCheckedChange={setClaudeLockEffortEnv}
+                    aria-label={t.claudeLockEffortEnv}
+                    className="mt-0.5"
+                  />
+                </div>
               ) : null}
               {capabilities.claude_auth_mode ? (
                 <div className="space-y-1.5">

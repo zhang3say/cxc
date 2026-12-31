@@ -30,6 +30,7 @@ import { Label } from "@/components/ui/label";
 import { CxcSelect } from "@/components/ui/select";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
+import { Switch } from "@/components/ui/switch";
 import type { Messages } from "@/lib/i18n";
 import type {
   Config,
@@ -572,7 +573,7 @@ export function SupplierPage({
                 <table className="w-full table-fixed border-collapse text-left">
                   <thead>
                     <tr className="border-b border-border text-xs font-medium text-subtle-foreground">
-                      <th className="w-11 py-2 pr-2 font-medium">{t.enableModel.slice(0, 2)}</th>
+                      <th className="w-12 py-2 pr-2 font-medium">{t.enableModel.slice(0, 2)}</th>
                       <th className="px-2 py-2 font-medium">{t.supplierModelsColumn}</th>
                       <th className="w-32 px-2 py-2 font-medium">{t.status}</th>
                       <th className="w-20 py-2 pl-2 text-right font-medium">{t.actions}</th>
@@ -776,17 +777,16 @@ function ModelDefaultsDialog({
             {t.modelDefaultsDesc}
           </p>
 
-          <label className="flex cursor-pointer items-center gap-2.5">
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(event) => setEnabled(event.target.checked)}
-              className="size-3.5 rounded accent-primary"
-            />
+          <div className="flex items-center justify-between gap-3">
             <span className="text-[13px] font-medium text-foreground">
               {t.modelEnabledLabel}
             </span>
-          </label>
+            <Switch
+              checked={enabled}
+              onCheckedChange={setEnabled}
+              aria-label={t.modelEnabledLabel}
+            />
+          </div>
 
           <div className="space-y-1.5 border-t border-border pt-3.5">
             <Label>{t.modelDefaultProtocol}</Label>
@@ -968,13 +968,12 @@ function ModelRow({
       }`}
     >
       <td className="py-2.5 pr-2">
-        <input
-          type="checkbox"
+        <Switch
+          size="sm"
           checked={isEnabled}
-          onChange={onToggleEnabled}
+          onCheckedChange={() => onToggleEnabled()}
           title={isEnabled ? t.disableModel : t.enableModel}
           aria-label={isEnabled ? t.disableModel : t.enableModel}
-          className="size-3.5 cursor-pointer rounded accent-primary"
         />
       </td>
       <td className="px-2 py-2.5">

@@ -36,6 +36,7 @@ import { Label } from "@/components/ui/label";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { CxcSelect } from "@/components/ui/select";
 import { StatusDot } from "@/components/ui/status-dot";
+import { Switch } from "@/components/ui/switch";
 import { errorText } from "@/lib/utils";
 import { isTauri } from "@/lib/api";
 import type { Lang, Messages } from "@/lib/i18n";
@@ -636,40 +637,40 @@ export function SettingsDialog({
                       {t.wslBridgeReprobe}
                     </Button>
                   </div>
-                  <label className="flex cursor-pointer items-start gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={config.proxy.auto_start_wsl_bridge}
-                      onChange={(event) => void onToggleWslBridge(event.target.checked)}
-                      className="mt-0.5 size-3.5 rounded accent-primary"
-                    />
-                    <span className="space-y-0.5">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="space-y-0.5">
                       <span className="block text-xs font-medium text-foreground">
                         {t.wslBridgeAutoLabel}
                       </span>
                       <span className="block text-xs leading-relaxed text-muted-foreground">
                         {t.wslBridgeAutoHint}
                       </span>
-                    </span>
-                  </label>
+                    </div>
+                    <Switch
+                      checked={config.proxy.auto_start_wsl_bridge}
+                      onCheckedChange={(checked) => void onToggleWslBridge(checked)}
+                      aria-label={t.wslBridgeAutoLabel}
+                      className="mt-0.5"
+                    />
+                  </div>
                 </div>
 
-                <label className="flex cursor-pointer items-start gap-2.5 py-3.5 last:pb-0">
-                  <input
-                    type="checkbox"
-                    checked={autostartEnabled}
-                    onChange={(event) => void onToggleAutostart(event.target.checked)}
-                    className="mt-0.5 size-3.5 rounded accent-primary"
-                  />
-                  <span className="space-y-0.5">
+                <div className="flex items-start justify-between gap-4 py-3.5 last:pb-0">
+                  <div className="space-y-0.5">
                     <span className="block text-[13px] font-medium text-foreground">
                       {t.autostartLabel}
                     </span>
                     <span className="block text-xs leading-relaxed text-muted-foreground">
                       {t.autostartHint}
                     </span>
-                  </span>
-                </label>
+                  </div>
+                  <Switch
+                    checked={autostartEnabled}
+                    onCheckedChange={(checked) => void onToggleAutostart(checked)}
+                    aria-label={t.autostartLabel}
+                    className="mt-0.5"
+                  />
+                </div>
 
                 {proxyNotice ? (
                   <div className="pt-3">
