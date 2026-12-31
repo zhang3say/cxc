@@ -730,12 +730,7 @@ export function expandSlotRoutes(
       if (modelMeta.enabled === false) continue;
       const modelName = modelMeta.model.trim();
       if (!modelName || excluded.has(modelName)) continue;
-      const effectiveProto =
-        modelMeta.default_protocol &&
-        capabilities.protocols.includes(modelMeta.default_protocol) &&
-        supplier.protocols.includes(modelMeta.default_protocol)
-          ? modelMeta.default_protocol
-          : sb.protocol;
+      const effectiveProto = modelMeta.default_protocol ?? sb.protocol;
       if (
         !capabilities.protocols.includes(effectiveProto) ||
         !supplier.protocols.includes(effectiveProto)
@@ -814,6 +809,46 @@ export function resolveAntigravityWireProtocol(
   };
   const fallback = slotDefaultProtocol(agSlot) ?? slotDefaultProtocol(agySlot);
   return fallback === "genai" ? "genai" : "chat_completions";
+}
+
+/** 槽位当前有效协议列表：Antigravity / `agy` 仅认当前共享线协议，其余 Agent 认自身能力集。 */
+export function effectiveSlotProtocols(
+  config: Config,
+  kind: AgentKind,
+  env: Env,
+): Protocol[] {
+  if (kind === "antigravity" || kind === "agy") {
+    return [resolveAntigravityWireProtocol(config, env)];
+  }
+  return [...CAPABILITIES[kind].protocols];
+}
+
+/** 中转站与槽位有效协议的交集（与 Rust `supplier_compatible_protocols` 规则一致）。 */
+export function supplierCompatibleProtocols(
+  config: Config,
+  kind: AgentKind,
+  env: Env,
+  supplier: Supplier,
+): Protocol[] {
+  return effectiveSlotProtocols(config, kind, env).filter((p) =>
+    supplier.protocols.includes(p),
+  );
+}
+
+/** 判断某个模型在指定 Agent 槽位下是否符合有效协议及模型显式 `default_protocol`。 */
+export function isModelCompatibleWithSlot(
+  config: Config,
+  kind: AgentKind,
+  env: Env,
+  supplier: Supplier,
+  model: SupplierModel,
+): boolean {
+  const compat = supplierCompatibleProtocols(config, kind, env, supplier);
+  if (compat.length === 0) return false;
+  if (model.default_protocol) {
+    return compat.includes(model.default_protocol);
+  }
+  return true;
 }
 
 /** 槽位当前默认模型的别名（兼容单模型与整站展开路由）。 */

@@ -14,15 +14,19 @@ import type {
   AgentKind,
   Config,
   Env,
+  Protocol,
   Supplier,
   SupplierModel,
 } from "@/lib/types";
 import {
   AGENT_LABELS,
-  CAPABILITIES,
+  PROTOCOL_LABELS,
   defaultAlias,
+  effectiveSlotProtocols,
   expandSlotRoutes,
+  isModelCompatibleWithSlot,
   resolveAntigravityWireProtocol,
+  supplierCompatibleProtocols,
 } from "@/lib/types";
 
 interface ModelPickerDialogProps {
@@ -43,6 +47,7 @@ interface ModelPickerDialogProps {
     enabled: boolean,
   ) => Promise<void>;
   onSetAllModels: (enabled: boolean) => Promise<void>;
+  onSwitchWireProtocol?: (protocol: Protocol) => Promise<void>;
 }
 
 interface RelayGroup {
@@ -62,6 +67,7 @@ export function ModelPickerDialog({
   onToggleModel,
   onSetSupplierModels,
   onSetAllModels,
+  onSwitchWireProtocol,
 }: ModelPickerDialogProps) {
   const [selectedRelay, setSelectedRelay] = useState<string>("all");
   const [query, setQuery] = useState("");
@@ -89,6 +95,18 @@ export function ModelPickerDialog({
     activeWireProtocol === "genai"
       ? t.antigravityWireGenai
       : t.antigravityWireOpenai;
+  const altWireProtocol: Protocol =
+    activeWireProtocol === "genai" ? "chat_completions" : "genai";
+  const altWireLabel =
+    altWireProtocol === "genai"
+      ? t.antigravityWireGenai
+      : t.antigravityWireOpenai;
+  const activeProtocolsLabel = useMemo(() => {
+    if (isAntigravityShared) return activeWireLabel;
+    return effectiveSlotProtocols(config, agent, env)
+      .map((p) => PROTOCOL_LABELS[p])
+      .join(" / ");
+  }, [isAntigravityShared, activeWireLabel, config, agent, env]);
 
   const expandedRoutes = useMemo(
     () => expandSlotRoutes(config, agent, env),
@@ -120,39 +138,84 @@ export function ModelPickerDialog({
     return set;
   }, [config, agent, env]);
 
-  const relays = useMemo<RelayGroup[]>(() => {
-    const caps = CAPABILITIES[agent];
-    const groups: RelayGroup[] = [];
-    for (const supplier of config.suppliers) {
-      const compatible = caps.protocols.some((p) =>
-        supplier.protocols.includes(p),
-      );
-      if (!compatible) continue;
-      const models = supplier.models.filter(
-        (m) => m.enabled !== false && m.model.trim().length > 0,
-      );
-      if (models.length === 0) continue;
-      let enabledCount = 0;
-      for (const m of models) {
-        if (enabledKeySet.has(`${supplier.id}\0${m.model.trim()}`)) {
-          enabledCount += 1;
+  const { relays, hiddenSuppliers, hiddenModels, altWireSupplierCount } =
+    useMemo(() => {
+      const groups: RelayGroup[] = [];
+      let hiddenSup = 0;
+      let hiddenMod = 0;
+      let altSup = 0;
+
+      for (const supplier of config.suppliers) {
+        const enabledModels = supplier.models.filter(
+          (m) => m.enabled !== false && m.model.trim().length > 0,
+        );
+        if (enabledModels.length === 0) continue;
+
+        if (isAntigravityShared) {
+          const supportsAlt =
+            supplier.protocols.includes(altWireProtocol) &&
+            enabledModels.some(
+              (m) => !m.default_protocol || m.default_protocol === altWireProtocol,
+            );
+          if (supportsAlt) altSup += 1;
         }
+
+        const compatProtos = supplierCompatibleProtocols(
+          config,
+          agent,
+          env,
+          supplier,
+        );
+        if (compatProtos.length === 0) {
+          hiddenSup += 1;
+          continue;
+        }
+
+        const models = enabledModels.filter((m) =>
+          isModelCompatibleWithSlot(config, agent, env, supplier, m),
+        );
+        hiddenMod += enabledModels.length - models.length;
+        if (models.length === 0) {
+          hiddenSup += 1;
+          continue;
+        }
+
+        let enabledCount = 0;
+        for (const m of models) {
+          if (enabledKeySet.has(`${supplier.id}\0${m.model.trim()}`)) {
+            enabledCount += 1;
+          }
+        }
+        groups.push({ supplier, models, enabledCount });
       }
-      groups.push({ supplier, models, enabledCount });
+      return {
+        relays: groups,
+        hiddenSuppliers: hiddenSup,
+        hiddenModels: hiddenMod,
+        altWireSupplierCount: altSup,
+      };
+    }, [config, agent, env, enabledKeySet, isAntigravityShared, altWireProtocol]);
+
+  useEffect(() => {
+    if (
+      selectedRelay !== "all" &&
+      !relays.some((g) => g.supplier.id === selectedRelay)
+    ) {
+      setSelectedRelay("all");
     }
-    return groups;
-  }, [config.suppliers, agent, enabledKeySet]);
+  }, [relays, selectedRelay]);
 
   const disabledInSupplierCount = useMemo(() => {
-    const caps = CAPABILITIES[agent];
     let count = 0;
     for (const supplier of config.suppliers) {
       if (selectedRelay !== "all" && supplier.id !== selectedRelay) continue;
-      if (!caps.protocols.some((p) => supplier.protocols.includes(p))) continue;
+      if (supplierCompatibleProtocols(config, agent, env, supplier).length === 0) {
+        continue;
+      }
       count += supplier.models.filter((m) => m.enabled === false).length;
     }
     return count;
-  }, [config.suppliers, agent, selectedRelay]);
+  }, [config, agent, env, selectedRelay]);
 
   const totals = useMemo(() => {
     let enabled = 0;
@@ -239,8 +302,30 @@ export function ModelPickerDialog({
         </DialogHeader>
 
         {relays.length === 0 ? (
-          <div className="flex flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground">
-            {t.noCompatibleSuppliers}
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-xs text-muted-foreground">
+            <p className="max-w-sm">
+              {isAntigravityShared && altWireSupplierCount > 0
+                ? t.pickerWireEmptyDesc(
+                    activeWireLabel,
+                    altWireLabel,
+                    altWireSupplierCount,
+                  )
+                : hiddenSuppliers > 0 || hiddenModels > 0
+                  ? t.pickerNoCompatibleModels
+                  : t.noCompatibleSuppliers}
+            </p>
+            {isAntigravityShared &&
+            altWireSupplierCount > 0 &&
+            onSwitchWireProtocol ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void onSwitchWireProtocol(altWireProtocol)}
+              >
+                {t.antigravitySwitchWire(altWireLabel)}
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -267,10 +352,6 @@ export function ModelPickerDialog({
                   const active = selectedRelay === group.supplier.id;
                   const allOn = group.enabledCount === group.models.length;
                   const anyOn = group.enabledCount > 0;
-                  const wireIncompatible =
-                    isAntigravityShared &&
-                    activeWireProtocol !== undefined &&
-                    !group.supplier.protocols.includes(activeWireProtocol);
                   return (
                     <div
                       key={group.supplier.id}
@@ -285,15 +366,8 @@ export function ModelPickerDialog({
                         <div className="truncate text-[13px] font-medium">
                           {group.supplier.name}
                         </div>
-                        <div className="flex items-center gap-1.5 text-xs tabular-nums text-subtle-foreground">
-                          <span>
-                            {group.enabledCount}/{group.models.length}
-                          </span>
-                          {wireIncompatible ? (
-                            <span className="truncate rounded bg-status-warn-bg px-1 py-px text-[10px] font-medium text-status-warn">
-                              {t.pickerWireIncompatible(activeWireLabel)}
-                            </span>
-                          ) : null}
+                        <div className="text-xs tabular-nums text-subtle-foreground">
+                          {group.enabledCount}/{group.models.length}
                         </div>
                       </div>
                       <div
@@ -358,15 +432,6 @@ export function ModelPickerDialog({
                               const key = `${group.supplier.id}\0${modelName}`;
                               const isOn = enabledKeySet.has(key);
                               const isOverridden = overriddenKeySet.has(key);
-                              const modelWireIncompatible =
-                                isAntigravityShared &&
-                                activeWireProtocol !== undefined &&
-                                (!group.supplier.protocols.includes(
-                                  activeWireProtocol,
-                                ) ||
-                                  (modelMeta.default_protocol !== undefined &&
-                                    modelMeta.default_protocol !==
-                                      activeWireProtocol));
                               return (
                                 <div
                                   key={modelName}
@@ -392,9 +457,7 @@ export function ModelPickerDialog({
                                     >
                                       {modelName}
                                     </div>
-                                    {modelMeta.context_length ||
-                                    isOverridden ||
-                                    modelWireIncompatible ? (
+                                    {modelMeta.context_length || isOverridden ? (
                                       <div className="mt-0.5 flex items-center gap-2 text-xs text-subtle-foreground">
                                         {modelMeta.context_length ? (
                                           <span className="tabular-nums">
@@ -403,13 +466,6 @@ export function ModelPickerDialog({
                                         ) : null}
                                         {isOverridden ? (
                                           <span>{t.overriddenBadge}</span>
-                                        ) : null}
-                                        {modelWireIncompatible ? (
-                                          <span className="rounded bg-status-warn-bg px-1 py-px text-[10px] font-medium text-status-warn">
-                                            {t.pickerWireIncompatible(
-                                              activeWireLabel,
-                                            )}
-                                          </span>
                                         ) : null}
                                       </div>
                                     ) : null}
@@ -441,6 +497,31 @@ export function ModelPickerDialog({
                       </section>
                     );
                   })}
+                  {hiddenSuppliers > 0 || hiddenModels > 0 ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 text-xs text-subtle-foreground">
+                      <span>
+                        {t.pickerHiddenByProtocolHint(
+                          hiddenSuppliers,
+                          hiddenModels,
+                          activeProtocolsLabel,
+                        )}
+                      </span>
+                      {isAntigravityShared &&
+                      altWireSupplierCount > 0 &&
+                      onSwitchWireProtocol ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void onSwitchWireProtocol(altWireProtocol)
+                          }
+                          className="cursor-pointer font-medium text-primary transition-colors duration-150 hover:underline disabled:opacity-45"
+                        >
+                          {t.antigravitySwitchWire(altWireLabel)}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {disabledInSupplierCount > 0 ? (
                     <p className="border-t border-border pt-2.5 text-xs text-subtle-foreground">
                       {t.disabledInSupplierHint(disabledInSupplierCount)}

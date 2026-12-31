@@ -1723,12 +1723,16 @@ export function AgentPage({
         onToggleModel={onToggleAgentModel}
         onSetSupplierModels={onSetAgentSupplierModels}
         onSetAllModels={onSetAgentAllModels}
+        onSwitchWireProtocol={
+          isAntigravityShared ? onSetWireProtocol : undefined
+        }
       />
 
       <CustomAliasDialog
         open={aliasDialogOpen}
         agent={activeAgent}
         env={activeEnv}
+        lockedProtocol={isAntigravityShared ? sharedWireProtocol : undefined}
         suppliers={config.suppliers}
         existingAliases={bindings.map((b) => b.alias)}
         t={t}

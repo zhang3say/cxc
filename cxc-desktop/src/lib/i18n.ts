@@ -273,6 +273,25 @@ export const messages = {
       `该路由使用 ${routeProto} 协议，与当前共享线协议（${wire}）不匹配，不会写入 config.json。`,
     pickerWireHint: (wire: string) => `当前共享线协议：${wire}`,
     pickerWireIncompatible: (wire: string) => `不支持 ${wire}`,
+    pickerWireEmptyDesc: (
+      wire: string,
+      altWire: string,
+      altRelayCount: number,
+    ) =>
+      `当前共享线协议为 ${wire}，暂无兼容模型；另有 ${altRelayCount} 个中转站支持 ${altWire}。`,
+    pickerHiddenByProtocolHint: (
+      supplierCount: number,
+      modelCount: number,
+      protocolLabel: string,
+    ) => {
+      const parts: string[] = [];
+      if (supplierCount > 0) parts.push(`${supplierCount} 个中转站`);
+      if (modelCount > 0) parts.push(`${modelCount} 个模型`);
+      return `已隐藏不符合 ${protocolLabel} 协议的${parts.join("、")}`;
+    },
+    pickerNoCompatibleModels: "当前协议下没有兼容的已启用模型，请检查中转站协议或模型默认协议。",
+    customAliasWireLockedHint: (wire: string) =>
+      `当前共享线协议已锁定为 ${wire}（如需使用其他协议请先在顶部切换）。`,
     tabProxy: "本地转发",
     tabSync: "Gist 云同步",
     tabGeneral: "通用与更新",
@@ -671,6 +690,26 @@ export const messages = {
       `This route uses ${routeProto}, which does not match the active shared wire protocol (${wire}), so it is excluded from config.json.`,
     pickerWireHint: (wire: string) => `Shared wire protocol: ${wire}`,
     pickerWireIncompatible: (wire: string) => `No ${wire}`,
+    pickerWireEmptyDesc: (
+      wire: string,
+      altWire: string,
+      altRelayCount: number,
+    ) =>
+      `No compatible models for ${wire}. ${altRelayCount} relay(s) support ${altWire}.`,
+    pickerHiddenByProtocolHint: (
+      supplierCount: number,
+      modelCount: number,
+      protocolLabel: string,
+    ) => {
+      const parts: string[] = [];
+      if (supplierCount > 0) parts.push(`${supplierCount} relay(s)`);
+      if (modelCount > 0) parts.push(`${modelCount} model(s)`);
+      return `Hidden ${parts.join(" and ")} incompatible with ${protocolLabel}`;
+    },
+    pickerNoCompatibleModels:
+      "No compatible enabled models for the current protocol. Check relay protocols or model defaults.",
+    customAliasWireLockedHint: (wire: string) =>
+      `Locked to the active shared wire protocol (${wire}). Switch it in the header to use another protocol.`,
     tabProxy: "Forwarding",
     tabSync: "Gist Sync",
     tabGeneral: "General & Updates",

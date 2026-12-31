@@ -34,8 +34,10 @@ import {
   defaultAlias,
   effectiveKey,
   expandSlotRoutes,
+  isModelCompatibleWithSlot,
   maskToken,
   resolveAntigravityWireProtocol,
+  supplierCompatibleProtocols,
   validateAlias,
 } from "./types";
 
@@ -1099,6 +1101,38 @@ export async function mockInvoke<T>(
       const env = envKey(payload.env as string);
       const input = payload.input as AgentConfigInput;
       const setDefault = Boolean(payload.setDefault);
+      const supplier = supplierOf(config, input.supplier_id);
+      if (agent === "antigravity" || agent === "agy") {
+        const wire = resolveAntigravityWireProtocol(config, env);
+        const existingSlot = config.agents[agent]?.[env];
+        const partnerSlot =
+          config.agents[agent === "antigravity" ? "agy" : "antigravity"]?.[env];
+        const hasActiveWire = Boolean(
+          existingSlot?.antigravity_wire_protocol ||
+            partnerSlot?.antigravity_wire_protocol ||
+            existingSlot?.bindings.some((b) => b.enabled) ||
+            existingSlot?.supplier_bindings?.some((sb) => sb.enabled),
+        );
+        if (hasActiveWire && input.protocol !== wire) {
+          const label = wire === "genai" ? "Google GenAI" : "OpenAI Chat";
+          throw new Error(
+            `当前共享线协议为 ${label}，不支持绑定 ${input.protocol} 协议；请先切换共享线协议`,
+          );
+        }
+      }
+      const modelMeta = supplier.models.find(
+        (m) => m.model.trim() === input.model.trim(),
+      );
+      if (
+        modelMeta?.default_protocol &&
+        !supplierCompatibleProtocols(config, agent, env, supplier).includes(
+          modelMeta.default_protocol,
+        )
+      ) {
+        throw new Error(
+          `模型「${input.model.trim()}」已指定默认协议 ${modelMeta.default_protocol}，与当前槽位有效协议不兼容`,
+        );
+      }
       const slot = config.agents[agent]?.[env] ?? {
         connected: false,
         bindings: [],
@@ -1291,9 +1325,31 @@ export async function mockInvoke<T>(
       const model = String(payload.model ?? "").trim();
       const enabled = Boolean(payload.enabled);
       const supplier = supplierOf(config, supplierId);
-      const caps = CAPABILITIES[agent];
-      const proto = caps.protocols.find((p) => supplier.protocols.includes(p));
-      if (!proto) throw new Error("中转站协议不兼容");
+      const modelMeta = supplier.models.find((m) => m.model.trim() === model);
+      let proto: Protocol | undefined;
+      if (enabled) {
+        const compat = supplierCompatibleProtocols(config, agent, env, supplier);
+        if (compat.length === 0) {
+          if (agent === "antigravity" || agent === "agy") {
+            const wire = resolveAntigravityWireProtocol(config, env);
+            const label = wire === "genai" ? "Google GenAI" : "OpenAI Chat";
+            throw new Error(
+              `当前共享线协议为 ${label}，该中转站协议不兼容；请先切换共享线协议`,
+            );
+          }
+          throw new Error("中转站协议不兼容");
+        }
+        if (
+          modelMeta?.default_protocol &&
+          !compat.includes(modelMeta.default_protocol)
+        ) {
+          throw new Error(
+            `模型「${model}」已指定默认协议 ${modelMeta.default_protocol}，与当前槽位有效协议不兼容`,
+          );
+        }
+        proto = modelMeta?.default_protocol ?? compat[0];
+      }
+      const isSharedWire = agent === "antigravity" || agent === "agy";
       const slot = config.agents[agent]?.[env] ?? {
         connected: false,
         bindings: [],
@@ -1312,14 +1368,16 @@ export async function mockInvoke<T>(
           (!b.alias.trim() || b.alias.trim() === defAlias)
         ) {
           b.enabled = enabled;
+          if (proto && isSharedWire && b.protocol !== proto) b.protocol = proto;
           matchedSingle = true;
         }
       }
 
       const sbList = slot.supplier_bindings ?? [];
       const sb = sbList.find((item) => item.supplier_id === supplierId);
-      if (enabled) {
+      if (enabled && proto) {
         if (sb) {
+          if (isSharedWire && sb.protocol !== proto) sb.protocol = proto;
           if (!sb.enabled) {
             sb.enabled = true;
             sb.excluded_models = eligible.filter((m) => m !== model);
@@ -1373,35 +1431,81 @@ export async function mockInvoke<T>(
       const supplierId = String(payload.supplierId ?? "");
       const enabled = Boolean(payload.enabled);
       const supplier = supplierOf(config, supplierId);
-      const caps = CAPABILITIES[agent];
-      const proto = caps.protocols.find((p) => supplier.protocols.includes(p));
-      if (!proto) throw new Error("中转站协议不兼容");
+      const isSharedWire = agent === "antigravity" || agent === "agy";
       const slot = config.agents[agent]?.[env] ?? {
         connected: false,
         bindings: [],
         supplier_bindings: [],
       };
-      for (const b of slot.bindings) {
-        if (b.supplier_id === supplierId) {
-          const defAlias = defaultAlias(supplier, b.model.trim());
-          if (!b.alias.trim() || b.alias.trim() === defAlias) {
-            b.enabled = enabled;
+      const sbList = slot.supplier_bindings ?? [];
+      if (!enabled) {
+        for (const b of slot.bindings) {
+          if (b.supplier_id === supplierId) {
+            const defAlias = defaultAlias(supplier, b.model.trim());
+            if (!b.alias.trim() || b.alias.trim() === defAlias) {
+              b.enabled = false;
+            }
           }
         }
-      }
-      const sbList = slot.supplier_bindings ?? [];
-      const sb = sbList.find((item) => item.supplier_id === supplierId);
-      if (sb) {
-        sb.enabled = enabled;
-        sb.excluded_models = [];
-      } else if (enabled) {
-        sbList.push({
-          id: `sb-${id().slice(0, 8)}`,
-          supplier_id: supplierId,
-          protocol: proto,
-          enabled: true,
-          excluded_models: [],
-        });
+        const sb = sbList.find((item) => item.supplier_id === supplierId);
+        if (sb) {
+          sb.enabled = false;
+          sb.excluded_models = [];
+        }
+      } else {
+        const compat = supplierCompatibleProtocols(config, agent, env, supplier);
+        if (compat.length === 0) {
+          if (isSharedWire) {
+            const wire = resolveAntigravityWireProtocol(config, env);
+            const label = wire === "genai" ? "Google GenAI" : "OpenAI Chat";
+            throw new Error(
+              `当前共享线协议为 ${label}，该中转站协议不兼容；请先切换共享线协议`,
+            );
+          }
+          throw new Error("中转站协议不兼容");
+        }
+        const proto = compat[0];
+        const enabledModels = supplier.models.filter(
+          (m) => m.enabled !== false && m.model.trim(),
+        );
+        const incompatible = enabledModels
+          .filter(
+            (m) => !isModelCompatibleWithSlot(config, agent, env, supplier, m),
+          )
+          .map((m) => m.model.trim());
+        if (
+          enabledModels.length > 0 &&
+          incompatible.length === enabledModels.length
+        ) {
+          throw new Error("该中转站下没有与当前协议兼容的已启用模型");
+        }
+        for (const b of slot.bindings) {
+          if (b.supplier_id === supplierId) {
+            const name = b.model.trim();
+            const defAlias = defaultAlias(supplier, name);
+            if (
+              (!b.alias.trim() || b.alias.trim() === defAlias) &&
+              !incompatible.includes(name)
+            ) {
+              b.enabled = true;
+              if (isSharedWire && b.protocol !== proto) b.protocol = proto;
+            }
+          }
+        }
+        const sb = sbList.find((item) => item.supplier_id === supplierId);
+        if (sb) {
+          if (isSharedWire && sb.protocol !== proto) sb.protocol = proto;
+          sb.enabled = true;
+          sb.excluded_models = incompatible;
+        } else {
+          sbList.push({
+            id: `sb-${id().slice(0, 8)}`,
+            supplier_id: supplierId,
+            protocol: proto,
+            enabled: true,
+            excluded_models: incompatible,
+          });
+        }
       }
       slot.supplier_bindings = sbList;
       config.agents[agent] = { ...config.agents[agent], [env]: slot };
@@ -1420,38 +1524,13 @@ export async function mockInvoke<T>(
       const agent = agentKey(payload.agent as string);
       const env = envKey(payload.env as string);
       const enabled = Boolean(payload.enabled);
-      const caps = CAPABILITIES[agent];
+      const isSharedWire = agent === "antigravity" || agent === "agy";
       const slot = config.agents[agent]?.[env] ?? {
         connected: false,
         bindings: [],
         supplier_bindings: [],
       };
       const sbList = slot.supplier_bindings ?? [];
-      for (const supplier of config.suppliers) {
-        const proto = caps.protocols.find((p) => supplier.protocols.includes(p));
-        if (!proto || !supplier.models.some((m) => m.enabled !== false)) continue;
-        for (const b of slot.bindings) {
-          if (b.supplier_id === supplier.id) {
-            const defAlias = defaultAlias(supplier, b.model.trim());
-            if (!b.alias.trim() || b.alias.trim() === defAlias) {
-              b.enabled = enabled;
-            }
-          }
-        }
-        const sb = sbList.find((item) => item.supplier_id === supplier.id);
-        if (sb) {
-          sb.enabled = enabled;
-          sb.excluded_models = [];
-        } else if (enabled) {
-          sbList.push({
-            id: `sb-${id().slice(0, 8)}`,
-            supplier_id: supplier.id,
-            protocol: proto,
-            enabled: true,
-            excluded_models: [],
-          });
-        }
-      }
       if (!enabled) {
         for (const sb of sbList) {
           sb.enabled = false;
@@ -1459,6 +1538,53 @@ export async function mockInvoke<T>(
         }
         for (const b of slot.bindings) {
           b.enabled = false;
+        }
+      } else {
+        for (const supplier of config.suppliers) {
+          const compat = supplierCompatibleProtocols(config, agent, env, supplier);
+          if (compat.length === 0) continue;
+          const enabledModels = supplier.models.filter(
+            (m) => m.enabled !== false && m.model.trim(),
+          );
+          const incompatible = enabledModels
+            .filter(
+              (m) => !isModelCompatibleWithSlot(config, agent, env, supplier, m),
+            )
+            .map((m) => m.model.trim());
+          if (
+            enabledModels.length === 0 ||
+            incompatible.length === enabledModels.length
+          ) {
+            continue;
+          }
+          const proto = compat[0];
+          for (const b of slot.bindings) {
+            if (b.supplier_id === supplier.id) {
+              const name = b.model.trim();
+              const defAlias = defaultAlias(supplier, name);
+              if (
+                (!b.alias.trim() || b.alias.trim() === defAlias) &&
+                !incompatible.includes(name)
+              ) {
+                b.enabled = true;
+                if (isSharedWire && b.protocol !== proto) b.protocol = proto;
+              }
+            }
+          }
+          const sb = sbList.find((item) => item.supplier_id === supplier.id);
+          if (sb) {
+            if (isSharedWire && sb.protocol !== proto) sb.protocol = proto;
+            sb.enabled = true;
+            sb.excluded_models = incompatible;
+          } else {
+            sbList.push({
+              id: `sb-${id().slice(0, 8)}`,
+              supplier_id: supplier.id,
+              protocol: proto,
+              enabled: true,
+              excluded_models: incompatible,
+            });
+          }
         }
       }
       slot.supplier_bindings = sbList;
@@ -1494,8 +1620,15 @@ export async function mockInvoke<T>(
       const effectiveProto =
         input.protocol ??
         currentExpanded?.protocol ??
-        caps.protocols.find((p) => supplier.protocols.includes(p)) ??
+        supplierCompatibleProtocols(config, agent, env, supplier)[0] ??
         caps.protocols[0];
+      if (
+        !supplierCompatibleProtocols(config, agent, env, supplier).includes(
+          effectiveProto,
+        )
+      ) {
+        throw new Error(`协议 ${effectiveProto} 与当前槽位或中转站不兼容`);
+      }
       const finalAlias = input.alias?.trim()
         ? input.alias.trim()
         : defAlias;

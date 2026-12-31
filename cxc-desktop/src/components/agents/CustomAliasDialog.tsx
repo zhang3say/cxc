@@ -34,6 +34,7 @@ interface CustomAliasDialogProps {
   open: boolean;
   agent: AgentKind;
   env: Env;
+  lockedProtocol?: Protocol;
   suppliers: Supplier[];
   existingAliases: string[];
   t: Messages;
@@ -47,6 +48,7 @@ export function CustomAliasDialog({
   open,
   agent,
   env,
+  lockedProtocol,
   suppliers,
   existingAliases,
   t,
@@ -56,7 +58,9 @@ export function CustomAliasDialog({
   onRefreshModels,
 }: CustomAliasDialogProps) {
   const caps = CAPABILITIES[agent];
-  const [protocol, setProtocol] = useState<Protocol>(caps.protocols[0]);
+  const [protocol, setProtocol] = useState<Protocol>(
+    lockedProtocol ?? caps.protocols[0],
+  );
   const [supplierId, setSupplierId] = useState("");
   const [model, setModel] = useState("");
   const [alias, setAlias] = useState("");
@@ -65,34 +69,62 @@ export function CustomAliasDialog({
   const [error, setError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
 
+  const effectiveProtocol = lockedProtocol ?? protocol;
   const compatibleSuppliers = useMemo(
-    () => suppliers.filter((s) => s.protocols.includes(protocol)),
-    [suppliers, protocol],
+    () => suppliers.filter((s) => s.protocols.includes(effectiveProtocol)),
+    [suppliers, effectiveProtocol],
   );
   const activeSupplier = suppliers.find((s) => s.id === supplierId);
+  const compatibleModels = useMemo(
+    () =>
+      (activeSupplier?.models ?? []).filter(
+        (m) => !m.default_protocol || m.default_protocol === effectiveProtocol,
+      ),
+    [activeSupplier, effectiveProtocol],
+  );
+
+  const pickFirstCompatibleModel = (
+    sup: Supplier | undefined,
+    proto: Protocol,
+  ) => {
+    if (!sup) return "";
+    const compat = sup.models.filter(
+      (m) => !m.default_protocol || m.default_protocol === proto,
+    );
+    return (
+      compat.find((m) => m.enabled !== false)?.model ?? compat[0]?.model ?? ""
+    );
+  };
 
   useEffect(() => {
     if (!open) return;
-    const defaultProto = caps.protocols[0];
-    const firstSup =
-      suppliers.find((s) => s.protocols.includes(defaultProto)) ??
-      suppliers.find((s) => caps.protocols.some((p) => s.protocols.includes(p)));
-    const resolvedProto =
-      firstSup && firstSup.protocols.includes(defaultProto)
-        ? defaultProto
-        : (caps.protocols.find((p) => firstSup?.protocols.includes(p)) ??
-          defaultProto);
-    const firstModel =
-      firstSup?.models.find((m) => m.enabled !== false)?.model ??
-      firstSup?.models[0]?.model ??
-      "";
-    setProtocol(resolvedProto);
-    setSupplierId(firstSup?.id ?? "");
-    setModel(firstModel);
+    if (lockedProtocol) {
+      const firstSup = suppliers.find((s) =>
+        s.protocols.includes(lockedProtocol),
+      );
+      setProtocol(lockedProtocol);
+      setSupplierId(firstSup?.id ?? "");
+      setModel(pickFirstCompatibleModel(firstSup, lockedProtocol));
+    } else {
+      const defaultProto = caps.protocols[0];
+      const firstSup =
+        suppliers.find((s) => s.protocols.includes(defaultProto)) ??
+        suppliers.find((s) =>
+          caps.protocols.some((p) => s.protocols.includes(p)),
+        );
+      const resolvedProto =
+        firstSup && firstSup.protocols.includes(defaultProto)
+          ? defaultProto
+          : (caps.protocols.find((p) => firstSup?.protocols.includes(p)) ??
+            defaultProto);
+      setProtocol(resolvedProto);
+      setSupplierId(firstSup?.id ?? "");
+      setModel(pickFirstCompatibleModel(firstSup, resolvedProto));
+    }
     setAlias("");
     setRefreshError(null);
     setError(null);
-  }, [open, agent, env, suppliers, caps.protocols]);
+  }, [open, agent, env, lockedProtocol, suppliers, caps.protocols]);
 
   const handleProtocolChange = (next: Protocol) => {
     setProtocol(next);
@@ -100,22 +132,14 @@ export function CustomAliasDialog({
       suppliers.find((s) => s.id === supplierId && s.protocols.includes(next)) ??
       suppliers.find((s) => s.protocols.includes(next));
     setSupplierId(matched?.id ?? "");
-    setModel(
-      matched?.models.find((m) => m.enabled !== false)?.model ??
-        matched?.models[0]?.model ??
-        "",
-    );
+    setModel(pickFirstCompatibleModel(matched, next));
     setError(null);
   };
 
   const handleSupplierChange = (nextId: string) => {
     setSupplierId(nextId);
     const matched = suppliers.find((s) => s.id === nextId);
-    setModel(
-      matched?.models.find((m) => m.enabled !== false)?.model ??
-        matched?.models[0]?.model ??
-        "",
-    );
+    setModel(pickFirstCompatibleModel(matched, effectiveProtocol));
     setError(null);
   };
 
@@ -144,7 +168,7 @@ export function CustomAliasDialog({
     await onSubmit(
       {
         supplier_id: supplierId,
-        protocol,
+        protocol: effectiveProtocol,
         model: model.trim(),
         alias: trimmedAlias,
         enabled: true,
@@ -169,7 +193,15 @@ export function CustomAliasDialog({
         </DialogHeader>
 
         <div className="space-y-3.5 px-5 py-4">
-          {caps.protocols.length > 1 ? (
+          {lockedProtocol ? (
+            <p className="rounded-md bg-accent/60 px-3 py-2 text-xs text-muted-foreground">
+              {t.customAliasWireLockedHint(
+                lockedProtocol === "genai"
+                  ? t.antigravityWireGenai
+                  : t.antigravityWireOpenai,
+              )}
+            </p>
+          ) : caps.protocols.length > 1 ? (
             <div className="space-y-1.5">
               <Label>{t.protocols}</Label>
               <CxcSelect
@@ -200,7 +232,7 @@ export function CustomAliasDialog({
             <Label>{t.model}</Label>
             <ModelPicker
               value={model}
-              models={activeSupplier?.models ?? []}
+              models={compatibleModels}
               placeholder={t.manualModel}
               disabled={saving || !supplierId}
               refreshing={refreshing}

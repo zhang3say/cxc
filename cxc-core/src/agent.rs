@@ -785,6 +785,19 @@ pub enum AgentError {
         wire: &'static str,
         mismatched: usize,
     },
+    #[error("当前共享线协议为 {wire}，不支持绑定 {protocol} 协议；请先切换共享线协议")]
+    WireProtocolMismatch {
+        wire: &'static str,
+        protocol: &'static str,
+    },
+    #[error(
+        "模型「{model}」已指定默认协议 {model_protocol}，与当前槽位有效协议（{expected}）不兼容"
+    )]
+    ModelProtocolIncompatible {
+        model: String,
+        model_protocol: &'static str,
+        expected: String,
+    },
     #[error("该绑定已禁用，无法设为默认模型")]
     DisabledBinding,
     #[error("该 Agent 已绑定中转站：{0}")]
@@ -922,7 +935,7 @@ pub fn build_binding(
     kind: AgentKind,
     input: AgentConfigInput,
 ) -> Result<AgentConfig, AgentError> {
-    let mut config = normalize_config(cfg, kind, input)?;
+    let mut config = normalize_config(cfg, kind, None, input)?;
     config.id = new_id();
     Ok(config)
 }
@@ -937,7 +950,8 @@ pub fn add_binding(
     set_default: bool,
 ) -> Result<AgentConfig, AgentError> {
     let explicit_alias = input.alias.as_deref().is_some_and(|a| !a.trim().is_empty());
-    let mut binding = build_binding(cfg, kind, input)?;
+    let mut binding = normalize_config(cfg, kind, Some(env), input)?;
+    binding.id = new_id();
     let existing: Vec<String> = cfg
         .agent(kind)
         .get(env)
@@ -973,7 +987,7 @@ pub fn edit_binding(
     input: AgentConfigInput,
 ) -> Result<AgentConfig, AgentError> {
     let explicit_alias = input.alias.as_deref().is_some_and(|a| !a.trim().is_empty());
-    let mut updated = normalize_config(cfg, kind, input)?;
+    let mut updated = normalize_config(cfg, kind, Some(env), input)?;
     updated.id = id.to_string();
 
     let existing_others: Vec<String> = cfg
@@ -1083,7 +1097,7 @@ pub fn add_supplier_binding(
     env: Env,
     input: SupplierBindingInput,
 ) -> Result<SupplierBinding, AgentError> {
-    let mut binding = normalize_supplier_binding(cfg, kind, input)?;
+    let mut binding = normalize_supplier_binding(cfg, kind, env, input)?;
     binding.id = new_id();
     let duplicate_name = cfg.agent(kind).get(env).is_some_and(|slot| {
         slot.supplier_bindings
@@ -1110,7 +1124,7 @@ pub fn edit_supplier_binding(
     id: &str,
     input: SupplierBindingInput,
 ) -> Result<SupplierBinding, AgentError> {
-    let mut updated = normalize_supplier_binding(cfg, kind, input)?;
+    let mut updated = normalize_supplier_binding(cfg, kind, env, input)?;
     updated.id = id.to_string();
 
     let slot = cfg.agent(kind).get(env).ok_or(AgentError::NotConfigured)?;
@@ -1227,11 +1241,111 @@ fn eligible_supplier_models(supplier: &Supplier) -> Vec<String> {
         .collect()
 }
 
+fn protocol_display(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::ChatCompletions => "OpenAI Chat",
+        Protocol::Responses => "OpenAI Responses",
+        Protocol::Messages => "Anthropic Messages",
+        Protocol::Genai => "Google GenAI",
+    }
+}
+
 fn wire_protocol_display(protocol: Protocol) -> &'static str {
     match protocol {
         Protocol::Genai => "Google GenAI",
         _ => "OpenAI Chat",
     }
+}
+
+fn has_explicit_or_active_antigravity_wire(cfg: &Config, env: Env) -> bool {
+    for kind in [AgentKind::Antigravity, AgentKind::Agy] {
+        if let Some(slot) = cfg.agent(kind).get(env) {
+            if slot.antigravity_wire_protocol.is_some()
+                || slot.bindings.iter().any(|b| b.enabled)
+                || slot.supplier_bindings.iter().any(|sb| sb.enabled)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 槽位当前有效协议列表：Antigravity / `agy` 仅认当前共享线协议，其余 Agent 认自身能力集。
+pub fn effective_slot_protocols(cfg: &Config, kind: AgentKind, env: Env) -> Vec<Protocol> {
+    if matches!(kind, AgentKind::Antigravity | AgentKind::Agy) {
+        vec![crate::proxy::route_table::resolve_antigravity_wire_protocol(cfg, env)]
+    } else {
+        kind.capabilities().protocols.to_vec()
+    }
+}
+
+/// 中转站与槽位有效协议的交集（若包含首选协议则排首位）。
+pub fn supplier_compatible_protocols(
+    cfg: &Config,
+    kind: AgentKind,
+    env: Env,
+    supplier: &Supplier,
+) -> Vec<Protocol> {
+    let allowed = effective_slot_protocols(cfg, kind, env);
+    let mut compat: Vec<Protocol> = allowed
+        .into_iter()
+        .filter(|p| supplier.protocols.contains(p))
+        .collect();
+    let preferred = kind.preferred_protocol();
+    if let Some(pos) = compat.iter().position(|p| *p == preferred) {
+        compat.swap(0, pos);
+    }
+    compat
+}
+
+fn expected_protocols_label(allowed: &[Protocol]) -> String {
+    allowed
+        .iter()
+        .map(|p| protocol_display(*p))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+fn resolve_model_binding_protocol(
+    cfg: &Config,
+    kind: AgentKind,
+    env: Env,
+    supplier: &Supplier,
+    model_name: &str,
+) -> Result<Protocol, AgentError> {
+    let allowed = effective_slot_protocols(cfg, kind, env);
+    let compat = supplier_compatible_protocols(cfg, kind, env, supplier);
+    if compat.is_empty() {
+        if matches!(kind, AgentKind::Antigravity | AgentKind::Agy) {
+            let wire = crate::proxy::route_table::resolve_antigravity_wire_protocol(cfg, env);
+            let supplier_proto = supplier
+                .protocols
+                .first()
+                .map(|p| protocol_display(*p))
+                .unwrap_or("未配置");
+            return Err(AgentError::WireProtocolMismatch {
+                wire: wire_protocol_display(wire),
+                protocol: supplier_proto,
+            });
+        }
+        return Err(AgentError::UnsupportedProtocol {
+            agent: kind.display_name(),
+            protocol: kind.preferred_protocol().as_str(),
+        });
+    }
+    let model_meta = supplier.models.iter().find(|m| m.model.trim() == model_name);
+    if let Some(dp) = model_meta.and_then(|m| m.default_protocol) {
+        if compat.contains(&dp) {
+            return Ok(dp);
+        }
+        return Err(AgentError::ModelProtocolIncompatible {
+            model: model_name.to_string(),
+            model_protocol: protocol_display(dp),
+            expected: expected_protocols_label(&allowed),
+        });
+    }
+    Ok(compat[0])
 }
 
 fn mismatched_wire_routes(cfg: &Config, kind: AgentKind, env: Env) -> Option<(&'static str, usize)> {
@@ -1256,8 +1370,8 @@ fn empty_routes_error(cfg: &Config, kind: AgentKind, env: Env) -> AgentError {
 
 /// 原子切换某个中转站下的单个模型在指定 Agent 槽位中的启用状态。
 /// - 复用 `SupplierBinding.excluded_models` 与已有默认别名 `AgentConfig`，不破坏 v6 Schema。
-/// - 开启单个模型时，若尚无整站绑定（且无对应默认别名单模型绑定），自动创建整站绑定并仅暴露该模型。
-/// - 关闭单个模型时，若对应整站已无任何可见模型，自动将整站绑定设为禁用并清空 `excluded_models`。
+/// - 启用时严格校验当前槽位有效协议（含 Antigravity / `agy` 共享线协议）与模型显式 `default_protocol`。
+/// - 关闭时不因协议拦截，确保用户可随时清理历史不匹配绑定。
 pub fn toggle_agent_model(
     cfg: &mut Config,
     kind: AgentKind,
@@ -1274,12 +1388,13 @@ pub fn toggle_agent_model(
         .supplier(supplier_id)
         .ok_or_else(|| AgentError::SupplierNotFound(supplier_id.to_string()))?
         .clone();
-    let proto = preferred_compatible_protocol(cfg, kind, env, &supplier).ok_or_else(|| {
-        AgentError::UnsupportedProtocol {
-            agent: kind.display_name(),
-            protocol: kind.preferred_protocol().as_str(),
-        }
-    })?;
+    let proto = if enabled {
+        Some(resolve_model_binding_protocol(
+            cfg, kind, env, &supplier, model,
+        )?)
+    } else {
+        None
+    };
     let default_model_alias = default_alias(&supplier, model);
     let eligible = eligible_supplier_models(&supplier);
 
@@ -1292,21 +1407,25 @@ pub fn toggle_agent_model(
             && (binding.alias.trim().is_empty() || binding.alias.trim() == default_model_alias)
         {
             binding.enabled = enabled;
-            if enabled && is_shared_wire && binding.protocol != proto {
-                binding.protocol = proto;
+            if let Some(p) = proto
+                && is_shared_wire
+                && binding.protocol != p
+            {
+                binding.protocol = p;
             }
             matched_default_single = true;
         }
     }
 
     if enabled {
+        let p = proto.expect("enabled == true always resolves protocol");
         if let Some(sb) = slot
             .supplier_bindings
             .iter_mut()
             .find(|sb| sb.supplier_id == supplier_id)
         {
-            if is_shared_wire && sb.protocol != proto {
-                sb.protocol = proto;
+            if is_shared_wire && sb.protocol != p {
+                sb.protocol = p;
             }
             if !sb.enabled {
                 sb.enabled = true;
@@ -1326,7 +1445,7 @@ pub fn toggle_agent_model(
                 id: new_id(),
                 supplier_id: supplier_id.to_string(),
                 key_id: None,
-                protocol: proto,
+                protocol: p,
                 enabled: true,
                 reasoning_effort: None,
                 plan_reasoning_effort: None,
@@ -1362,7 +1481,9 @@ pub fn toggle_agent_model(
     Ok(())
 }
 
-/// 一键启用或禁用某个中转站下全部模型在指定 Agent 槽位中的可见性。
+/// 一键启用或禁用某个中转站下全部兼容模型在指定 Agent 槽位中的可见性。
+/// - 启用时校验中转站兼容当前槽位有效协议，并自动排除显式 `default_protocol` 不兼容的模型。
+/// - 关闭时不因协议拦截，确保可清理历史不匹配绑定。
 pub fn set_agent_supplier_models(
     cfg: &mut Config,
     kind: AgentKind,
@@ -1374,21 +1495,95 @@ pub fn set_agent_supplier_models(
         .supplier(supplier_id)
         .ok_or_else(|| AgentError::SupplierNotFound(supplier_id.to_string()))?
         .clone();
-    let proto = preferred_compatible_protocol(cfg, kind, env, &supplier).ok_or_else(|| {
-        AgentError::UnsupportedProtocol {
+
+    if !enabled {
+        let slot = cfg.agent_mut(kind).slot_mut(env);
+        for binding in &mut slot.bindings {
+            if binding.supplier_id == supplier_id {
+                let def_alias = default_alias(&supplier, binding.model.trim());
+                if binding.alias.trim().is_empty() || binding.alias.trim() == def_alias {
+                    binding.enabled = false;
+                }
+            }
+        }
+        if let Some(sb) = slot
+            .supplier_bindings
+            .iter_mut()
+            .find(|sb| sb.supplier_id == supplier_id)
+        {
+            sb.enabled = false;
+            sb.excluded_models.clear();
+        }
+        reconcile_slot_default(cfg, kind, env);
+        return Ok(());
+    }
+
+    let allowed = effective_slot_protocols(cfg, kind, env);
+    let compat = supplier_compatible_protocols(cfg, kind, env, &supplier);
+    if compat.is_empty() {
+        if matches!(kind, AgentKind::Antigravity | AgentKind::Agy) {
+            let wire = crate::proxy::route_table::resolve_antigravity_wire_protocol(cfg, env);
+            let supplier_proto = supplier
+                .protocols
+                .first()
+                .map(|p| protocol_display(*p))
+                .unwrap_or("未配置");
+            return Err(AgentError::WireProtocolMismatch {
+                wire: wire_protocol_display(wire),
+                protocol: supplier_proto,
+            });
+        }
+        return Err(AgentError::UnsupportedProtocol {
             agent: kind.display_name(),
             protocol: kind.preferred_protocol().as_str(),
+        });
+    }
+    let proto = compat[0];
+
+    let mut compatible_models: Vec<String> = Vec::new();
+    let mut incompatible_models: Vec<String> = Vec::new();
+    let mut first_incompatible: Option<(String, Protocol)> = None;
+    for model_meta in &supplier.models {
+        if !model_meta.enabled {
+            continue;
         }
-    })?;
+        let name = model_meta.model.trim();
+        if name.is_empty() {
+            continue;
+        }
+        match model_meta.default_protocol {
+            Some(dp) if !compat.contains(&dp) => {
+                if first_incompatible.is_none() {
+                    first_incompatible = Some((name.to_string(), dp));
+                }
+                incompatible_models.push(name.to_string());
+            }
+            _ => compatible_models.push(name.to_string()),
+        }
+    }
+
+    if compatible_models.is_empty()
+        && let Some((model_name, dp)) = first_incompatible
+    {
+        return Err(AgentError::ModelProtocolIncompatible {
+            model: model_name,
+            model_protocol: protocol_display(dp),
+            expected: expected_protocols_label(&allowed),
+        });
+    }
 
     let is_shared_wire = matches!(kind, AgentKind::Antigravity | AgentKind::Agy);
     let slot = cfg.agent_mut(kind).slot_mut(env);
     for binding in &mut slot.bindings {
         if binding.supplier_id == supplier_id {
-            let def_alias = default_alias(&supplier, binding.model.trim());
+            let model_name = binding.model.trim();
+            let def_alias = default_alias(&supplier, model_name);
             if binding.alias.trim().is_empty() || binding.alias.trim() == def_alias {
-                binding.enabled = enabled;
-                if enabled && is_shared_wire && binding.protocol != proto {
+                if incompatible_models.iter().any(|m| m == model_name) {
+                    continue;
+                }
+                binding.enabled = true;
+                if is_shared_wire && binding.protocol != proto {
                     binding.protocol = proto;
                 }
             }
@@ -1400,12 +1595,12 @@ pub fn set_agent_supplier_models(
         .iter_mut()
         .find(|sb| sb.supplier_id == supplier_id)
     {
-        if enabled && is_shared_wire && sb.protocol != proto {
+        if is_shared_wire && sb.protocol != proto {
             sb.protocol = proto;
         }
-        sb.enabled = enabled;
-        sb.excluded_models.clear();
-    } else if enabled {
+        sb.enabled = true;
+        sb.excluded_models = incompatible_models;
+    } else {
         slot.supplier_bindings.push(SupplierBinding {
             id: new_id(),
             supplier_id: supplier_id.to_string(),
@@ -1421,7 +1616,7 @@ pub fn set_agent_supplier_models(
             claude_auth_mode: None,
             claude_behaves_as: None,
             grok_web_search: None,
-            excluded_models: Vec::new(),
+            excluded_models: incompatible_models,
         });
     }
 
@@ -1429,35 +1624,44 @@ pub fn set_agent_supplier_models(
     Ok(())
 }
 
-/// 批量启用或隐藏指定 Agent 槽位下所有协议兼容中转站的全部模型。
+/// 批量启用或隐藏指定 Agent 槽位下所有协议兼容中转站的全部兼容模型。
 pub fn set_agent_all_models(
     cfg: &mut Config,
     kind: AgentKind,
     env: Env,
     enabled: bool,
 ) -> Result<(), AgentError> {
+    if !enabled {
+        if let Some(slot) = cfg.agent_mut(kind).get_mut(env) {
+            for sb in &mut slot.supplier_bindings {
+                sb.enabled = false;
+                sb.excluded_models.clear();
+            }
+            for binding in &mut slot.bindings {
+                binding.enabled = false;
+            }
+        }
+        reconcile_slot_default(cfg, kind, env);
+        return Ok(());
+    }
+
     let compatible_ids: Vec<String> = cfg
         .suppliers
         .iter()
         .filter(|supplier| {
-            preferred_compatible_protocol(cfg, kind, env, supplier).is_some()
-                && supplier.models.iter().any(|m| m.enabled)
+            let compat = supplier_compatible_protocols(cfg, kind, env, supplier);
+            !compat.is_empty()
+                && supplier.models.iter().any(|m| {
+                    m.enabled
+                        && !m.model.trim().is_empty()
+                        && m.default_protocol.is_none_or(|dp| compat.contains(&dp))
+                })
         })
         .map(|supplier| supplier.id.clone())
         .collect();
 
     for supplier_id in compatible_ids {
-        set_agent_supplier_models(cfg, kind, env, &supplier_id, enabled)?;
-    }
-
-    if !enabled && let Some(slot) = cfg.agent_mut(kind).get_mut(env) {
-        for sb in &mut slot.supplier_bindings {
-            sb.enabled = false;
-            sb.excluded_models.clear();
-        }
-        for binding in &mut slot.bindings {
-            binding.enabled = false;
-        }
+        set_agent_supplier_models(cfg, kind, env, &supplier_id, true)?;
     }
 
     reconcile_slot_default(cfg, kind, env);
@@ -1523,7 +1727,7 @@ pub fn upsert_route_override(
             agent: kind.display_name(),
             protocol: kind.preferred_protocol().as_str(),
         })?;
-    validate_protocol(kind, &supplier, effective_proto)?;
+    validate_slot_protocol(cfg, kind, env, &supplier, effective_proto, Some(&model))?;
 
     let cleaned_key_id = normalize_optional(input.key_id);
     if let Some(ref kid) = cleaned_key_id
@@ -1906,12 +2110,13 @@ fn reconcile_slot_default(cfg: &mut Config, kind: AgentKind, env: Env) {
 fn normalize_supplier_binding(
     cfg: &Config,
     kind: AgentKind,
+    env: Env,
     input: SupplierBindingInput,
 ) -> Result<SupplierBinding, AgentError> {
     let supplier = cfg
         .supplier(&input.supplier_id)
         .ok_or_else(|| AgentError::SupplierNotFound(input.supplier_id.clone()))?;
-    validate_protocol(kind, supplier, input.protocol)?;
+    validate_slot_protocol(cfg, kind, env, supplier, input.protocol, None)?;
     if let Some(key_id) = input.key_id.as_deref()
         && supplier.key(key_id).is_none()
     {
@@ -2143,10 +2348,7 @@ pub fn expand_slot_routes(
                 continue;
             }
 
-            let effective_proto = model_meta
-                .default_protocol
-                .filter(|p| capabilities.protocols.contains(p) && supplier.protocols.contains(p))
-                .unwrap_or(sb.protocol);
+            let effective_proto = model_meta.default_protocol.unwrap_or(sb.protocol);
             if !capabilities.protocols.contains(&effective_proto)
                 || !supplier.protocols.contains(&effective_proto)
             {
@@ -2598,12 +2800,25 @@ pub fn new_binding_id() -> String {
 fn normalize_config(
     cfg: &Config,
     kind: AgentKind,
+    env: Option<Env>,
     input: AgentConfigInput,
 ) -> Result<AgentConfig, AgentError> {
     let supplier = cfg
         .supplier(&input.supplier_id)
         .ok_or_else(|| AgentError::SupplierNotFound(input.supplier_id.clone()))?;
-    validate_protocol(kind, supplier, input.protocol)?;
+    let model_trimmed = input.model.trim();
+    if let Some(env) = env {
+        validate_slot_protocol(
+            cfg,
+            kind,
+            env,
+            supplier,
+            input.protocol,
+            (!model_trimmed.is_empty()).then_some(model_trimmed),
+        )?;
+    } else {
+        validate_protocol(kind, supplier, input.protocol)?;
+    }
     if let Some(key_id) = input.key_id.as_deref()
         && supplier.key(key_id).is_none()
     {
@@ -2721,6 +2936,51 @@ fn validate_protocol(
     }
     if !supplier.protocols.contains(&protocol) {
         return Err(AgentError::SupplierProtocolMissing(protocol.as_str()));
+    }
+    Ok(())
+}
+
+fn validate_slot_protocol(
+    cfg: &Config,
+    kind: AgentKind,
+    env: Env,
+    supplier: &Supplier,
+    protocol: Protocol,
+    model: Option<&str>,
+) -> Result<(), AgentError> {
+    validate_protocol(kind, supplier, protocol)?;
+    let has_active_wire = matches!(kind, AgentKind::Antigravity | AgentKind::Agy)
+        && has_explicit_or_active_antigravity_wire(cfg, env);
+    if has_active_wire {
+        let wire = crate::proxy::route_table::resolve_antigravity_wire_protocol(cfg, env);
+        if protocol != wire {
+            return Err(AgentError::WireProtocolMismatch {
+                wire: wire_protocol_display(wire),
+                protocol: protocol_display(protocol),
+            });
+        }
+    }
+    if let Some(model_name) = model.map(str::trim).filter(|m| !m.is_empty())
+        && let Some(dp) = supplier
+            .models
+            .iter()
+            .find(|m| m.model.trim() == model_name)
+            .and_then(|m| m.default_protocol)
+    {
+        let allowed = if matches!(kind, AgentKind::Antigravity | AgentKind::Agy)
+            && !has_active_wire
+        {
+            kind.capabilities().protocols.to_vec()
+        } else {
+            effective_slot_protocols(cfg, kind, env)
+        };
+        if !allowed.contains(&dp) || !supplier.protocols.contains(&dp) {
+            return Err(AgentError::ModelProtocolIncompatible {
+                model: model_name.to_string(),
+                model_protocol: protocol_display(dp),
+                expected: expected_protocols_label(&allowed),
+            });
+        }
     }
     Ok(())
 }
@@ -3968,5 +4228,250 @@ mod tests {
                 .unwrap()
                 .connected
         );
+    }
+
+    #[test]
+    fn toggle_agent_model_rejects_wire_and_model_protocol_mismatch_but_allows_disable() {
+        let mut cfg = test_config();
+        let chat_only = add_supplier(
+            &mut cfg,
+            SupplierInput::single_key(
+                "chat-only".to_string(),
+                "https://chat.example.com/v1".to_string(),
+                "sk-chat".to_string(),
+                None,
+                Some(vec![Protocol::ChatCompletions]),
+            ),
+        )
+        .unwrap();
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&chat_only.id).unwrap(),
+            vec!["deepseek-v4".to_string()],
+        );
+        let dual = add_supplier(
+            &mut cfg,
+            SupplierInput::single_key(
+                "dual".to_string(),
+                "https://dual.example.com/v1".to_string(),
+                "sk-dual".to_string(),
+                None,
+                Some(vec![Protocol::ChatCompletions, Protocol::Genai]),
+            ),
+        )
+        .unwrap();
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&dual.id).unwrap(),
+            vec!["chat-pinned".to_string(), "flex-model".to_string()],
+        );
+        cfg.supplier_mut(&dual.id)
+            .unwrap()
+            .models
+            .iter_mut()
+            .find(|m| m.model == "chat-pinned")
+            .unwrap()
+            .default_protocol = Some(Protocol::ChatCompletions);
+
+        // 先在 ChatCompletions 下启用 chat-only，再切换到 Genai
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            &chat_only.id,
+            "deepseek-v4",
+            true,
+        )
+        .unwrap();
+        set_antigravity_wire_protocol(&mut cfg, AgentKind::Antigravity, Env::Wsl, Protocol::Genai)
+            .unwrap();
+
+        // 不兼容中转站开启应报错
+        assert!(matches!(
+            toggle_agent_model(
+                &mut cfg,
+                AgentKind::Antigravity,
+                Env::Wsl,
+                &chat_only.id,
+                "deepseek-v4",
+                true,
+            ),
+            Err(AgentError::WireProtocolMismatch {
+                wire: "Google GenAI",
+                ..
+            })
+        ));
+        // 双协议中转站下显式指定 default_protocol = ChatCompletions 的模型应报错
+        assert!(matches!(
+            toggle_agent_model(
+                &mut cfg,
+                AgentKind::Antigravity,
+                Env::Wsl,
+                &dual.id,
+                "chat-pinned",
+                true,
+            ),
+            Err(AgentError::ModelProtocolIncompatible { .. })
+        ));
+        // 未指定 default_protocol 的模型应正常放行
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            &dual.id,
+            "flex-model",
+            true,
+        )
+        .unwrap();
+        // 关闭历史不匹配绑定不得被拦截
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            &chat_only.id,
+            "deepseek-v4",
+            false,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn set_agent_supplier_and_all_models_skip_incompatible_wire_and_model_defaults() {
+        let mut cfg = test_config();
+        let chat_only = add_supplier(
+            &mut cfg,
+            SupplierInput::single_key(
+                "chat-only".to_string(),
+                "https://chat.example.com/v1".to_string(),
+                "sk-chat".to_string(),
+                None,
+                Some(vec![Protocol::ChatCompletions]),
+            ),
+        )
+        .unwrap();
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&chat_only.id).unwrap(),
+            vec!["deepseek-v4".to_string()],
+        );
+        let dual = add_supplier(
+            &mut cfg,
+            SupplierInput::single_key(
+                "dual".to_string(),
+                "https://dual.example.com/v1".to_string(),
+                "sk-dual".to_string(),
+                None,
+                Some(vec![Protocol::ChatCompletions, Protocol::Genai]),
+            ),
+        )
+        .unwrap();
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&dual.id).unwrap(),
+            vec!["chat-pinned".to_string(), "gemini-ok".to_string()],
+        );
+        cfg.supplier_mut(&dual.id)
+            .unwrap()
+            .models
+            .iter_mut()
+            .find(|m| m.model == "chat-pinned")
+            .unwrap()
+            .default_protocol = Some(Protocol::ChatCompletions);
+
+        set_antigravity_wire_protocol(&mut cfg, AgentKind::Antigravity, Env::Wsl, Protocol::Genai)
+            .unwrap();
+
+        assert!(matches!(
+            set_agent_supplier_models(&mut cfg, AgentKind::Antigravity, Env::Wsl, &chat_only.id, true),
+            Err(AgentError::WireProtocolMismatch { .. })
+        ));
+
+        set_agent_all_models(&mut cfg, AgentKind::Antigravity, Env::Wsl, true).unwrap();
+        let routes = expand_slot_routes(&cfg, AgentKind::Antigravity, Env::Wsl, None);
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].real_model, "gemini-ok");
+    }
+
+    #[test]
+    fn add_binding_and_override_enforce_active_antigravity_wire_protocol() {
+        let mut cfg = test_config();
+        let dual = supplier(&mut cfg, vec![Protocol::ChatCompletions, Protocol::Genai]);
+        set_antigravity_wire_protocol(&mut cfg, AgentKind::Antigravity, Env::Wsl, Protocol::Genai)
+            .unwrap();
+
+        assert!(matches!(
+            add_binding(
+                &mut cfg,
+                AgentKind::Antigravity,
+                Env::Wsl,
+                input(&dual.id, Protocol::ChatCompletions, "gemini-2.5-flash"),
+                true,
+            ),
+            Err(AgentError::WireProtocolMismatch {
+                wire: "Google GenAI",
+                protocol: "OpenAI Chat",
+            })
+        ));
+        add_binding(
+            &mut cfg,
+            AgentKind::Antigravity,
+            Env::Wsl,
+            input(&dual.id, Protocol::Genai, "gemini-2.5-flash"),
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            upsert_route_override(
+                &mut cfg,
+                AgentKind::Antigravity,
+                Env::Wsl,
+                RouteOverrideInput {
+                    binding_id: None,
+                    supplier_id: dual.id.clone(),
+                    model: "gemini-2.5-flash".to_string(),
+                    protocol: Some(Protocol::ChatCompletions),
+                    alias: None,
+                    key_id: None,
+                    reasoning_effort: None,
+                    supported_reasoning_efforts: None,
+                    context_length: None,
+                    compact_ratio: None,
+                    claude_behaves_as: None,
+                },
+            ),
+            Err(AgentError::WireProtocolMismatch {
+                wire: "Google GenAI",
+                protocol: "OpenAI Chat",
+            })
+        ));
+    }
+
+    #[test]
+    fn expand_slot_routes_does_not_fallback_incompatible_model_default_protocol() {
+        let mut cfg = test_config();
+        let multi = supplier(&mut cfg, vec![Protocol::ChatCompletions, Protocol::Responses]);
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&multi.id).unwrap(),
+            vec!["chat-only-model".to_string(), "responses-model".to_string()],
+        );
+        cfg.supplier_mut(&multi.id)
+            .unwrap()
+            .models
+            .iter_mut()
+            .find(|m| m.model == "chat-only-model")
+            .unwrap()
+            .default_protocol = Some(Protocol::ChatCompletions);
+
+        add_supplier_binding(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            SupplierBindingInput {
+                supplier_id: multi.id.clone(),
+                protocol: Protocol::Responses,
+                ..SupplierBindingInput::default()
+            },
+        )
+        .unwrap();
+
+        let routes = expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None);
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].real_model, "responses-model");
     }
 }

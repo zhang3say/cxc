@@ -167,8 +167,10 @@ export function ActiveRouteRow({
     (p) => !supplier || supplier.protocols.includes(p),
   );
 
+  const isAntigravityShared = agent === "antigravity" || agent === "agy";
   const hasMultipleKeys = Boolean(supplier && supplier.keys.length > 1);
-  const hasMultipleProtos = compatibleProtocols.length > 1;
+  const hasMultipleProtos =
+    !isAntigravityShared && compatibleProtocols.length > 1;
   const isClaudeFamily = agent === "claude" || agent === "claude_desktop";
 
   const advancedParts: string[] = [t.aliasLabel.replace(/[（(].*?[）)]/g, "").trim()];
