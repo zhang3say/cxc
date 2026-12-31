@@ -573,17 +573,16 @@ export function SupplierPage({
                 <table className="w-full table-fixed border-collapse text-left">
                   <thead>
                     <tr className="border-b border-border text-xs font-medium text-subtle-foreground">
-                      <th className="w-12 py-2 pr-2 font-medium">{t.enableModel.slice(0, 2)}</th>
-                      <th className="px-2 py-2 font-medium">{t.supplierModelsColumn}</th>
+                      <th className="py-2 pr-2 font-medium">{t.supplierModelsColumn}</th>
                       <th className="w-32 px-2 py-2 font-medium">{t.status}</th>
-                      <th className="w-20 py-2 pl-2 text-right font-medium">{t.actions}</th>
+                      <th className="w-32 py-2 pl-2 text-right font-medium">{t.actions}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filteredModels.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={4}
+                          colSpan={3}
                           className="py-10 text-center text-xs text-muted-foreground"
                         >
                           {t.emptySearch}
@@ -968,15 +967,6 @@ function ModelRow({
       }`}
     >
       <td className="py-2.5 pr-2">
-        <Switch
-          size="sm"
-          checked={isEnabled}
-          onCheckedChange={() => onToggleEnabled()}
-          title={isEnabled ? t.disableModel : t.enableModel}
-          aria-label={isEnabled ? t.disableModel : t.enableModel}
-        />
-      </td>
-      <td className="px-2 py-2.5">
         <div
           className="truncate font-mono text-[13px] font-medium text-foreground"
           title={model.model}
@@ -1009,7 +999,7 @@ function ModelRow({
         ) : null}
       </td>
       <td className="py-2.5 pl-2 text-right">
-        <div className="inline-flex items-center gap-0.5">
+        <div className="inline-flex items-center gap-1">
           <Button
             variant="ghost"
             size="icon-sm"
@@ -1033,6 +1023,14 @@ function ModelRow({
               <Activity className="size-3.5" />
             )}
           </Button>
+          <Switch
+            size="sm"
+            checked={isEnabled}
+            onCheckedChange={() => onToggleEnabled()}
+            title={isEnabled ? t.disableModel : t.enableModel}
+            aria-label={isEnabled ? t.disableModel : t.enableModel}
+            className="ml-1"
+          />
         </div>
       </td>
     </tr>
