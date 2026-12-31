@@ -173,38 +173,64 @@ export function HeaderUsageBar({
             ))}
           </div>
         </TooltipTrigger>
-        <TooltipContent side="bottom" align="start" className="max-w-xs space-y-2 p-3">
-          <div className="flex items-center justify-between gap-4">
-            <span className="font-semibold">{t.usageTitle}</span>
+        <TooltipContent
+          side="bottom"
+          align="start"
+          sideOffset={8}
+          hideArrow
+          className="w-72 max-w-none rounded-lg border border-border-strong bg-popover p-3.5 text-popover-foreground shadow-lg"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-border pb-2">
+            <span className="text-xs font-semibold text-foreground">
+              {t.usageTitle}
+            </span>
             {snapshot.plan ? (
-              <span className="font-mono text-xs opacity-75">{snapshot.plan}</span>
+              <span className="font-mono text-xs text-subtle-foreground">
+                {snapshot.plan}
+              </span>
             ) : null}
           </div>
-          <div className="space-y-1.5">
+          <div className="mt-2.5 space-y-3">
             {snapshot.groups.map((group) => (
-              <div key={group.name} className="space-y-0.5">
+              <div key={group.name} className="space-y-1.5">
                 {snapshot.groups.length > 1 ? (
-                  <div className="text-xs font-medium opacity-90">{group.name}</div>
+                  <div className="text-xs font-medium text-muted-foreground">
+                    {group.name}
+                  </div>
                 ) : null}
-                {group.windows.map((win) => {
-                  const reset = formatResetTime(win.resets_at);
-                  return (
-                    <div
-                      key={`${group.name}:${win.window}`}
-                      className="flex items-center justify-between gap-4 font-mono text-xs tabular-nums"
-                    >
-                      <span className="opacity-80">
-                        {formatWindowLabel(win, t)} {t.usageRemaining}{" "}
-                        <strong>{formatPercent(win.remaining_percent)}</strong>
-                      </span>
-                      {reset ? (
-                        <span className="opacity-65">
-                          {t.usageResetAt} {reset}
+                <div className="space-y-1.5">
+                  {group.windows.map((win) => {
+                    const reset = formatResetTime(win.resets_at);
+                    return (
+                      <div
+                        key={`${group.name}:${win.window}`}
+                        className="flex items-center gap-2.5 text-xs"
+                      >
+                        <span className="w-7 shrink-0 font-mono text-muted-foreground">
+                          {formatWindowLabel(win, t)}
                         </span>
-                      ) : null}
-                    </div>
-                  );
-                })}
+                        <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+                          <span
+                            className={`block h-full rounded-full ${barFillClass(win.remaining_percent)}`}
+                            style={{
+                              width: `${Math.max(0, Math.min(100, win.remaining_percent))}%`,
+                            }}
+                          />
+                        </span>
+                        <span
+                          className={`w-9 shrink-0 text-right font-mono font-semibold tabular-nums ${percentTextClass(win.remaining_percent)}`}
+                        >
+                          {formatPercent(win.remaining_percent)}
+                        </span>
+                        {reset ? (
+                          <span className="shrink-0 whitespace-nowrap font-mono text-xs text-subtle-foreground">
+                            {reset}
+                          </span>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             ))}
           </div>

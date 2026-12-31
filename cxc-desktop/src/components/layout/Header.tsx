@@ -170,12 +170,25 @@ export function Header({
                 <span>:{port}</span>
               </button>
             </TooltipTrigger>
-            <TooltipContent side="bottom" align="end" className="max-w-xs space-y-1">
-              <p className="font-semibold">
-                {running ? t.proxyRunning : t.proxyStopped}
+            <TooltipContent
+              side="bottom"
+              align="end"
+              sideOffset={8}
+              hideArrow
+              className="w-72 max-w-none space-y-1.5 rounded-lg border border-border-strong bg-popover p-3 text-left text-popover-foreground shadow-lg"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-foreground">
+                  {running ? t.proxyRunning : t.proxyStopped}
+                </span>
+                <span className="font-mono text-xs text-subtle-foreground">
+                  :{port}
+                </span>
+              </div>
+              <p className="font-mono text-xs text-muted-foreground">{statusDetail}</p>
+              <p className="border-t border-border pt-1.5 text-xs leading-relaxed text-subtle-foreground">
+                {t.proxyScopeNote}
               </p>
-              <p className="font-mono text-xs opacity-85">{statusDetail}</p>
-              <p className="text-xs leading-relaxed opacity-80">{t.proxyScopeNote}</p>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
