@@ -566,7 +566,7 @@ export function AgentPage({
 
   if (navigation.length === 0 && undetected.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 py-20 text-center">
         <p className="text-sm font-medium text-muted-foreground">{t.noInstalledAgents}</p>
         <p className="text-xs text-muted-foreground/70">{t.noInstalledAgentsHint}</p>
       </div>
@@ -587,44 +587,44 @@ export function AgentPage({
     .join(" · ");
 
   return (
-    <div className="flex flex-col gap-5 md:flex-row md:items-start">
+    <div className="flex h-full min-h-0 w-full flex-col md:flex-row">
       <TooltipProvider delayDuration={200}>
         <nav
           aria-label={t.sectionAgents}
-          className={`shrink-0 transition-[width] duration-200 md:sticky md:top-0 ${
-            collapsed ? "md:w-16" : "md:w-64"
+          className={`flex shrink-0 flex-col border-b border-border bg-card transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none md:h-full md:border-b-0 md:border-r ${
+            collapsed ? "md:w-[60px]" : "md:w-60"
           }`}
         >
-          <div className="space-y-1 rounded-xl border border-border bg-card p-2 shadow-xs md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:overscroll-contain">
-            <div
-              className={`flex items-center px-1.5 py-1 ${
-                collapsed ? "md:justify-center" : "justify-between"
+          <div
+            className={`flex shrink-0 items-center px-3 pt-3 pb-1.5 ${
+              collapsed ? "md:justify-center md:px-2" : "justify-between"
+            }`}
+          >
+            <span
+              className={`text-xs font-semibold text-muted-foreground ${
+                collapsed ? "md:hidden" : ""
               }`}
             >
-              <span
-                className={`text-[11px] font-bold uppercase tracking-wider text-muted-foreground ${
-                  collapsed ? "md:hidden" : ""
-                }`}
-              >
-                {t.sectionAgents}
-              </span>
-              <button
-                type="button"
-                onClick={toggleCollapsed}
-                aria-label={collapsed ? t.expandAgents : t.collapseAgents}
-                aria-expanded={!collapsed}
-                aria-controls="agent-nav-items"
-                title={collapsed ? t.expandAgents : t.collapseAgents}
-                className="hidden shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 md:block"
-              >
-                {collapsed ? (
-                  <PanelLeftOpen className="size-3.5" />
-                ) : (
-                  <PanelLeftClose className="size-3.5" />
-                )}
-              </button>
-            </div>
+              {t.sectionAgents}
+            </span>
+            <button
+              type="button"
+              onClick={toggleCollapsed}
+              aria-label={collapsed ? t.expandAgents : t.collapseAgents}
+              aria-expanded={!collapsed}
+              aria-controls="agent-nav-items"
+              title={collapsed ? t.expandAgents : t.collapseAgents}
+              className="hidden shrink-0 rounded-md p-1 text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 md:block"
+            >
+              {collapsed ? (
+                <PanelLeftOpen className="size-3.5" />
+              ) : (
+                <PanelLeftClose className="size-3.5" />
+              )}
+            </button>
+          </div>
 
+          <div className="max-h-56 min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3 md:max-h-none">
             <div id="agent-nav-items" className="space-y-0.5">
               {navigation.map((item) => {
                 const selected = item.key === activeItem?.key;
@@ -636,6 +636,17 @@ export function AgentPage({
                     ? t.statusDrifted
                     : item.connected
                       ? (item.defaultAlias ?? t.statusActive)
+                      : t.statusDisconnected;
+                const dotColor = stateDotClass(
+                  item.detection?.managed_state,
+                  item.connected,
+                  item.detection?.installed,
+                );
+                const dotTitle =
+                  item.detection?.managed_state === "drifted"
+                    ? t.statusDrifted
+                    : item.connected
+                      ? t.statusActive
                       : t.statusDisconnected;
                 return (
                   <Tooltip key={item.key}>
@@ -657,23 +668,39 @@ export function AgentPage({
                         aria-label={`${itemName}, ${t.bindings} ${item.count}`}
                         aria-current={selected ? "true" : undefined}
                         aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                        className={`group relative flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                        className={`group relative flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                           collapsed
                             ? "md:flex-col md:justify-center md:gap-1 md:px-1"
                             : ""
                         } ${draggingKey === item.key ? "cursor-grabbing opacity-40" : ""} ${
                           dropTarget?.key === item.key
                             ? dropTarget.after
-                              ? "after:absolute after:inset-x-2 after:-bottom-[3px] after:z-10 after:h-[2px] after:rounded-full after:bg-primary"
-                              : "before:absolute before:inset-x-2 before:-top-[3px] before:z-10 before:h-[2px] before:rounded-full before:bg-primary"
+                              ? "after:absolute after:inset-x-2 after:-bottom-[2px] after:z-10 after:h-[2px] after:rounded-full after:bg-primary"
+                              : "before:absolute before:inset-x-2 before:-top-[2px] before:z-10 before:h-[2px] before:rounded-full before:bg-primary"
                             : ""
                         } ${
                           selected
-                            ? "border-primary/40 bg-primary/[0.08] text-foreground"
-                            : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                            ? "bg-primary/[0.09] text-foreground"
+                            : "text-muted-foreground hover:bg-muted/70 hover:text-foreground"
                         }`}
                       >
-                        <AgentMark agent={item.kind} />
+                        {selected ? (
+                          <span
+                            aria-hidden="true"
+                            className={`absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-primary ${
+                              collapsed ? "md:hidden" : ""
+                            }`}
+                          />
+                        ) : null}
+                        <span className="relative shrink-0">
+                          <AgentMark agent={item.kind} />
+                          {collapsed ? (
+                            <span
+                              className={`absolute -right-0.5 -bottom-0.5 hidden size-2 rounded-full ring-2 ring-card md:block ${dotColor}`}
+                              title={dotTitle}
+                            />
+                          ) : null}
+                        </span>
                         <span
                           className={`min-w-0 flex-1 leading-tight ${
                             collapsed ? "md:hidden" : ""
@@ -700,18 +727,10 @@ export function AgentPage({
                           </span>
                         </span>
                         <span
-                          className={`size-2 shrink-0 rounded-full ${stateDotClass(
-                            item.detection?.managed_state,
-                            item.connected,
-                            item.detection?.installed,
-                          )} ${collapsed ? "md:hidden" : ""}`}
-                          title={
-                            item.detection?.managed_state === "drifted"
-                              ? t.statusDrifted
-                              : item.connected
-                                ? t.statusActive
-                                : t.statusDisconnected
-                          }
+                          className={`size-2 shrink-0 rounded-full ${dotColor} ${
+                            collapsed ? "md:hidden" : ""
+                          }`}
+                          title={dotTitle}
                         />
                         <span
                           onPointerDown={(event) => startPointerDrag(event, item.key)}
@@ -729,14 +748,14 @@ export function AgentPage({
                           title={t.dragToReorder}
                         >
                           <GripVertical
-                            className={`size-3 text-muted-foreground/50 transition-opacity group-hover:opacity-100 ${
+                            className={`size-3 text-muted-foreground/50 transition-opacity duration-150 group-hover:opacity-100 ${
                               draggingKey === item.key ? "opacity-100" : "opacity-0"
                             }`}
                             aria-hidden="true"
                           />
                         </span>
                         {collapsed && !item.info.host ? (
-                          <span className="hidden text-[9px] font-semibold uppercase tracking-wide text-muted-foreground md:block">
+                          <span className="hidden text-[10px] font-medium text-muted-foreground md:block">
                             {ENV_SHORT(item.info.label)}
                           </span>
                         ) : null}
@@ -760,11 +779,11 @@ export function AgentPage({
             </div>
 
             {undetected.length > 0 && !collapsed ? (
-              <div className="mt-2 border-t border-border pt-2">
+              <div className="mt-2.5 border-t border-border/70 pt-2.5">
                 <button
                   type="button"
                   onClick={() => setShowUndetected((v) => !v)}
-                  className="flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] font-semibold text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                  className="flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] font-semibold text-muted-foreground transition-colors duration-150 hover:bg-muted/70 hover:text-foreground"
                 >
                   <span>
                     {t.undetectedAgents} ({undetected.length})
@@ -784,7 +803,7 @@ export function AgentPage({
                           key={item.key}
                           type="button"
                           onClick={() => onSelect(item.kind, item.info.env)}
-                          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors duration-150 ${
                             selected
                               ? "bg-muted font-semibold text-foreground"
                               : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
@@ -810,7 +829,8 @@ export function AgentPage({
         </nav>
       </TooltipProvider>
 
-      <div className="min-w-0 flex-1 space-y-3">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="mx-auto w-full max-w-[960px] space-y-3 px-6 py-5">
         <header className="border-b border-border pb-3.5">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <div className="flex min-w-0 items-center gap-2.5">
@@ -1191,6 +1211,7 @@ export function AgentPage({
               ))}
             </>
           )}
+        </div>
         </div>
       </div>
 

@@ -1014,6 +1014,8 @@ export default function App() {
     );
   };
   const content = renderContent();
+  const isFullBleedAgents =
+    section === "agents" && !loading && !loadError && config != null;
 
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground">
@@ -1033,9 +1035,13 @@ export default function App() {
         t={t}
       />
 
-      <main className="mx-auto w-full max-w-[1200px] flex-1 overflow-y-auto px-5 py-5">
-        {content}
-      </main>
+      {isFullBleedAgents ? (
+        <main className="flex min-h-0 flex-1 overflow-hidden">{content}</main>
+      ) : (
+        <main className="flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-[1200px] px-5 py-5">{content}</div>
+        </main>
+      )}
 
       <SupplierDialog
         open={supplierDialog.open}

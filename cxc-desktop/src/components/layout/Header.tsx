@@ -111,7 +111,7 @@ export function Header({
             <button
               key={key}
               onClick={() => onSection(key)}
-              className={`flex h-full items-center gap-1.5 rounded-md px-3 text-xs font-semibold transition-all ${
+              className={`flex h-full items-center gap-1.5 rounded-md px-3 text-xs font-semibold transition-colors duration-150 ${
                 section === key
                   ? "bg-card text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"
