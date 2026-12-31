@@ -40,6 +40,8 @@ const CLAUDE_BEHAVES_AS_PRESETS = [
   "claude-haiku-4-5",
 ];
 
+const CONTEXT_PRESETS = ["200k", "400k", "1m"];
+
 interface ActiveRouteRowProps {
   agent: AgentKind;
   route: ExpandedRoute;
@@ -62,6 +64,37 @@ interface ActiveRouteRowProps {
     protocol: Protocol,
     keyId?: string,
   ) => Promise<ReasoningProbeReport>;
+}
+
+function SegOption({
+  active,
+  disabled,
+  mono,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  disabled?: boolean;
+  mono?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className={`h-[22px] cursor-pointer whitespace-nowrap rounded px-2 text-xs transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${
+        mono ? "font-mono" : ""
+      } ${
+        active
+          ? "bg-primary/10 font-medium text-primary"
+          : "text-muted-foreground hover:bg-accent hover:text-foreground"
+      }`}
+    >
+      {children}
+    </button>
+  );
 }
 
 export function ActiveRouteRow({
@@ -91,21 +124,17 @@ export function ActiveRouteRow({
     text: string;
   } | null>(null);
   const [localCtx, setLocalCtx] = useState(route.context_length ?? "");
-  const [localCompact, setLocalCompact] = useState(
-    route.compact_ratio != null ? String(route.compact_ratio) : "",
+  const [compactDraft, setCompactDraft] = useState<number | null>(
+    route.compact_ratio ?? null,
   );
   const [localAlias, setLocalAlias] = useState(route.alias);
   const [aliasError, setAliasError] = useState<string | null>(null);
-  const [compactError, setCompactError] = useState<string | null>(null);
 
   useEffect(() => {
     setLocalCtx(route.context_length ?? "");
-    setLocalCompact(
-      route.compact_ratio != null ? String(route.compact_ratio) : "",
-    );
+    setCompactDraft(route.compact_ratio ?? null);
     setLocalAlias(route.alias);
     setAliasError(null);
-    setCompactError(null);
   }, [route.alias, route.context_length, route.compact_ratio]);
 
   useEffect(() => {
@@ -133,6 +162,15 @@ export function ActiveRouteRow({
   const compatibleProtocols = caps.protocols.filter(
     (p) => !supplier || supplier.protocols.includes(p),
   );
+
+  const hasMultipleKeys = Boolean(supplier && supplier.keys.length > 1);
+  const hasMultipleProtos = compatibleProtocols.length > 1;
+  const isClaudeFamily = agent === "claude" || agent === "claude_desktop";
+
+  const advancedParts: string[] = [t.aliasLabel.replace(/[（(].*?[）)]/g, "").trim()];
+  if (hasMultipleKeys) advancedParts.push(t.selectAccount);
+  if (hasMultipleProtos) advancedParts.push(t.protocols);
+  if (isClaudeFamily) advancedParts.push("behavesAs");
 
   const buildPatch = (
     patch: Partial<RouteOverrideInput> = {},
@@ -165,30 +203,18 @@ export function ActiveRouteRow({
         : route.claude_behaves_as,
   });
 
-  const commitContext = () => {
-    const trimmed = localCtx.trim();
+  const commitContext = (value?: string) => {
+    const trimmed = (value ?? localCtx).trim();
     if (trimmed === (route.context_length ?? "")) return;
     void onSaveOverride(buildPatch({ context_length: trimmed || undefined }));
   };
 
-  const commitCompact = () => {
-    const trimmed = localCompact.trim();
-    if (!trimmed) {
-      setCompactError(null);
-      if (route.compact_ratio != null) {
-        void onSaveOverride(buildPatch({ compact_ratio: undefined }));
-      }
+  const commitCompact = (value: number | null) => {
+    if (value === (route.compact_ratio ?? null)) return;
+    if (value !== null && (!Number.isInteger(value) || value < 70 || value > 100)) {
       return;
     }
-    const num = Number(trimmed);
-    if (!Number.isInteger(num) || num < 70 || num > 100) {
-      setCompactError(t.compactRange);
-      return;
-    }
-    setCompactError(null);
-    if (num !== route.compact_ratio) {
-      void onSaveOverride(buildPatch({ compact_ratio: num }));
-    }
+    void onSaveOverride(buildPatch({ compact_ratio: value ?? undefined }));
   };
 
   const commitAlias = () => {
@@ -242,29 +268,25 @@ export function ActiveRouteRow({
     }
   };
 
-  const metaParts: string[] = [
-    route.supplier_name,
-    PROTOCOL_LABELS[route.protocol],
-  ];
-
-  const hasAdvancedExtras =
-    Boolean(supplier && supplier.keys.length > 1) ||
-    compatibleProtocols.length > 1 ||
-    agent === "claude" ||
-    agent === "claude_desktop";
+  const sliderValue = compactDraft ?? 80;
+  const fillPercent = Math.round(((sliderValue - 70) / 30) * 100);
+  const sliderBg =
+    compactDraft != null
+      ? `linear-gradient(to right, var(--primary) ${fillPercent}%, var(--border-strong) ${fillPercent}%)`
+      : "var(--border-strong)";
 
   return (
     <div
       className={
         expanded
-          ? "my-1.5 -mx-3 rounded-lg border border-border-strong/80 bg-background/70"
+          ? "-mx-6 border-b border-border bg-background/75 px-6 last:border-b-0"
           : "border-b border-border last:border-b-0"
       }
     >
       <div
         className={
           expanded
-            ? "group flex items-center gap-2 px-3 py-2.5"
+            ? "group flex items-center gap-2 py-2.5"
             : "group -mx-2 flex items-center gap-2 rounded-md px-2 py-2.5 transition-colors duration-150 hover:bg-accent/45"
         }
       >
@@ -317,9 +339,9 @@ export function ActiveRouteRow({
           </div>
 
           <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-subtle-foreground">
-            <span>{metaParts[0]}</span>
+            <span>{route.supplier_name}</span>
             <span>·</span>
-            <span>{metaParts[1]}</span>
+            <span>{PROTOCOL_LABELS[route.protocol]}</span>
             {hasTest ? (
               <>
                 <span>·</span>
@@ -352,7 +374,7 @@ export function ActiveRouteRow({
           </div>
         </div>
 
-        {caps.reasoning_effort ? (
+        {caps.reasoning_effort && !expanded ? (
           <div className="shrink-0">
             <CxcSelect
               value={route.reasoning_effort ?? ""}
@@ -427,143 +449,335 @@ export function ActiveRouteRow({
       </div>
 
       {expanded ? (
-        <div className="border-t border-border/70 px-3 pt-3 pb-3 pl-11 text-xs">
-          <div className="flex flex-wrap items-end gap-x-4 gap-y-2.5">
-            {caps.reasoning_effort ? (
-              <div className="space-y-1">
-                <span className="block text-xs text-muted-foreground">
-                  {t.reasoningEffort}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <div className="w-[128px]">
-                    <CxcSelect
-                      value={route.reasoning_effort ?? ""}
-                      disabled={busy}
-                      onValueChange={(next) =>
-                        void onSaveOverride(
-                          buildPatch({ reasoning_effort: next || undefined }),
-                        )
-                      }
-                      options={[
-                        { value: "", label: t.none },
-                        ...effortOptions.map((lvl) => ({
-                          value: lvl,
-                          label: lvl,
-                        })),
-                      ]}
-                      size="sm"
-                      triggerClassName="bg-card"
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={probing || busy}
-                    onClick={() => void runProbe()}
-                    title={t.probeReasoning}
-                    className="h-7 bg-card px-2 text-muted-foreground hover:text-foreground"
-                  >
-                    {probing ? (
-                      <Loader2 className="size-3 animate-spin" />
-                    ) : (
-                      <Sparkles className="size-3" />
-                    )}
-                    <span>{probing ? t.probing : t.probeShort}</span>
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-
-            {caps.context_length ? (
-              <div className="w-[116px] space-y-1">
-                <span className="block text-xs text-muted-foreground">
-                  {t.contextLength}
-                </span>
-                {agent === "claude" || agent === "claude_desktop" ? (
-                  <CxcSelect
-                    value={route.context_length ?? ""}
+        <div className="space-y-2.5 border-t border-border/60 py-3 pl-8 text-xs">
+          {caps.reasoning_effort ? (
+            <div className="flex min-h-[28px] flex-wrap items-center gap-3">
+              <span className="w-[84px] shrink-0 text-muted-foreground">
+                {t.reasoningEffort}
+              </span>
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <div className="inline-flex flex-wrap items-center gap-0.5 rounded-md border border-border bg-card p-0.5">
+                  <SegOption
+                    active={!route.reasoning_effort}
                     disabled={busy}
-                    onValueChange={(next) =>
+                    onClick={() =>
                       void onSaveOverride(
-                        buildPatch({ context_length: next || undefined }),
+                        buildPatch({ reasoning_effort: undefined }),
                       )
                     }
-                    options={[
-                      { value: "", label: t.none },
-                      { value: "1m", label: "1m" },
-                    ]}
-                    size="sm"
-                    triggerClassName="bg-card"
-                  />
-                ) : (
+                  >
+                    {t.none}
+                  </SegOption>
+                  {effortOptions.map((lvl) => (
+                    <SegOption
+                      key={lvl}
+                      active={route.reasoning_effort === lvl}
+                      disabled={busy}
+                      onClick={() =>
+                        void onSaveOverride(
+                          buildPatch({ reasoning_effort: lvl }),
+                        )
+                      }
+                    >
+                      {lvl}
+                    </SegOption>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={probing || busy}
+                  onClick={() => void runProbe()}
+                  title={t.probeReasoning}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground disabled:opacity-50"
+                >
+                  {probing ? (
+                    <Loader2 className="size-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="size-3 text-primary" />
+                  )}
+                  <span>{probing ? t.probing : t.probeShort}</span>
+                </button>
+
+                {probeMsg ? (
+                  <span
+                    className={`text-xs ${
+                      probeMsg.tone === "ok"
+                        ? "text-status-ok"
+                        : "text-status-danger"
+                    }`}
+                  >
+                    {probeMsg.text}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {caps.context_length ? (
+            <div className="flex min-h-[28px] flex-wrap items-center gap-3">
+              <span className="w-[84px] shrink-0 text-muted-foreground">
+                {t.contextLength}
+              </span>
+              {isClaudeFamily ? (
+                <div className="inline-flex items-center gap-0.5 rounded-md border border-border bg-card p-0.5">
+                  <SegOption
+                    active={!route.context_length}
+                    disabled={busy}
+                    onClick={() =>
+                      void onSaveOverride(
+                        buildPatch({ context_length: undefined }),
+                      )
+                    }
+                  >
+                    {t.none}
+                  </SegOption>
+                  <SegOption
+                    active={route.context_length === "1m"}
+                    disabled={busy}
+                    mono
+                    onClick={() =>
+                      void onSaveOverride(buildPatch({ context_length: "1m" }))
+                    }
+                  >
+                    1m
+                  </SegOption>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {CONTEXT_PRESETS.map((preset) => {
+                    const active = route.context_length === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setLocalCtx(preset);
+                          commitContext(preset);
+                        }}
+                        className={`h-6 cursor-pointer rounded-md border px-2 font-mono text-xs transition-colors duration-150 disabled:opacity-50 ${
+                          active
+                            ? "border-primary bg-primary/10 font-medium text-primary"
+                            : "border-border bg-card text-muted-foreground hover:border-border-strong hover:text-foreground"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
                   <Input
                     value={localCtx}
+                    disabled={busy}
                     onChange={(event) => setLocalCtx(event.target.value)}
-                    onBlur={commitContext}
+                    onBlur={() => commitContext()}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.currentTarget.blur();
-                      }
+                      if (event.key === "Enter") event.currentTarget.blur();
                     }}
-                    placeholder="200k / 1m"
-                    className="h-7 bg-card font-mono text-xs"
+                    placeholder={t.none}
+                    className="ml-0.5 h-6 w-[84px] bg-card px-2 font-mono text-xs"
                   />
-                )}
-              </div>
-            ) : null}
+                </div>
+              )}
+            </div>
+          ) : null}
 
-            {caps.compact_ratio ? (
-              <div className="w-[96px] space-y-1">
-                <span className="block text-xs text-muted-foreground">
-                  {t.compactRatio}
+          {caps.compact_ratio ? (
+            <div className="flex min-h-[28px] flex-wrap items-center gap-3">
+              <span className="w-[84px] shrink-0 text-muted-foreground">
+                {t.compactRatio}
+              </span>
+              <div className="flex items-center gap-3">
+                <input
+                  type="range"
+                  min={70}
+                  max={100}
+                  step={1}
+                  disabled={busy}
+                  value={sliderValue}
+                  aria-label={t.compactRatio}
+                  onChange={(event) =>
+                    setCompactDraft(Number(event.target.value))
+                  }
+                  onPointerUp={() => commitCompact(compactDraft)}
+                  onKeyUp={() => commitCompact(compactDraft)}
+                  onBlur={() => commitCompact(compactDraft)}
+                  className="cxc-range w-44 disabled:opacity-50"
+                  style={{ background: sliderBg }}
+                />
+                <span
+                  className={`w-10 font-mono text-xs tabular-nums ${
+                    compactDraft != null
+                      ? "font-medium text-foreground"
+                      : "text-subtle-foreground"
+                  }`}
+                >
+                  {compactDraft != null ? `${compactDraft}%` : t.none}
                 </span>
-                <div className="relative">
-                  <Input
-                    type="number"
-                    min={70}
-                    max={100}
-                    step={1}
-                    value={localCompact}
-                    onChange={(event) => setLocalCompact(event.target.value)}
-                    onBlur={commitCompact}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.currentTarget.blur();
-                      }
+                {compactDraft != null ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setCompactDraft(null);
+                      commitCompact(null);
                     }}
-                    placeholder="70–100"
-                    className="h-7 bg-card pr-6 font-mono text-xs"
+                    className="cursor-pointer text-xs text-subtle-foreground transition-colors duration-150 hover:text-foreground hover:underline disabled:opacity-50"
+                  >
+                    {t.cancel}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {advancedOpen ? (
+            <div className="mt-1 space-y-2.5 border-t border-border/60 pt-2.5">
+              <div className="flex min-h-[28px] flex-wrap items-center gap-3">
+                <span className="w-[84px] shrink-0 text-subtle-foreground">
+                  {t.aliasLabel.replace(/[（(].*?[）)]/g, "").trim()}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    value={localAlias}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setLocalAlias(event.target.value);
+                      setAliasError(null);
+                    }}
+                    onBlur={commitAlias}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") event.currentTarget.blur();
+                    }}
+                    className="h-7 w-60 bg-card font-mono text-xs"
                   />
-                  <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs text-subtle-foreground">
-                    %
-                  </span>
+                  {aliasError ? (
+                    <span className="text-xs text-status-danger">
+                      {aliasError}
+                    </span>
+                  ) : null}
                 </div>
               </div>
-            ) : null}
-          </div>
 
-          {compactError ? (
-            <p className="mt-2 text-xs text-status-danger">{compactError}</p>
+              {hasMultipleKeys && supplier ? (
+                <div className="flex min-h-[28px] flex-wrap items-center gap-3">
+                  <span className="w-[84px] shrink-0 text-subtle-foreground">
+                    {t.selectAccount}
+                  </span>
+                  {supplier.keys.length <= 4 ? (
+                    <div className="inline-flex flex-wrap items-center gap-0.5 rounded-md border border-border bg-card p-0.5">
+                      <SegOption
+                        active={!route.key_id}
+                        disabled={busy}
+                        onClick={() =>
+                          void onSaveOverride(buildPatch({ key_id: undefined }))
+                        }
+                      >
+                        {t.followDefault}
+                      </SegOption>
+                      {supplier.keys.map((key) => (
+                        <SegOption
+                          key={key.id}
+                          active={route.key_id === key.id}
+                          disabled={busy}
+                          onClick={() =>
+                            void onSaveOverride(buildPatch({ key_id: key.id }))
+                          }
+                        >
+                          {key.name}
+                        </SegOption>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="w-40">
+                      <CxcSelect
+                        value={route.key_id ?? ""}
+                        disabled={busy}
+                        onValueChange={(next) =>
+                          void onSaveOverride(
+                            buildPatch({ key_id: next || undefined }),
+                          )
+                        }
+                        options={[
+                          { value: "", label: t.followDefault },
+                          ...supplier.keys.map((key) => ({
+                            value: key.id,
+                            label: key.name,
+                          })),
+                        ]}
+                        size="sm"
+                        triggerClassName="bg-card"
+                      />
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              {hasMultipleProtos ? (
+                <div className="flex min-h-[28px] flex-wrap items-center gap-3">
+                  <span className="w-[84px] shrink-0 text-subtle-foreground">
+                    {t.protocols}
+                  </span>
+                  <div className="inline-flex flex-wrap items-center gap-0.5 rounded-md border border-border bg-card p-0.5">
+                    {compatibleProtocols.map((p) => (
+                      <SegOption
+                        key={p}
+                        active={route.protocol === p}
+                        disabled={busy}
+                        onClick={() =>
+                          void onSaveOverride(buildPatch({ protocol: p }))
+                        }
+                      >
+                        {PROTOCOL_LABELS[p]}
+                      </SegOption>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {isClaudeFamily ? (
+                <div className="flex min-h-[28px] flex-wrap items-center gap-3">
+                  <span className="w-[84px] shrink-0 text-subtle-foreground">
+                    behavesAs
+                  </span>
+                  <div className="inline-flex flex-wrap items-center gap-0.5 rounded-md border border-border bg-card p-0.5">
+                    <SegOption
+                      active={!route.claude_behaves_as}
+                      disabled={busy}
+                      onClick={() =>
+                        void onSaveOverride(
+                          buildPatch({ claude_behaves_as: undefined }),
+                        )
+                      }
+                    >
+                      {t.claudeBehavesAsAuto}
+                    </SegOption>
+                    {CLAUDE_BEHAVES_AS_PRESETS.map((preset) => (
+                      <SegOption
+                        key={preset}
+                        active={route.claude_behaves_as === preset}
+                        disabled={busy}
+                        mono
+                        onClick={() =>
+                          void onSaveOverride(
+                            buildPatch({ claude_behaves_as: preset }),
+                          )
+                        }
+                      >
+                        {preset}
+                      </SegOption>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
           ) : null}
 
-          {probeMsg ? (
-            <p
-              className={`mt-2 inline-flex rounded-md px-2 py-1 text-xs ${
-                probeMsg.tone === "ok"
-                  ? "bg-status-ok-bg text-status-ok"
-                  : "bg-status-danger-bg text-status-danger"
-              }`}
-            >
-              {probeMsg.text}
-            </p>
-          ) : null}
-
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
             <button
               type="button"
               onClick={() => setAdvancedOpen((v) => !v)}
-              className="flex cursor-pointer items-center gap-1 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
+              className="-ml-1 inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-xs text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground"
             >
               {advancedOpen ? (
                 <ChevronDown className="size-3.5" />
@@ -571,6 +785,9 @@ export function ActiveRouteRow({
                 <ChevronRight className="size-3.5" />
               )}
               <span>{t.advancedRouteSettings}</span>
+              <span className="text-subtle-foreground">
+                · {advancedParts.join(" / ")}
+              </span>
             </button>
 
             {isOverridden && singleBinding ? (
@@ -578,116 +795,13 @@ export function ActiveRouteRow({
                 type="button"
                 disabled={busy}
                 onClick={() => void onResetOverride(singleBinding.id)}
-                className="inline-flex cursor-pointer items-center gap-1 text-xs text-muted-foreground transition-colors duration-150 hover:text-foreground disabled:opacity-50"
+                className="inline-flex cursor-pointer items-center gap-1 text-xs text-subtle-foreground transition-colors duration-150 hover:text-foreground hover:underline disabled:opacity-50"
               >
                 <RotateCcw className="size-3" />
                 <span>{t.resetToSupplierDefaults}</span>
               </button>
             ) : null}
           </div>
-
-          {advancedOpen ? (
-            <div className="mt-2.5 flex flex-wrap items-end gap-x-4 gap-y-2.5">
-              <div className="w-[230px] space-y-1">
-                <span className="block text-xs text-subtle-foreground">
-                  {t.aliasLabel}
-                </span>
-                <Input
-                  value={localAlias}
-                  onChange={(event) => {
-                    setLocalAlias(event.target.value);
-                    setAliasError(null);
-                  }}
-                  onBlur={commitAlias}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.currentTarget.blur();
-                    }
-                  }}
-                  className="h-7 bg-card font-mono text-xs"
-                />
-                {aliasError ? (
-                  <p className="text-xs text-status-danger">{aliasError}</p>
-                ) : null}
-              </div>
-
-              {supplier && supplier.keys.length > 1 ? (
-                <div className="w-[144px] space-y-1">
-                  <span className="block text-xs text-subtle-foreground">
-                    {t.selectAccount}
-                  </span>
-                  <CxcSelect
-                    value={route.key_id ?? ""}
-                    disabled={busy}
-                    onValueChange={(next) =>
-                      void onSaveOverride(
-                        buildPatch({ key_id: next || undefined }),
-                      )
-                    }
-                    options={[
-                      { value: "", label: t.followDefault },
-                      ...supplier.keys.map((key) => ({
-                        value: key.id,
-                        label: key.name,
-                      })),
-                    ]}
-                    size="sm"
-                    triggerClassName="bg-card"
-                  />
-                </div>
-              ) : null}
-
-              {compatibleProtocols.length > 1 ? (
-                <div className="w-[128px] space-y-1">
-                  <span className="block text-xs text-subtle-foreground">
-                    {t.protocols}
-                  </span>
-                  <CxcSelect
-                    value={route.protocol}
-                    disabled={busy}
-                    onValueChange={(next) =>
-                      void onSaveOverride(
-                        buildPatch({ protocol: next as Protocol }),
-                      )
-                    }
-                    options={compatibleProtocols.map((p) => ({
-                      value: p,
-                      label: PROTOCOL_LABELS[p],
-                    }))}
-                    size="sm"
-                    triggerClassName="bg-card"
-                  />
-                </div>
-              ) : null}
-
-              {hasAdvancedExtras &&
-              (agent === "claude" || agent === "claude_desktop") ? (
-                <div className="w-[172px] space-y-1">
-                  <span className="block text-xs text-subtle-foreground">
-                    {t.claudeBehavesAsLabel}
-                  </span>
-                  <CxcSelect
-                    value={route.claude_behaves_as ?? ""}
-                    disabled={busy}
-                    onValueChange={(next) =>
-                      void onSaveOverride(
-                        buildPatch({ claude_behaves_as: next || undefined }),
-                      )
-                    }
-                    options={[
-                      { value: "", label: t.claudeBehavesAsAuto },
-                      ...CLAUDE_BEHAVES_AS_PRESETS.map((preset) => ({
-                        value: preset,
-                        label: preset,
-                      })),
-                    ]}
-                    size="sm"
-                    triggerClassName="bg-card font-mono"
-                  />
-                </div>
-              ) : null}
-            </div>
-          ) : null}
         </div>
       ) : null}
     </div>
