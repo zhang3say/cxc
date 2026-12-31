@@ -1132,6 +1132,83 @@ async fn set_supplier_binding_enabled(
 }
 
 #[tauri::command]
+async fn toggle_agent_model(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: String,
+    env: String,
+    supplier_id: String,
+    model: String,
+    enabled: bool,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    agent::toggle_agent_model(&mut cfg, kind, env, &supplier_id, &model, enabled)
+        .map_err(|error| error.to_string())?;
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
+}
+
+#[tauri::command]
+async fn set_agent_supplier_models(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: String,
+    env: String,
+    supplier_id: String,
+    enabled: bool,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    agent::set_agent_supplier_models(&mut cfg, kind, env, &supplier_id, enabled)
+        .map_err(|error| error.to_string())?;
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
+}
+
+#[tauri::command]
+async fn set_agent_all_models(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: String,
+    env: String,
+    enabled: bool,
+) -> Result<ConfigActionResponse, String> {
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let kind = parse_agent(&agent)?;
+    let env = Env::parse(&env);
+    agent::set_agent_all_models(&mut cfg, kind, env, enabled).map_err(|error| error.to_string())?;
+    save_config(&cfg)?;
+    state.proxy.reload(&cfg).await;
+    let warnings = agent::sync_connected_slot(&cfg, kind, env);
+    let _ = update_tray_menu_with_config(&app, &cfg);
+    let _ = app.emit("config-updated", &cfg);
+    Ok(ConfigActionResponse {
+        config: cfg,
+        warnings,
+    })
+}
+
+#[tauri::command]
 async fn set_binding_enabled(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
@@ -1709,6 +1786,9 @@ pub fn run() {
             edit_supplier_binding,
             delete_supplier_binding,
             set_supplier_binding_enabled,
+            toggle_agent_model,
+            set_agent_supplier_models,
+            set_agent_all_models,
             set_antigravity_wire_protocol,
             connect_agent,
             rewrite_agent,

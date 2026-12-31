@@ -734,6 +734,60 @@ export default function App() {
     }
   };
 
+  const toggleAgentModel = async (
+    supplierId: string,
+    model: string,
+    enabled: boolean,
+  ) => {
+    setSaving(true);
+    try {
+      const res = await api.toggleAgentModel(
+        agent,
+        env,
+        supplierId,
+        model,
+        enabled,
+      );
+      await applyActionResponse(res, undefined);
+    } catch (error) {
+      showToast(errorText(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const setAgentSupplierModels = async (
+    supplierId: string,
+    enabled: boolean,
+  ) => {
+    setSaving(true);
+    try {
+      const res = await api.setAgentSupplierModels(
+        agent,
+        env,
+        supplierId,
+        enabled,
+      );
+      await applyActionResponse(res, undefined);
+    } catch (error) {
+      showToast(errorText(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const setAgentAllModels = async (enabled: boolean) => {
+    setSaving(true);
+    try {
+      const res = await api.setAgentAllModels(agent, env, enabled);
+      await applyActionResponse(res, undefined);
+    } catch (error) {
+      showToast(errorText(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const setAntigravityWireProtocol = async (protocol: Protocol) => {
     setSaving(true);
     try {
@@ -981,6 +1035,9 @@ export default function App() {
           onEditSupplierBinding={editSupplierBinding}
           onDeleteSupplierBinding={deleteSupplierBinding}
           onToggleSupplierBindingEnabled={toggleSupplierBindingEnabled}
+          onToggleAgentModel={toggleAgentModel}
+          onSetAgentSupplierModels={setAgentSupplierModels}
+          onSetAgentAllModels={setAgentAllModels}
           onSetWireProtocol={setAntigravityWireProtocol}
           onConnect={connectCurrentAgent}
           onRewrite={rewriteCurrentAgent}

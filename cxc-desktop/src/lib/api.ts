@@ -173,6 +173,38 @@ export const api = {
       id,
       enabled,
     }),
+  toggleAgentModel: (
+    agent: AgentKind,
+    env: Env,
+    supplierId: string,
+    model: string,
+    enabled: boolean,
+  ) =>
+    call<ConfigActionResponse>("toggle_agent_model", {
+      agent,
+      env,
+      supplierId,
+      model,
+      enabled,
+    }),
+  setAgentSupplierModels: (
+    agent: AgentKind,
+    env: Env,
+    supplierId: string,
+    enabled: boolean,
+  ) =>
+    call<ConfigActionResponse>("set_agent_supplier_models", {
+      agent,
+      env,
+      supplierId,
+      enabled,
+    }),
+  setAgentAllModels: (agent: AgentKind, env: Env, enabled: boolean) =>
+    call<ConfigActionResponse>("set_agent_all_models", {
+      agent,
+      env,
+      enabled,
+    }),
   setAntigravityWireProtocol: (
     agent: AgentKind,
     env: Env,

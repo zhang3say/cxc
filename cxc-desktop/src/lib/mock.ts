@@ -25,6 +25,7 @@ import type {
 } from "./types";
 import {
   AGENT_KINDS,
+  CAPABILITIES,
   DEFAULT_PROXY_PORT,
   ENVS,
   agentProxyUrl,
@@ -1245,6 +1246,180 @@ export async function mockInvoke<T>(
       const target = (slot?.supplier_bindings ?? []).find((item) => item.id === sbId);
       if (!slot || !target) throw new Error("绑定不存在");
       target.enabled = enabled;
+      reconcileDefault(slot);
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "toggle_agent_model": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const supplierId = String(payload.supplierId ?? "");
+      const model = String(payload.model ?? "").trim();
+      const enabled = Boolean(payload.enabled);
+      const supplier = supplierOf(config, supplierId);
+      const caps = CAPABILITIES[agent];
+      const proto = caps.protocols.find((p) => supplier.protocols.includes(p));
+      if (!proto) throw new Error("中转站协议不兼容");
+      const slot = config.agents[agent]?.[env] ?? {
+        connected: false,
+        bindings: [],
+        supplier_bindings: [],
+      };
+      const defAlias = defaultAlias(supplier, model);
+      const eligible = supplier.models
+        .filter((m) => m.enabled !== false && m.model.trim())
+        .map((m) => m.model.trim());
+
+      let matchedSingle = false;
+      for (const b of slot.bindings) {
+        if (
+          b.supplier_id === supplierId &&
+          b.model.trim() === model &&
+          (!b.alias.trim() || b.alias.trim() === defAlias)
+        ) {
+          b.enabled = enabled;
+          matchedSingle = true;
+        }
+      }
+
+      const sbList = slot.supplier_bindings ?? [];
+      const sb = sbList.find((item) => item.supplier_id === supplierId);
+      if (enabled) {
+        if (sb) {
+          if (!sb.enabled) {
+            sb.enabled = true;
+            sb.excluded_models = eligible.filter((m) => m !== model);
+          } else {
+            sb.excluded_models = (sb.excluded_models ?? []).filter((m) => m !== model);
+          }
+        } else if (!matchedSingle) {
+          sbList.push({
+            id: `sb-${id().slice(0, 8)}`,
+            supplier_id: supplierId,
+            protocol: proto,
+            enabled: true,
+            excluded_models: eligible.filter((m) => m !== model),
+          });
+        }
+      } else if (sb && sb.enabled) {
+        const nextEx = new Set(sb.excluded_models ?? []);
+        nextEx.add(model);
+        const anyLeft = eligible.some((m) => !nextEx.has(m));
+        if (!anyLeft) {
+          sb.enabled = false;
+          sb.excluded_models = [];
+        } else {
+          sb.excluded_models = [...nextEx];
+        }
+      }
+      slot.supplier_bindings = sbList;
+      config.agents[agent] = { ...config.agents[agent], [env]: slot };
+      const routes = expandSlotRoutes(config, agent, env);
+      if (
+        slot.default_alias &&
+        !routes.some((r) => r.alias === slot.default_alias)
+      ) {
+        slot.default_alias = routes[0]?.from_supplier_binding
+          ? routes[0].alias
+          : null;
+      }
+      reconcileDefault(slot);
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "set_agent_supplier_models": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const supplierId = String(payload.supplierId ?? "");
+      const enabled = Boolean(payload.enabled);
+      const supplier = supplierOf(config, supplierId);
+      const caps = CAPABILITIES[agent];
+      const proto = caps.protocols.find((p) => supplier.protocols.includes(p));
+      if (!proto) throw new Error("中转站协议不兼容");
+      const slot = config.agents[agent]?.[env] ?? {
+        connected: false,
+        bindings: [],
+        supplier_bindings: [],
+      };
+      for (const b of slot.bindings) {
+        if (b.supplier_id === supplierId) {
+          const defAlias = defaultAlias(supplier, b.model.trim());
+          if (!b.alias.trim() || b.alias.trim() === defAlias) {
+            b.enabled = enabled;
+          }
+        }
+      }
+      const sbList = slot.supplier_bindings ?? [];
+      const sb = sbList.find((item) => item.supplier_id === supplierId);
+      if (sb) {
+        sb.enabled = enabled;
+        sb.excluded_models = [];
+      } else if (enabled) {
+        sbList.push({
+          id: `sb-${id().slice(0, 8)}`,
+          supplier_id: supplierId,
+          protocol: proto,
+          enabled: true,
+          excluded_models: [],
+        });
+      }
+      slot.supplier_bindings = sbList;
+      config.agents[agent] = { ...config.agents[agent], [env]: slot };
+      reconcileDefault(slot);
+      save(config);
+      return { config: clone(config), warnings: [] } as T;
+    }
+
+    case "set_agent_all_models": {
+      const agent = agentKey(payload.agent as string);
+      const env = envKey(payload.env as string);
+      const enabled = Boolean(payload.enabled);
+      const caps = CAPABILITIES[agent];
+      const slot = config.agents[agent]?.[env] ?? {
+        connected: false,
+        bindings: [],
+        supplier_bindings: [],
+      };
+      const sbList = slot.supplier_bindings ?? [];
+      for (const supplier of config.suppliers) {
+        const proto = caps.protocols.find((p) => supplier.protocols.includes(p));
+        if (!proto || !supplier.models.some((m) => m.enabled !== false)) continue;
+        for (const b of slot.bindings) {
+          if (b.supplier_id === supplier.id) {
+            const defAlias = defaultAlias(supplier, b.model.trim());
+            if (!b.alias.trim() || b.alias.trim() === defAlias) {
+              b.enabled = enabled;
+            }
+          }
+        }
+        const sb = sbList.find((item) => item.supplier_id === supplier.id);
+        if (sb) {
+          sb.enabled = enabled;
+          sb.excluded_models = [];
+        } else if (enabled) {
+          sbList.push({
+            id: `sb-${id().slice(0, 8)}`,
+            supplier_id: supplier.id,
+            protocol: proto,
+            enabled: true,
+            excluded_models: [],
+          });
+        }
+      }
+      if (!enabled) {
+        for (const sb of sbList) {
+          sb.enabled = false;
+          sb.excluded_models = [];
+        }
+        for (const b of slot.bindings) {
+          b.enabled = false;
+        }
+      }
+      slot.supplier_bindings = sbList;
+      config.agents[agent] = { ...config.agents[agent], [env]: slot };
+      reconcileDefault(slot);
       save(config);
       return { config: clone(config), warnings: [] } as T;
     }

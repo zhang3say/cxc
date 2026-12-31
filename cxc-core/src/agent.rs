@@ -1117,7 +1117,280 @@ pub fn set_supplier_binding_enabled(
         .supplier_binding_mut(id)
         .ok_or_else(|| AgentError::BindingNotFound(id.to_string()))?;
     binding.enabled = enabled;
+    reconcile_slot_default(cfg, kind, env);
     Ok(())
+}
+
+fn preferred_compatible_protocol(
+    cfg: &Config,
+    kind: AgentKind,
+    env: Env,
+    supplier: &Supplier,
+) -> Option<Protocol> {
+    if matches!(kind, AgentKind::Antigravity | AgentKind::Agy) {
+        let wire = cfg
+            .agent(kind)
+            .get(env)
+            .and_then(|s| s.antigravity_wire_protocol)
+            .or_else(|| {
+                let partner = if kind == AgentKind::Antigravity {
+                    AgentKind::Agy
+                } else {
+                    AgentKind::Antigravity
+                };
+                cfg.agent(partner)
+                    .get(env)
+                    .and_then(|s| s.antigravity_wire_protocol)
+            });
+        if let Some(proto) = wire
+            && supplier.protocols.contains(&proto)
+        {
+            return Some(proto);
+        }
+    }
+    let caps = kind.capabilities();
+    if supplier.protocols.contains(&kind.preferred_protocol())
+        && caps.protocols.contains(&kind.preferred_protocol())
+    {
+        return Some(kind.preferred_protocol());
+    }
+    caps.protocols
+        .into_iter()
+        .find(|p| supplier.protocols.contains(p))
+}
+
+fn eligible_supplier_models(supplier: &Supplier) -> Vec<String> {
+    supplier
+        .models
+        .iter()
+        .filter(|m| m.enabled && !m.model.trim().is_empty())
+        .map(|m| m.model.trim().to_string())
+        .collect()
+}
+
+/// 原子切换某个中转站下的单个模型在指定 Agent 槽位中的启用状态。
+/// - 复用 `SupplierBinding.excluded_models` 与已有默认别名 `AgentConfig`，不破坏 v6 Schema。
+/// - 开启单个模型时，若尚无整站绑定（且无对应默认别名单模型绑定），自动创建整站绑定并仅暴露该模型。
+/// - 关闭单个模型时，若对应整站已无任何可见模型，自动将整站绑定设为禁用并清空 `excluded_models`。
+pub fn toggle_agent_model(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    supplier_id: &str,
+    model: &str,
+    enabled: bool,
+) -> Result<(), AgentError> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Err(AgentError::EmptyModel);
+    }
+    let supplier = cfg
+        .supplier(supplier_id)
+        .ok_or_else(|| AgentError::SupplierNotFound(supplier_id.to_string()))?
+        .clone();
+    let proto = preferred_compatible_protocol(cfg, kind, env, &supplier).ok_or_else(|| {
+        AgentError::UnsupportedProtocol {
+            agent: kind.display_name(),
+            protocol: kind.preferred_protocol().as_str(),
+        }
+    })?;
+    let default_model_alias = default_alias(&supplier, model);
+    let eligible = eligible_supplier_models(&supplier);
+
+    let slot = cfg.agent_mut(kind).slot_mut(env);
+    let mut matched_default_single = false;
+    for binding in &mut slot.bindings {
+        if binding.supplier_id == supplier_id
+            && binding.model.trim() == model
+            && (binding.alias.trim().is_empty() || binding.alias.trim() == default_model_alias)
+        {
+            binding.enabled = enabled;
+            matched_default_single = true;
+        }
+    }
+
+    if enabled {
+        if let Some(sb) = slot
+            .supplier_bindings
+            .iter_mut()
+            .find(|sb| sb.supplier_id == supplier_id)
+        {
+            if !sb.enabled {
+                sb.enabled = true;
+                sb.excluded_models = eligible
+                    .into_iter()
+                    .filter(|candidate| candidate != model)
+                    .collect();
+            } else {
+                sb.excluded_models.retain(|item| item != model);
+            }
+        } else if !matched_default_single {
+            let excluded_models = eligible
+                .into_iter()
+                .filter(|candidate| candidate != model)
+                .collect();
+            slot.supplier_bindings.push(SupplierBinding {
+                id: new_id(),
+                supplier_id: supplier_id.to_string(),
+                key_id: None,
+                protocol: proto,
+                enabled: true,
+                reasoning_effort: None,
+                plan_reasoning_effort: None,
+                context_length: None,
+                compact_ratio: None,
+                claude_models: None,
+                claude_lock_effort_env: None,
+                claude_auth_mode: None,
+                claude_behaves_as: None,
+                grok_web_search: None,
+                excluded_models,
+            });
+        }
+    } else if let Some(sb) = slot
+        .supplier_bindings
+        .iter_mut()
+        .find(|sb| sb.supplier_id == supplier_id)
+        && sb.enabled
+    {
+        if !sb.excluded_models.iter().any(|item| item == model) {
+            sb.excluded_models.push(model.to_string());
+        }
+        let any_left = eligible
+            .iter()
+            .any(|candidate| !sb.excluded_models.iter().any(|ex| ex == candidate));
+        if !any_left {
+            sb.enabled = false;
+            sb.excluded_models.clear();
+        }
+    }
+
+    reconcile_slot_default(cfg, kind, env);
+    Ok(())
+}
+
+/// 一键启用或禁用某个中转站下全部模型在指定 Agent 槽位中的可见性。
+pub fn set_agent_supplier_models(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    supplier_id: &str,
+    enabled: bool,
+) -> Result<(), AgentError> {
+    let supplier = cfg
+        .supplier(supplier_id)
+        .ok_or_else(|| AgentError::SupplierNotFound(supplier_id.to_string()))?
+        .clone();
+    let proto = preferred_compatible_protocol(cfg, kind, env, &supplier).ok_or_else(|| {
+        AgentError::UnsupportedProtocol {
+            agent: kind.display_name(),
+            protocol: kind.preferred_protocol().as_str(),
+        }
+    })?;
+
+    let slot = cfg.agent_mut(kind).slot_mut(env);
+    for binding in &mut slot.bindings {
+        if binding.supplier_id == supplier_id {
+            let def_alias = default_alias(&supplier, binding.model.trim());
+            if binding.alias.trim().is_empty() || binding.alias.trim() == def_alias {
+                binding.enabled = enabled;
+            }
+        }
+    }
+
+    if let Some(sb) = slot
+        .supplier_bindings
+        .iter_mut()
+        .find(|sb| sb.supplier_id == supplier_id)
+    {
+        sb.enabled = enabled;
+        sb.excluded_models.clear();
+    } else if enabled {
+        slot.supplier_bindings.push(SupplierBinding {
+            id: new_id(),
+            supplier_id: supplier_id.to_string(),
+            key_id: None,
+            protocol: proto,
+            enabled: true,
+            reasoning_effort: None,
+            plan_reasoning_effort: None,
+            context_length: None,
+            compact_ratio: None,
+            claude_models: None,
+            claude_lock_effort_env: None,
+            claude_auth_mode: None,
+            claude_behaves_as: None,
+            grok_web_search: None,
+            excluded_models: Vec::new(),
+        });
+    }
+
+    reconcile_slot_default(cfg, kind, env);
+    Ok(())
+}
+
+/// 批量启用或隐藏指定 Agent 槽位下所有协议兼容中转站的全部模型。
+pub fn set_agent_all_models(
+    cfg: &mut Config,
+    kind: AgentKind,
+    env: Env,
+    enabled: bool,
+) -> Result<(), AgentError> {
+    let compatible_ids: Vec<String> = cfg
+        .suppliers
+        .iter()
+        .filter(|supplier| {
+            preferred_compatible_protocol(cfg, kind, env, supplier).is_some()
+                && supplier.models.iter().any(|m| m.enabled)
+        })
+        .map(|supplier| supplier.id.clone())
+        .collect();
+
+    for supplier_id in compatible_ids {
+        set_agent_supplier_models(cfg, kind, env, &supplier_id, enabled)?;
+    }
+
+    if !enabled && let Some(slot) = cfg.agent_mut(kind).get_mut(env) {
+        for sb in &mut slot.supplier_bindings {
+            sb.enabled = false;
+            sb.excluded_models.clear();
+        }
+        for binding in &mut slot.bindings {
+            binding.enabled = false;
+        }
+    }
+
+    reconcile_slot_default(cfg, kind, env);
+    Ok(())
+}
+
+fn reconcile_slot_default(cfg: &mut Config, kind: AgentKind, env: Env) {
+    let routes = expand_slot_routes(cfg, kind, env, None);
+    let Some(slot) = cfg.agent_mut(kind).get_mut(env) else {
+        return;
+    };
+    if let Some(id) = slot.default_binding_id.as_deref()
+        && routes.iter().any(|r| r.binding_id == id)
+    {
+        return;
+    }
+    if let Some(alias) = slot.default_alias.as_deref()
+        && routes.iter().any(|r| r.alias == alias)
+    {
+        return;
+    }
+    if let Some(first) = routes.first() {
+        if first.from_supplier_binding {
+            slot.default_binding_id = None;
+            slot.default_alias = Some(first.alias.clone());
+        } else {
+            slot.default_binding_id = Some(first.binding_id.clone());
+            slot.default_alias = None;
+        }
+    } else {
+        slot.default_binding_id = None;
+        slot.default_alias = None;
+    }
 }
 
 fn normalize_supplier_binding(
@@ -2578,5 +2851,125 @@ mod tests {
                 .len(),
             3
         );
+    }
+
+    #[test]
+    fn atomic_model_toggle_and_bulk_switches_work_cleanly() {
+        let mut cfg = test_config();
+        let mut sup_a = supplier(&mut cfg, vec![Protocol::Responses]);
+        cfg.supplier_mut(&sup_a.id).unwrap().name = "RelayA".to_string();
+        sup_a.name = "RelayA".to_string();
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&sup_a.id).unwrap(),
+            vec!["gpt-5".to_string(), "gpt-5-mini".to_string()],
+        );
+        let sup_b = supplier(&mut cfg, vec![Protocol::Responses]);
+        cfg.supplier_mut(&sup_b.id).unwrap().name = "RelayB".to_string();
+        crate::supplier::replace_discovered_models(
+            cfg.supplier_mut(&sup_b.id).unwrap(),
+            vec!["o3".to_string()],
+        );
+
+        // 首次单选 RelayA 的 gpt-5：应仅暴露 gpt-5，自动排除 gpt-5-mini
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            &sup_a.id,
+            "gpt-5",
+            true,
+        )
+        .unwrap();
+        let routes = expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None);
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].alias, "relaya/gpt-5");
+        assert_eq!(
+            default_route_alias(&cfg, AgentKind::Codex, Env::Wsl).as_deref(),
+            Some("relaya/gpt-5")
+        );
+
+        // 再勾选 gpt-5-mini：应暴露两条
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            &sup_a.id,
+            "gpt-5-mini",
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None).len(),
+            2
+        );
+
+        // 关掉默认模型 gpt-5：默认应自动回退至 gpt-5-mini
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            &sup_a.id,
+            "gpt-5",
+            false,
+        )
+        .unwrap();
+        let routes = expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None);
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].alias, "relaya/gpt-5-mini");
+        assert_eq!(
+            default_route_alias(&cfg, AgentKind::Codex, Env::Wsl).as_deref(),
+            Some("relaya/gpt-5-mini")
+        );
+
+        // 关掉最后一个模型：整站绑定应自动关闭且清空 excluded_models
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            &sup_a.id,
+            "gpt-5-mini",
+            false,
+        )
+        .unwrap();
+        assert!(expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None).is_empty());
+        let sb = &cfg
+            .agent(AgentKind::Codex)
+            .get(Env::Wsl)
+            .unwrap()
+            .supplier_bindings[0];
+        assert!(!sb.enabled);
+        assert!(sb.excluded_models.is_empty());
+
+        // 从禁用态再次单选 gpt-5：只应暴露 gpt-5，不能把 gpt-5-mini 也打开
+        toggle_agent_model(
+            &mut cfg,
+            AgentKind::Codex,
+            Env::Wsl,
+            &sup_a.id,
+            "gpt-5",
+            true,
+        )
+        .unwrap();
+        let routes = expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None);
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].real_model, "gpt-5");
+
+        // 全部显示 -> 应同时启用 RelayA + RelayB 全部 3 个模型
+        set_agent_all_models(&mut cfg, AgentKind::Codex, Env::Wsl, true).unwrap();
+        assert_eq!(
+            expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None).len(),
+            3
+        );
+
+        // 关闭 RelayB 整站 -> 剩余 RelayA 的 2 个模型
+        set_agent_supplier_models(&mut cfg, AgentKind::Codex, Env::Wsl, &sup_b.id, false).unwrap();
+        assert_eq!(
+            expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None).len(),
+            2
+        );
+
+        // 全部隐藏 -> 0 条路由
+        set_agent_all_models(&mut cfg, AgentKind::Codex, Env::Wsl, false).unwrap();
+        assert!(expand_slot_routes(&cfg, AgentKind::Codex, Env::Wsl, None).is_empty());
     }
 }

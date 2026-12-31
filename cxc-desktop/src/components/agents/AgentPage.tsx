@@ -15,6 +15,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Unplug,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -56,6 +57,7 @@ import {
   AGENT_KINDS,
   AGENT_LABELS,
   agentProxyUrl,
+  defaultAlias,
   defaultBinding,
   defaultRouteAlias,
   expandSlotRoutes,
@@ -63,10 +65,10 @@ import {
   supportsOfficialUsage,
   usageCacheKey,
 } from "@/lib/types";
+import { ActiveRouteRow } from "./ActiveRouteRow";
 import { AgentMark } from "./AgentMark";
-import { BindingRow } from "./BindingRow";
 import { BindingDialog, type BindingPrefill } from "./BindingDialog";
-import { SupplierBindingCard } from "./SupplierBindingCard";
+import { ModelPickerDialog } from "./ModelPickerDialog";
 import { HeaderUsageBar, SidebarUsageLine } from "./UsageBar";
 
 interface AgentPageProps {
@@ -89,6 +91,16 @@ interface AgentPageProps {
   onEditSupplierBinding: (id: string, input: SupplierBindingInput) => Promise<void>;
   onDeleteSupplierBinding: (binding: SupplierBinding) => void;
   onToggleSupplierBindingEnabled: (binding: SupplierBinding) => Promise<void>;
+  onToggleAgentModel: (
+    supplierId: string,
+    model: string,
+    enabled: boolean,
+  ) => Promise<void>;
+  onSetAgentSupplierModels: (
+    supplierId: string,
+    enabled: boolean,
+  ) => Promise<void>;
+  onSetAgentAllModels: (enabled: boolean) => Promise<void>;
   onSetWireProtocol: (protocol: Protocol) => Promise<void>;
   onConnect: () => Promise<void>;
   onRewrite: () => Promise<void>;
@@ -167,8 +179,11 @@ export function AgentPage({
   onToggleEnabled,
   onAddSupplierBinding,
   onEditSupplierBinding,
-  onDeleteSupplierBinding,
-  onToggleSupplierBindingEnabled,
+  onDeleteSupplierBinding: _onDeleteSupplierBinding,
+  onToggleSupplierBindingEnabled: _onToggleSupplierBindingEnabled,
+  onToggleAgentModel,
+  onSetAgentSupplierModels,
+  onSetAgentAllModels,
   onSetWireProtocol,
   onConnect,
   onRewrite,
@@ -189,6 +204,7 @@ export function AgentPage({
     supplierBinding: null,
     prefill: null,
   });
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [previewState, setPreviewState] = useState<{
     open: boolean;
     loading: boolean;
@@ -415,32 +431,17 @@ export function AgentPage({
     isAntigravityShared ? sharedWireProtocol : undefined,
   );
 
-  const visible = useMemo(() => {
+  const visibleRoutes = useMemo(() => {
     const query = search.trim().toLowerCase();
-    if (!query) return bindings;
+    if (!query) return expandedRoutes;
     const agentTerms = `${AGENT_LABELS[activeAgent]} ${selectedInfo?.label ?? ""}`;
-    return bindings.filter((binding) => {
-      const supplier = config.suppliers.find((item) => item.id === binding.supplier_id);
-      return [binding.alias, binding.model, supplier?.name ?? "", agentTerms]
+    return expandedRoutes.filter((route) =>
+      [route.alias, route.real_model, route.supplier_name, agentTerms]
         .join(" ")
         .toLowerCase()
-        .includes(query);
-    });
-  }, [bindings, search, config.suppliers, activeAgent, selectedInfo]);
-
-  const visibleSupplierBindings = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    if (!query) return supplierBindings;
-    const agentTerms = `${AGENT_LABELS[activeAgent]} ${selectedInfo?.label ?? ""}`;
-    return supplierBindings.filter((sb) => {
-      const supplier = config.suppliers.find((item) => item.id === sb.supplier_id);
-      const modelNames = supplier?.models.map((m) => m.model).join(" ") ?? "";
-      return [supplier?.name ?? "", supplier?.base_url ?? "", modelNames, agentTerms]
-        .join(" ")
-        .toLowerCase()
-        .includes(query);
-    });
-  }, [supplierBindings, search, config.suppliers, activeAgent, selectedInfo]);
+        .includes(query),
+    );
+  }, [expandedRoutes, search, activeAgent, selectedInfo]);
 
   const moveItem = (fromKey: string, toKey: string, after: boolean) => {
     if (fromKey === toKey) return;
@@ -577,15 +578,16 @@ export function AgentPage({
     }
   };
 
-  const test = async (binding: AgentConfig) => {
-    setTestingId(binding.id);
+  const testRoute = async (
+    routeKey: string,
+    supplierId: string,
+    model: string,
+    protocol: Protocol,
+    keyId?: string,
+  ) => {
+    setTestingId(routeKey);
     try {
-      await onTest(
-        binding.supplier_id,
-        binding.model,
-        binding.protocol,
-        binding.key_id,
-      );
+      await onTest(supplierId, model, protocol, keyId);
     } finally {
       setTestingId(null);
     }
@@ -950,18 +952,11 @@ export function AgentPage({
 
               <Button
                 size="sm"
-                onClick={() =>
-                  setDialog({
-                    open: true,
-                    binding: null,
-                    supplierBinding: null,
-                    prefill: null,
-                  })
-                }
+                onClick={() => setPickerOpen(true)}
                 disabled={busy || saving}
               >
-                <Plus className="size-3.5" />
-                {t.newBinding}
+                <SlidersHorizontal className="size-3.5" />
+                {t.selectModels}
               </Button>
 
               <div ref={moreMenuRef} className="relative">
@@ -1035,6 +1030,24 @@ export function AgentPage({
                     </div>
 
                     <div className="border-t border-border p-1">
+                      <button
+                        type="button"
+                        disabled={busy || saving}
+                        onClick={() => {
+                          setMoreOpen(false);
+                          setDialog({
+                            open: true,
+                            binding: null,
+                            supplierBinding: null,
+                            prefill: null,
+                          });
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors duration-150 hover:bg-accent disabled:pointer-events-none disabled:opacity-45"
+                      >
+                        <Plus className="size-3.5 text-muted-foreground" />
+                        <span>{t.newCustomRoute}</span>
+                      </button>
+
                       <button
                         type="button"
                         disabled={busy || saving || !hasEnabled}
@@ -1146,128 +1159,130 @@ export function AgentPage({
         </header>
 
         <div className="flex-1 overflow-y-auto overscroll-contain px-6 py-4">
-          <div className="w-full space-y-6">
-            {bindings.length === 0 && supplierBindings.length === 0 ? (
+          <div className="w-full">
+            {expandedRoutes.length === 0 ? (
               <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border py-14 text-center">
                 <p className="text-[13px] text-muted-foreground">{t.noBindings}</p>
                 <Button
                   size="sm"
-                  onClick={() =>
-                    setDialog({
-                      open: true,
-                      binding: null,
-                      supplierBinding: null,
-                      prefill: null,
-                    })
-                  }
+                  onClick={() => setPickerOpen(true)}
+                  disabled={busy || saving}
                 >
-                  <Plus className="size-3.5" />
-                  {t.newBinding}
+                  <SlidersHorizontal className="size-3.5" />
+                  {t.selectModels}
                 </Button>
               </div>
-            ) : visible.length === 0 && visibleSupplierBindings.length === 0 ? (
+            ) : visibleRoutes.length === 0 ? (
               <div className="rounded-lg border border-dashed border-border py-12 text-center text-xs text-muted-foreground">
                 {t.emptySearch}
               </div>
             ) : (
-              <>
-                {visible.length > 0 ? (
-                  <section>
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2 text-xs">
-                      <span className="font-medium text-muted-foreground">
-                        {t.sectionSingleRoutes}
-                      </span>
-                      <span className="text-subtle-foreground">
-                        {t.sectionSingleRoutesHint}
-                      </span>
-                    </div>
-                    <div>
-                      {visible.map((binding) => (
-                        <BindingRow
-                          key={binding.id}
-                          binding={binding}
-                          supplier={config.suppliers.find(
-                            (item) => item.id === binding.supplier_id,
-                          )}
-                          isDefault={binding.id === defaultId}
-                          busy={busy || saving}
-                          testing={testingId === binding.id}
-                          t={t}
-                          onSetDefault={() => void onSetDefault(binding)}
-                          onToggleEnabled={() => void onToggleEnabled(binding)}
-                          onEdit={() =>
-                            setDialog({
-                              open: true,
-                              binding,
-                              supplierBinding: null,
-                              prefill: null,
-                            })
-                          }
-                          onDelete={() => void onDelete(binding)}
-                          onTest={() => void test(binding)}
-                        />
-                      ))}
-                    </div>
-                  </section>
-                ) : null}
-
-                {visibleSupplierBindings.length > 0 ? (
-                  <section>
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2 text-xs">
-                      <span className="font-medium text-muted-foreground">
-                        {t.sectionRelayBindings}
-                      </span>
-                      <span className="text-subtle-foreground">
-                        {t.sectionRelayBindingsHint}
-                      </span>
-                    </div>
-                    <div>
-                      {visibleSupplierBindings.map((sb) => (
-                        <SupplierBindingCard
-                          key={sb.id}
-                          binding={sb}
-                          supplier={config.suppliers.find(
-                            (item) => item.id === sb.supplier_id,
-                          )}
-                          expandedRoutes={expandedRoutes}
-                          singleBindings={bindings}
-                          defaultAliasValue={currentDefaultAlias}
-                          busy={busy || saving}
-                          t={t}
-                          onToggleEnabled={() => void onToggleSupplierBindingEnabled(sb)}
-                          onEdit={() =>
-                            setDialog({
-                              open: true,
-                              binding: null,
-                              supplierBinding: sb,
-                              prefill: null,
-                            })
-                          }
-                          onDelete={() => onDeleteSupplierBinding(sb)}
-                          onSetDefaultAlias={(alias) => void onSetDefaultAlias(alias)}
-                          onOverrideModel={(supplierId, model, protocol, keyId) =>
-                            setDialog({
-                              open: true,
-                              binding: null,
-                              supplierBinding: null,
-                              prefill: {
-                                supplier_id: supplierId,
-                                model,
-                                protocol,
-                                key_id: keyId,
-                              },
-                            })
-                          }
-                        />
-                      ))}
-                    </div>
-                  </section>
-                ) : null}
-              </>
+              <div>
+                {visibleRoutes.map((route) => {
+                  const supplier = config.suppliers.find(
+                    (item) => item.id === route.supplier_id,
+                  );
+                  const singleBinding = !route.from_supplier_binding
+                    ? bindings.find((b) => b.id === route.binding_id)
+                    : undefined;
+                  const parentSb = route.supplier_binding_id
+                    ? supplierBindings.find(
+                        (sb) => sb.id === route.supplier_binding_id,
+                      )
+                    : undefined;
+                  const keyId = singleBinding?.key_id ?? parentSb?.key_id;
+                  const isRouteDefault = route.alias === currentDefaultAlias;
+                  const isCustomAlias = Boolean(
+                    singleBinding &&
+                      singleBinding.alias.trim() &&
+                      singleBinding.alias.trim() !==
+                        defaultAlias(supplier, route.real_model),
+                  );
+                  return (
+                    <ActiveRouteRow
+                      key={route.binding_id}
+                      route={route}
+                      supplier={supplier}
+                      singleBinding={singleBinding}
+                      isDefault={isRouteDefault}
+                      busy={busy || saving}
+                      testing={testingId === route.binding_id}
+                      t={t}
+                      onSetDefault={() => {
+                        if (singleBinding) {
+                          void onSetDefault(singleBinding);
+                        } else {
+                          void onSetDefaultAlias(route.alias);
+                        }
+                      }}
+                      onTest={() =>
+                        void testRoute(
+                          route.binding_id,
+                          route.supplier_id,
+                          route.real_model,
+                          route.protocol,
+                          keyId,
+                        )
+                      }
+                      onConfigure={() => {
+                        if (singleBinding) {
+                          setDialog({
+                            open: true,
+                            binding: singleBinding,
+                            supplierBinding: null,
+                            prefill: null,
+                          });
+                        } else {
+                          setDialog({
+                            open: true,
+                            binding: null,
+                            supplierBinding: null,
+                            prefill: {
+                              supplier_id: route.supplier_id,
+                              model: route.real_model,
+                              protocol: route.protocol,
+                              key_id: keyId,
+                            },
+                          });
+                        }
+                      }}
+                      onDisable={() => {
+                        if (isCustomAlias && singleBinding) {
+                          void onToggleEnabled(singleBinding);
+                        } else {
+                          void onToggleAgentModel(
+                            route.supplier_id,
+                            route.real_model,
+                            false,
+                          );
+                        }
+                      }}
+                      onDeleteCustom={
+                        isCustomAlias && singleBinding
+                          ? () => void onDelete(singleBinding)
+                          : undefined
+                      }
+                    />
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>
       </div>
+
+      <ModelPickerDialog
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        config={config}
+        agent={activeAgent}
+        env={activeEnv}
+        t={t}
+        busy={busy || saving}
+        onToggleModel={onToggleAgentModel}
+        onSetSupplierModels={onSetAgentSupplierModels}
+        onSetAllModels={onSetAgentAllModels}
+      />
 
       <BindingDialog
         open={dialog.open}
