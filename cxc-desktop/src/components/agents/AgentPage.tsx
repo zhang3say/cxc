@@ -176,7 +176,7 @@ export function AgentPage({
   onDelete,
   onSetDefault,
   onSetDefaultAlias,
-  onToggleEnabled,
+  onToggleEnabled: _onToggleEnabled,
   onAddSupplierBinding,
   onEditSupplierBinding,
   onDeleteSupplierBinding: _onDeleteSupplierBinding,
@@ -1246,9 +1246,9 @@ export function AgentPage({
                           });
                         }
                       }}
-                      onDisable={() => {
+                      onRemove={() => {
                         if (isCustomAlias && singleBinding) {
-                          void onToggleEnabled(singleBinding);
+                          void onDelete(singleBinding);
                         } else {
                           void onToggleAgentModel(
                             route.supplier_id,
@@ -1257,11 +1257,6 @@ export function AgentPage({
                           );
                         }
                       }}
-                      onDeleteCustom={
-                        isCustomAlias && singleBinding
-                          ? () => void onDelete(singleBinding)
-                          : undefined
-                      }
                     />
                   );
                 })}

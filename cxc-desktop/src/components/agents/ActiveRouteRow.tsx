@@ -6,10 +6,9 @@ import {
   Loader2,
   Settings2,
   Star,
-  Trash2,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import type { Messages } from "@/lib/i18n";
 import type {
   AgentConfig,
@@ -29,8 +28,7 @@ interface ActiveRouteRowProps {
   onSetDefault: () => void;
   onTest: () => void;
   onConfigure: () => void;
-  onDisable: () => void;
-  onDeleteCustom?: () => void;
+  onRemove: () => void;
 }
 
 export function ActiveRouteRow({
@@ -44,8 +42,7 @@ export function ActiveRouteRow({
   onSetDefault,
   onTest,
   onConfigure,
-  onDisable,
-  onDeleteCustom,
+  onRemove,
 }: ActiveRouteRowProps) {
   const [copied, setCopied] = useState(false);
 
@@ -203,32 +200,17 @@ export function ActiveRouteRow({
           <Settings2 className="size-3.5" />
         </Button>
 
-        {isCustomAlias && onDeleteCustom ? (
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            disabled={busy}
-            onClick={onDeleteCustom}
-            title={t.delete}
-            aria-label={t.delete}
-            className="text-subtle-foreground hover:bg-status-danger-bg hover:text-status-danger"
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        ) : null}
-
-        <div className="ml-1.5 flex items-center">
-          <Switch
-            size="sm"
-            checked
-            disabled={busy}
-            aria-label={`${t.hideFromAgent}: ${route.alias}`}
-            title={t.hideFromAgent}
-            onCheckedChange={(checked) => {
-              if (!checked) onDisable();
-            }}
-          />
-        </div>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          disabled={busy}
+          onClick={onRemove}
+          title={isCustomAlias ? t.delete : t.hideFromAgent}
+          aria-label={isCustomAlias ? t.delete : `${t.hideFromAgent}: ${route.alias}`}
+          className="text-subtle-foreground hover:bg-status-danger-bg hover:text-status-danger"
+        >
+          <X className="size-3.5" />
+        </Button>
       </div>
     </div>
   );
