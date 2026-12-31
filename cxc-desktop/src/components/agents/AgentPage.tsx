@@ -26,6 +26,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { CxcSelect } from "@/components/ui/select";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import { Switch } from "@/components/ui/switch";
@@ -1423,11 +1424,12 @@ export function AgentPage({
                     {t.agentLevelBadge} · {t.webSearch}
                   </span>
                   <div className="flex items-center gap-2">
-                    <select
+                    <CxcSelect
                       value={activeGrokWebSearch.mode}
                       disabled={busy || saving}
-                      onChange={(event) => {
-                        const mode = event.target.value as GrokWebSearch["mode"];
+                      size="sm"
+                      onValueChange={(val) => {
+                        const mode = val as GrokWebSearch["mode"];
                         if (mode === "model") {
                           void onUpdateSlotOptions({
                             grok_web_search: {
@@ -1441,13 +1443,15 @@ export function AgentPage({
                           });
                         }
                       }}
-                      className="h-7 cursor-pointer rounded-md border border-transparent bg-transparent px-2 text-xs font-medium text-foreground transition-colors duration-150 hover:border-border hover:bg-accent focus:border-primary focus:outline-none"
-                    >
-                      <option value="follow">{t.webSearchFollow}</option>
-                      <option value="keep">{t.webSearchKeep}</option>
-                      <option value="unset">{t.webSearchUnset}</option>
-                      <option value="model">{t.webSearchModel}</option>
-                    </select>
+                      options={[
+                        { value: "follow", label: t.webSearchFollow },
+                        { value: "keep", label: t.webSearchKeep },
+                        { value: "unset", label: t.webSearchUnset },
+                        { value: "model", label: t.webSearchModel },
+                      ]}
+                      triggerClassName="w-auto h-7 border-transparent bg-transparent px-2 gap-1 text-xs font-medium text-foreground hover:border-border hover:bg-accent"
+                      contentClassName="min-w-[140px]"
+                    />
                     {activeGrokWebSearch.mode === "model" ? (
                       <Input
                         value={grokModelDraft}
@@ -1476,23 +1480,25 @@ export function AgentPage({
                   <span className="text-subtle-foreground">
                     {t.agentLevelBadge} · {t.planReasoningEffort}
                   </span>
-                  <select
+                  <CxcSelect
                     value={activePlanEffort}
                     disabled={busy || saving}
-                    onChange={(event) =>
+                    size="sm"
+                    onValueChange={(next) =>
                       void onUpdateSlotOptions({
-                        plan_reasoning_effort: event.target.value || undefined,
+                        plan_reasoning_effort: next || undefined,
                       })
                     }
-                    className="h-7 cursor-pointer rounded-md border border-transparent bg-transparent px-2 text-xs font-medium text-foreground transition-colors duration-150 hover:border-border hover:bg-accent focus:border-primary focus:outline-none"
-                  >
-                    <option value="">{t.none}</option>
-                    {REASONING_OPTIONS.codex.map((lvl) => (
-                      <option key={lvl} value={lvl}>
-                        {lvl}
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: "", label: t.none },
+                      ...REASONING_OPTIONS.codex.map((lvl) => ({
+                        value: lvl,
+                        label: lvl,
+                      })),
+                    ]}
+                    triggerClassName="w-auto h-7 border-transparent bg-transparent px-2 gap-1 text-xs font-medium text-foreground hover:border-border hover:bg-accent"
+                    contentClassName="min-w-[112px]"
+                  />
                 </div>
               ) : null}
 
