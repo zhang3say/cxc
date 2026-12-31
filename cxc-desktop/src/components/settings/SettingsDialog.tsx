@@ -33,7 +33,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { CxcSelect } from "@/components/ui/select";
+import { StatusDot } from "@/components/ui/status-dot";
 import { errorText } from "@/lib/utils";
 import { isTauri } from "@/lib/api";
 import type { Lang, Messages } from "@/lib/i18n";
@@ -99,7 +101,7 @@ function wslStatusText(status: ProxyStatusSnapshot | null, t: Messages): string 
     case "bridged":
       return t.wslBridged(status.wsl_bridge.distro);
     case "unavailable":
-      return `${t.wslUnavailable}：${status.wsl_bridge.reason}`;
+      return `${t.wslUnavailable}: ${status.wsl_bridge.reason}`;
   }
 }
 
@@ -305,40 +307,45 @@ export function SettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-0 shadow-2xl sm:max-w-xl">
-        <DialogHeader className="shrink-0 border-b border-border px-6 py-4">
-          <DialogTitle className="text-base font-bold tracking-tight">
-            {t.settingsTitle}
-          </DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
-            {t.settingsDesc}
-          </DialogDescription>
+      <DialogContent className="max-h-[85vh] sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>{t.settingsTitle}</DialogTitle>
+          <DialogDescription>{t.settingsDesc}</DialogDescription>
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-          <nav className="flex shrink-0 gap-1 border-b border-border bg-muted/30 p-2 sm:w-40 sm:flex-col sm:border-b-0 sm:border-r">
-            {tabs.map(({ id, icon: Icon, label }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setTab(id)}
-                className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold transition-colors ${
-                  tab === id
-                    ? "bg-card text-foreground shadow-xs"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                }`}
-              >
-                <Icon className="size-3.5 shrink-0" />
-                <span className="truncate">{label}</span>
-              </button>
-            ))}
+          <nav className="flex shrink-0 gap-1 border-b border-border bg-background p-2 sm:w-40 sm:flex-col sm:border-r sm:border-b-0">
+            {tabs.map(({ id, icon: Icon, label }) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`relative flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-medium transition-colors duration-150 ${
+                    active
+                      ? "bg-primary/[0.08] text-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                  }`}
+                >
+                  {active ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1.5 bottom-1.5 left-0 hidden w-[2.5px] rounded-full bg-primary sm:block"
+                    />
+                  ) : null}
+                  <Icon className="size-3.5 shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              );
+            })}
           </nav>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-5">
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
             {tab === "general" ? (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between rounded-lg border border-border bg-muted/25 px-3.5 py-3">
-                  <span className="text-xs font-semibold text-foreground">
+              <div className="divide-y divide-border">
+                <div className="flex items-center justify-between gap-3 py-3 first:pt-0">
+                  <span className="text-[13px] font-medium text-foreground">
                     {t.language}
                   </span>
                   <div className="w-36">
@@ -349,61 +356,52 @@ export function SettingsDialog({
                         { value: "zh", label: "简体中文" },
                         { value: "en", label: "English" },
                       ]}
-                      size="xs"
+                      size="sm"
                     />
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between rounded-lg border border-border bg-muted/25 px-3.5 py-3">
-                  <span className="text-xs font-semibold text-foreground">
+                <div className="flex items-center justify-between gap-3 py-3">
+                  <span className="text-[13px] font-medium text-foreground">
                     {t.theme}
                   </span>
-                  <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => onTheme("light")}
-                      className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
-                        theme === "light"
-                          ? "bg-muted text-foreground"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      <Sun className="size-3.5" />
-                      {t.themeLight}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onTheme("dark")}
-                      className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
-                        theme === "dark"
-                          ? "bg-muted text-foreground"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      <Moon className="size-3.5" />
-                      {t.themeDark}
-                    </button>
-                  </div>
+                  <SegmentedControl<"light" | "dark">
+                    value={theme}
+                    onChange={onTheme}
+                    size="sm"
+                    options={[
+                      {
+                        value: "light",
+                        label: t.themeLight,
+                        icon: <Sun className="size-3.5" />,
+                      },
+                      {
+                        value: "dark",
+                        label: t.themeDark,
+                        icon: <Moon className="size-3.5" />,
+                      },
+                    ]}
+                  />
                 </div>
 
-                <div className="space-y-2.5 rounded-lg border border-border bg-muted/25 px-3.5 py-3">
-                  <div className="flex items-center justify-between">
+                <div className="space-y-2.5 py-3">
+                  <div className="flex items-center justify-between gap-3">
                     <div>
-                      <p className="text-xs font-semibold text-foreground">{t.about}</p>
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-[13px] font-medium text-foreground">{t.about}</p>
+                      <p className="text-xs text-muted-foreground">
                         {t.version} {version}
                       </p>
                     </div>
                     <Button
-                      size="xs"
+                      size="sm"
                       variant="outline"
                       onClick={() => void onCheckUpdate()}
                       disabled={updateStatus === "checking"}
                     >
                       {updateStatus === "checking" ? (
-                        <Loader2 className="size-3 animate-spin" />
+                        <Loader2 className="size-3.5 animate-spin" />
                       ) : (
-                        <Download className="size-3" />
+                        <Download className="size-3.5" />
                       )}
                       {updateStatus === "checking" ? t.checkingUpdate : t.update}
                     </Button>
@@ -421,9 +419,9 @@ export function SettingsDialog({
                     <div
                       role="status"
                       aria-live="polite"
-                      className="flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-2"
+                      className="flex items-center justify-between gap-2 rounded-md bg-primary/10 px-3 py-2"
                     >
-                      <span className="text-xs font-semibold text-primary">
+                      <span className="text-xs font-medium text-primary">
                         {t.newVersion(updateInfo.latest_version)}
                       </span>
                       <Button size="xs" variant="outline" onClick={onViewUpdate}>
@@ -435,10 +433,10 @@ export function SettingsDialog({
                     <div
                       role="status"
                       aria-live="polite"
-                      className="flex items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 dark:border-red-500/30 dark:bg-red-500/15"
+                      className="flex items-center justify-between gap-2 rounded-md bg-status-danger-bg px-3 py-2"
                     >
-                      <span className="text-xs text-red-700 dark:text-red-300">
-                        {t.updateFailed}：{updateError}
+                      <span className="text-xs text-status-danger">
+                        {t.updateFailed}: {updateError}
                       </span>
                       <Button size="xs" variant="outline" onClick={() => void onCheckUpdate()}>
                         {t.retry}
@@ -447,12 +445,12 @@ export function SettingsDialog({
                   ) : null}
                 </div>
 
-                <div className="rounded-lg border border-border">
-                  <div className="flex items-center justify-between px-3 py-2">
+                <div className="py-3 last:pb-0">
+                  <div className="flex items-center justify-between">
                     <button
                       type="button"
                       onClick={() => setShowPath((v) => !v)}
-                      className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground"
+                      className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
                     >
                       {showPath ? (
                         <ChevronDown className="size-3.5" />
@@ -467,11 +465,9 @@ export function SettingsDialog({
                     </Button>
                   </div>
                   {showPath ? (
-                    <div className="space-y-1.5 border-t border-border bg-muted/40 p-3">
-                      <p className="text-[11px] font-medium text-muted-foreground">
-                        {t.pathEnv}
-                      </p>
-                      <pre className="max-h-24 overflow-auto rounded bg-card p-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
+                    <div className="mt-2.5 space-y-1.5">
+                      <p className="text-xs text-subtle-foreground">{t.pathEnv}</p>
+                      <pre className="max-h-24 overflow-auto rounded-md border border-border bg-background p-2.5 font-mono text-xs leading-relaxed text-muted-foreground">
                         {pathEnv || "—"}
                       </pre>
                     </div>
@@ -481,44 +477,40 @@ export function SettingsDialog({
             ) : null}
 
             {tab === "proxy" ? (
-              <div className="space-y-4">
+              <div className="divide-y divide-border">
                 <div
-                  className={`rounded-lg border px-3.5 py-3 ${
-                    running
-                      ? "border-emerald-200 bg-emerald-50/70 dark:border-emerald-500/30 dark:bg-emerald-500/10"
-                      : "border-red-200 bg-red-50/70 dark:border-red-500/30 dark:bg-red-500/10"
+                  className={`mb-1 rounded-lg px-3.5 py-3 ${
+                    running ? "bg-status-ok-bg" : "bg-status-danger-bg"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
+                      <StatusDot tone={running ? "ok" : "danger"} size="sm" />
                       <span
-                        className={`size-2 rounded-full ${
-                          running ? "bg-emerald-500" : "bg-red-500"
+                        className={`text-xs font-medium ${
+                          running ? "text-status-ok" : "text-status-danger"
                         }`}
-                      />
-                      <span className="text-xs font-semibold text-foreground">
+                      >
                         {running ? t.proxyRunning : t.proxyStopped}
                       </span>
                     </div>
-                    <code className="font-mono text-[11px] text-foreground">
+                    <code className="font-mono text-xs text-foreground">
                       127.0.0.1:{proxyStatus?.port ?? config.proxy.port}
                     </code>
                   </div>
                   {proxyStatus?.error ? (
-                    <p className="mt-1.5 flex items-start gap-1.5 text-[11px] text-red-700 dark:text-red-300">
+                    <p className="mt-1.5 flex items-start gap-1.5 text-xs text-status-danger">
                       <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
                       <span>{proxyStatus.error}</span>
                     </p>
                   ) : null}
-                  <p className="mt-1.5 text-[11px] text-muted-foreground">
-                    WSL：{wslStatusText(proxyStatus, t)}
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    WSL: {wslStatusText(proxyStatus, t)}
                   </p>
                 </div>
 
-                <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3.5">
-                  <Label className="text-xs font-semibold text-foreground">
-                    {t.proxyPortLabel}
-                  </Label>
+                <div className="space-y-2 py-3.5">
+                  <Label>{t.proxyPortLabel}</Label>
                   <div className="flex items-center gap-2">
                     <Input
                       type="number"
@@ -529,10 +521,10 @@ export function SettingsDialog({
                         setPortInput(event.target.value);
                         setConfirmPort(false);
                       }}
-                      className="h-8 w-32 rounded-md border-border bg-card font-mono text-xs"
+                      className="h-7 w-32 font-mono text-xs"
                     />
                     <Button
-                      size="xs"
+                      size="sm"
                       variant="outline"
                       disabled={proxyBusy || portInput.trim() === String(config.proxy.port)}
                       onClick={requestSavePort}
@@ -540,9 +532,9 @@ export function SettingsDialog({
                       {t.save}
                     </Button>
                   </div>
-                  <p className="text-[11px] text-muted-foreground">{t.proxyPortHint}</p>
+                  <p className="text-xs text-subtle-foreground">{t.proxyPortHint}</p>
                   {confirmPort ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-status-warn-bg px-3 py-2 text-xs text-status-warn">
                       <span>{t.proxyPortConfirm}</span>
                       <div className="flex items-center gap-1.5">
                         <Button
@@ -564,49 +556,47 @@ export function SettingsDialog({
                   ) : null}
                 </div>
 
-                <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3.5">
-                  <Label className="text-xs font-semibold text-foreground">
-                    {t.proxyTokenLabel}
-                  </Label>
+                <div className="space-y-2 py-3.5">
+                  <Label>{t.proxyTokenLabel}</Label>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <code className="min-w-0 flex-1 truncate rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+                    <code className="min-w-0 flex-1 truncate rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground">
                       {showToken ? config.proxy.token : maskToken(config.proxy.token)}
                     </code>
                     <Button
-                      size="icon-xs"
+                      size="icon-sm"
                       variant="outline"
                       onClick={() => setShowToken((v) => !v)}
                       aria-label={showToken ? t.hideKey : t.showKey}
                       title={showToken ? t.hideKey : t.showKey}
                     >
-                      {showToken ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+                      {showToken ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                     </Button>
                     <Button
-                      size="xs"
+                      size="sm"
                       variant="outline"
                       onClick={() => void copyToken()}
                     >
                       {copiedToken ? (
-                        <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
+                        <Check className="size-3.5 text-status-ok" />
                       ) : (
-                        <Copy className="size-3" />
+                        <Copy className="size-3.5" />
                       )}
                       {copiedToken ? t.copied : t.copyToken}
                     </Button>
                     <Button
-                      size="xs"
+                      size="sm"
                       variant="outline"
                       disabled={proxyBusy}
                       onClick={() => setConfirmResetToken(true)}
-                      className="text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-500/15"
+                      className="text-status-warn hover:bg-status-warn-bg hover:text-status-warn"
                     >
-                      <RotateCcw className="size-3" />
+                      <RotateCcw className="size-3.5" />
                       {t.resetToken}
                     </Button>
                   </div>
-                  <p className="text-[11px] text-muted-foreground">{t.proxyTokenHint}</p>
+                  <p className="text-xs text-subtle-foreground">{t.proxyTokenHint}</p>
                   {confirmResetToken ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-status-warn-bg px-3 py-2 text-xs text-status-warn">
                       <span>{t.resetTokenConfirm}</span>
                       <div className="flex items-center gap-1.5">
                         <Button
@@ -629,9 +619,9 @@ export function SettingsDialog({
                   ) : null}
                 </div>
 
-                <div className="space-y-2.5 rounded-lg border border-border bg-muted/25 p-3.5">
+                <div className="space-y-2 py-3.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-foreground">
+                    <span className="text-[13px] font-medium text-foreground">
                       {t.wslBridgeTitle}
                     </span>
                     <Button
@@ -653,58 +643,60 @@ export function SettingsDialog({
                       type="checkbox"
                       checked={config.proxy.auto_start_wsl_bridge}
                       onChange={(event) => void onToggleWslBridge(event.target.checked)}
-                      className="mt-0.5 size-4 rounded border-border accent-primary"
+                      className="mt-0.5 size-3.5 rounded accent-primary"
                     />
                     <span className="space-y-0.5">
                       <span className="block text-xs font-medium text-foreground">
                         {t.wslBridgeAutoLabel}
                       </span>
-                      <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                      <span className="block text-xs leading-relaxed text-muted-foreground">
                         {t.wslBridgeAutoHint}
                       </span>
                     </span>
                   </label>
                 </div>
 
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/25 p-3.5">
+                <label className="flex cursor-pointer items-start gap-2.5 py-3.5 last:pb-0">
                   <input
                     type="checkbox"
                     checked={autostartEnabled}
                     onChange={(event) => void onToggleAutostart(event.target.checked)}
-                    className="mt-0.5 size-4 rounded border-border accent-primary"
+                    className="mt-0.5 size-3.5 rounded accent-primary"
                   />
                   <span className="space-y-0.5">
-                    <span className="block text-xs font-semibold text-foreground">
+                    <span className="block text-[13px] font-medium text-foreground">
                       {t.autostartLabel}
                     </span>
-                    <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                    <span className="block text-xs leading-relaxed text-muted-foreground">
                       {t.autostartHint}
                     </span>
                   </span>
                 </label>
 
                 {proxyNotice ? (
-                  <p
-                    role="status"
-                    aria-live="polite"
-                    className={`rounded-lg border px-3 py-2 text-xs font-medium ${
-                      proxyNotice.kind === "success"
-                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
-                        : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300"
-                    }`}
-                  >
-                    {proxyNotice.text}
-                  </p>
+                  <div className="pt-3">
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      className={`rounded-md px-3 py-2 text-xs font-medium ${
+                        proxyNotice.kind === "success"
+                          ? "bg-status-ok-bg text-status-ok"
+                          : "bg-status-danger-bg text-status-danger"
+                      }`}
+                    >
+                      {proxyNotice.text}
+                    </p>
+                  </div>
                 ) : null}
               </div>
             ) : null}
 
             {tab === "sync" ? (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <Label className="text-xs font-bold text-foreground">
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-foreground">
                     {t.syncTitle}
-                  </Label>
+                  </span>
                   <Button
                     size="xs"
                     variant="outline"
@@ -718,34 +710,30 @@ export function SettingsDialog({
                   {t.syncHint}
                 </p>
 
-                <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] leading-relaxed text-sky-900 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200">
+                <div className="flex items-start gap-2 rounded-md bg-primary/10 px-3 py-2 text-xs leading-relaxed text-primary">
                   <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
                   <span>{t.syncPrivacyNote}</span>
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label className="text-xs font-medium text-muted-foreground">
-                    {t.gistTokenLabel}
-                  </Label>
+                  <Label>{t.gistTokenLabel}</Label>
                   <Input
                     value={sync.gist_token}
                     onChange={(event) => updateSync({ gist_token: event.target.value })}
                     placeholder="ghp_..."
                     type="password"
-                    className="h-8 rounded-md border-border bg-input font-mono text-xs"
+                    className="font-mono text-xs"
                   />
                 </div>
 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <Label className="text-xs font-medium text-muted-foreground">
-                      {t.gistIdLabel}
-                    </Label>
+                    <Label>{t.gistIdLabel}</Label>
                     {gistUrl ? (
                       <button
                         type="button"
                         onClick={() => openExternal(gistUrl)}
-                        className="flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                        className="flex cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline"
                       >
                         {t.openGist}
                         <ExternalLink className="size-3" />
@@ -756,80 +744,78 @@ export function SettingsDialog({
                     value={sync.gist_id}
                     onChange={(event) => updateSync({ gist_id: event.target.value })}
                     placeholder="gist_id"
-                    className="h-8 rounded-md border-border bg-input font-mono text-xs"
+                    className="font-mono text-xs"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label className="text-xs font-medium text-muted-foreground">
-                    {t.secretKey}
-                  </Label>
+                  <Label>{t.secretKey}</Label>
                   <Input
                     value={sync.secret_key ?? ""}
                     onChange={(event) => updateSync({ secret_key: event.target.value })}
                     placeholder={t.secretKeyOptional}
                     type="password"
-                    className="h-8 rounded-md border-border bg-input font-mono text-xs"
+                    className="font-mono text-xs"
                   />
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-3">
                   <Button
-                    size="xs"
+                    size="sm"
                     variant="outline"
                     onClick={() => void test()}
                     disabled={testing}
                   >
                     {testing ? (
-                      <Loader2 className="size-3 animate-spin" />
+                      <Loader2 className="size-3.5 animate-spin" />
                     ) : (
-                      <RefreshCw className="size-3" />
+                      <RefreshCw className="size-3.5" />
                     )}
                     {t.testConnection}
                   </Button>
                   <Button
-                    size="xs"
+                    size="sm"
                     variant="outline"
                     onClick={() => void runSync("push")}
                     disabled={Boolean(syncing)}
                   >
                     {syncing === "push" ? (
-                      <Loader2 className="size-3 animate-spin" />
+                      <Loader2 className="size-3.5 animate-spin" />
                     ) : (
-                      <ArrowUpFromLine className="size-3" />
+                      <ArrowUpFromLine className="size-3.5" />
                     )}
                     {t.push}
                   </Button>
                   <Button
-                    size="xs"
+                    size="sm"
                     variant="outline"
                     onClick={() => setConfirmPull(true)}
                     disabled={Boolean(syncing)}
                   >
                     {syncing === "pull" ? (
-                      <Loader2 className="size-3 animate-spin" />
+                      <Loader2 className="size-3.5 animate-spin" />
                     ) : (
-                      <ArrowDownToLine className="size-3" />
+                      <ArrowDownToLine className="size-3.5" />
                     )}
                     {t.pull}
                   </Button>
                   <Button
-                    size="xs"
+                    size="sm"
                     variant="outline"
                     onClick={() => void runSync("merge")}
                     disabled={Boolean(syncing)}
                   >
                     {syncing === "merge" ? (
-                      <Loader2 className="size-3 animate-spin" />
+                      <Loader2 className="size-3.5 animate-spin" />
                     ) : (
-                      <RefreshCw className="size-3" />
+                      <RefreshCw className="size-3.5" />
                     )}
                     {t.merge}
                   </Button>
                 </div>
 
                 {confirmPull ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-status-warn-bg px-3 py-2 text-xs text-status-warn">
                     <span>覆盖拉取会替换本地全部中转站与路由（保留本机代理与接入状态），确认继续？</span>
                     <div className="flex items-center gap-1.5">
                       <Button
@@ -855,17 +841,17 @@ export function SettingsDialog({
                   <p
                     role="status"
                     aria-live="polite"
-                    className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                    className={`rounded-md px-3 py-2 text-xs font-medium ${
                       syncNotice.kind === "success"
-                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
-                        : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300"
+                        ? "bg-status-ok-bg text-status-ok"
+                        : "bg-status-danger-bg text-status-danger"
                     }`}
                   >
                     {syncNotice.text}
                   </p>
                 ) : null}
                 {sync.last_synced_at ? (
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs text-subtle-foreground">
                     {t.lastSynced}: {new Date(sync.last_synced_at).toLocaleString()}
                   </p>
                 ) : null}
@@ -874,7 +860,7 @@ export function SettingsDialog({
           </div>
         </div>
 
-        <DialogFooter className="mt-0 shrink-0 gap-2 border-t border-border px-6 py-3.5">
+        <DialogFooter>
           <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
             {t.close}
           </Button>

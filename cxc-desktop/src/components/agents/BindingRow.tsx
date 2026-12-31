@@ -28,28 +28,44 @@ interface BindingRowProps {
   onTest: () => void;
 }
 
-function chips(
+function metaParts(
   binding: AgentConfig,
   supplier: Supplier | undefined,
+  alias: string,
   t: Messages,
 ): string[] {
-  const list: string[] = [];
-  if (binding.reasoning_effort) list.push(`${t.reasoning}: ${binding.reasoning_effort}`);
+  const parts: string[] = [];
+  const accountName = binding.key_id
+    ? supplier?.keys.find((key) => key.id === binding.key_id)?.name
+    : undefined;
+  const supplierLabel = supplier?.name ?? t.unknownSupplier;
+  parts.push(accountName ? `${supplierLabel} (${accountName})` : supplierLabel);
+  parts.push(PROTOCOL_LABELS[binding.protocol]);
+
+  const model = binding.model.trim();
+  if (model && model !== alias) {
+    parts.push(`→ ${model}`);
+  }
+
   const efforts =
     binding.supported_reasoning_efforts ??
     supplier?.models.find((item) => item.model === binding.model)?.reasoning_efforts;
-  if (efforts) {
-    list.push(efforts.length > 0 ? efforts.join("/") : t.noReasoningChip);
+  if (binding.reasoning_effort) {
+    const suffix = efforts && efforts.length > 0 ? ` (${efforts.join("/")})` : "";
+    parts.push(`${t.reasoning} ${binding.reasoning_effort}${suffix}`);
+  } else if (efforts) {
+    parts.push(efforts.length > 0 ? `${t.reasoning} ${efforts.join("/")}` : t.noReasoningChip);
   }
-  if (binding.plan_reasoning_effort) list.push(`plan: ${binding.plan_reasoning_effort}`);
-  if (binding.context_length) list.push(`${t.context}: ${binding.context_length}`);
-  if (binding.compact_ratio) list.push(`${t.compact}: ${binding.compact_ratio}%`);
-  if (binding.claude_behaves_as) list.push(`behavesAs: ${binding.claude_behaves_as}`);
-  if (binding.claude_models) list.push(t.claudeModels);
-  if (binding.claude_lock_effort_env) list.push("env lock");
-  if (binding.claude_auth_mode === "api_key") list.push("x-api-key");
-  if (binding.grok_web_search) list.push(`web_search: ${binding.grok_web_search.mode}`);
-  return list;
+
+  if (binding.plan_reasoning_effort) parts.push(`plan ${binding.plan_reasoning_effort}`);
+  if (binding.context_length) parts.push(`${t.context} ${binding.context_length}`);
+  if (binding.compact_ratio) parts.push(`${t.compact} ${binding.compact_ratio}%`);
+  if (binding.claude_behaves_as) parts.push(`behavesAs ${binding.claude_behaves_as}`);
+  if (binding.claude_models) parts.push(t.claudeModels);
+  if (binding.claude_lock_effort_env) parts.push("env lock");
+  if (binding.claude_auth_mode === "api_key") parts.push("x-api-key");
+  if (binding.grok_web_search) parts.push(`web_search ${binding.grok_web_search.mode}`);
+  return parts;
 }
 
 function latencyOf(supplier: Supplier | undefined, model: string) {
@@ -75,9 +91,7 @@ export function BindingRow({
   const model = binding.model.trim();
   const alias = (binding.alias || model).trim();
   const test = latencyOf(supplier, model);
-  const accountName = binding.key_id
-    ? supplier?.keys.find((key) => key.id === binding.key_id)?.name
-    : undefined;
+  const parts = metaParts(binding, supplier, alias, t);
 
   const copyAlias = async () => {
     if (!alias || !navigator.clipboard) return;
@@ -92,95 +106,81 @@ export function BindingRow({
 
   return (
     <div
-      className={`group relative flex flex-wrap items-start justify-between gap-3 rounded-xl border px-4 py-3.5 transition-colors ${
-        !binding.enabled
-          ? "border-border/70 bg-muted/25 opacity-65"
-          : isDefault
-            ? "border-primary/50 bg-primary/[0.06] dark:border-primary/45 dark:bg-primary/[0.1]"
-            : "border-border bg-card hover:border-border/80 hover:bg-muted/30"
+      className={`group relative flex flex-wrap items-center justify-between gap-3 border-b border-border py-3 pl-3 pr-1 transition-colors duration-150 hover:bg-accent/60 ${
+        !binding.enabled ? "opacity-55" : ""
       }`}
     >
+      {isDefault && binding.enabled ? (
+        <span
+          aria-hidden="true"
+          className="absolute top-2.5 bottom-2.5 left-0 w-[2.5px] rounded-full bg-primary"
+        />
+      ) : null}
+
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
           <button
             type="button"
             onClick={() => void copyAlias()}
             title={t.copyAlias}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 font-mono text-[13px] font-semibold text-foreground transition-colors hover:bg-muted"
+            className="inline-flex max-w-full cursor-pointer items-center gap-1.5 font-mono text-[13px] font-semibold text-foreground hover:underline"
           >
             <span className="truncate">{alias || t.notConfigured}</span>
             {copiedAlias ? (
-              <Check className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <Check className="size-3 shrink-0 text-status-ok" />
             ) : (
-              <Copy className="size-3 shrink-0 opacity-50 transition-opacity group-hover:opacity-90" />
+              <Copy className="size-3 shrink-0 text-subtle-foreground opacity-55 transition-opacity duration-150 group-hover:opacity-100" />
             )}
           </button>
 
+          {isDefault && binding.enabled ? (
+            <span className="shrink-0 text-xs font-medium text-primary">
+              {t.defaultBadge}
+            </span>
+          ) : null}
+
           {!binding.enabled ? (
-            <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+            <span className="shrink-0 text-xs text-subtle-foreground">
               {t.routeDisabledBadge}
             </span>
           ) : null}
 
           {test ? (
             <span
-              className={`font-mono text-xs font-medium tabular-nums ${
-                test.last_ok
-                  ? "text-emerald-600 dark:text-emerald-400"
-                  : "text-red-600 dark:text-red-400"
+              className={`shrink-0 font-mono text-xs tabular-nums ${
+                test.last_ok ? "text-status-ok" : "text-status-danger"
               }`}
               title={test.last_error}
             >
-              {test.last_ok
-                ? `${t.success} · ${test.latency_ms} ms`
-                : t.failed}
+              {test.last_ok ? `${test.latency_ms} ms` : t.failed}
             </span>
           ) : null}
         </div>
 
-        <p className="mt-1 truncate text-xs text-muted-foreground">
-          {supplier?.name ?? t.unknownSupplier}
-          {accountName ? ` · ${accountName}` : ""}
-          {" · "}
-          {PROTOCOL_LABELS[binding.protocol]}
-          {model && model !== alias ? (
-            <span className="font-mono text-[11px] opacity-85"> → {model}</span>
-          ) : null}
+        <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+          {parts.map((part, index) => (
+            <span key={`${index}-${part}`} className="inline-flex items-center gap-1.5">
+              {index > 0 ? <span className="text-border-strong">·</span> : null}
+              <span className={part.startsWith("→ ") ? "font-mono" : ""}>{part}</span>
+            </span>
+          ))}
         </p>
-
-        {chips(binding, supplier, t).length ? (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {chips(binding, supplier, t).map((chip) => (
-              <span
-                key={chip}
-                className="rounded-md border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
-              >
-                {chip}
-              </span>
-            ))}
-          </div>
-        ) : null}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
-        {isDefault && binding.enabled ? (
-          <span className="inline-flex h-7 items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-2.5 text-xs font-semibold text-primary">
-            <Star className="size-3 fill-current" />
-            {t.defaultBadge}
-          </span>
-        ) : (
+      <div className="flex shrink-0 items-center gap-0.5">
+        {!isDefault || !binding.enabled ? (
           <Button
             size="sm"
-            variant="outline"
+            variant="ghost"
             disabled={busy || !binding.enabled}
             onClick={onSetDefault}
-            className="h-7 gap-1 px-2 text-xs font-medium text-muted-foreground hover:border-primary/40 hover:text-primary"
+            className="text-muted-foreground hover:text-primary"
             title={t.setAsDefault}
           >
             <Star className="size-3" />
             <span className="hidden sm:inline">{t.setAsDefault}</span>
           </Button>
-        )}
+        ) : null}
 
         <Button
           variant="ghost"
@@ -189,8 +189,8 @@ export function BindingRow({
           onClick={onToggleEnabled}
           className={
             binding.enabled
-              ? "text-emerald-600 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-400"
-              : "text-muted-foreground hover:bg-muted hover:text-foreground"
+              ? "text-status-ok hover:bg-status-ok-bg hover:text-status-ok"
+              : "text-muted-foreground hover:text-foreground"
           }
           title={binding.enabled ? t.disableRoute : t.enableRoute}
           aria-label={binding.enabled ? t.disableRoute : t.enableRoute}
@@ -229,7 +229,7 @@ export function BindingRow({
           size="icon-sm"
           disabled={busy}
           onClick={onDelete}
-          className="text-red-600 hover:bg-red-500/10 hover:text-red-700 disabled:text-muted-foreground/30 dark:text-red-400"
+          className="text-status-danger hover:bg-status-danger-bg hover:text-status-danger"
           title={t.delete}
           aria-label={t.delete}
         >

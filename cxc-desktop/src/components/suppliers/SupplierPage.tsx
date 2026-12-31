@@ -1,21 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
-  AlertCircle,
-  CheckCircle2,
   Download,
   Edit2,
-  LayoutGrid,
-  List,
   Loader2,
   Plus,
   RefreshCw,
+  Search,
   Server,
   SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
-  XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,6 +24,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { CxcSelect } from "@/components/ui/select";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import type { Messages } from "@/lib/i18n";
 import type {
   Config,
@@ -38,69 +37,22 @@ import type {
   SupplierModelDefaultsInput,
 } from "@/lib/types";
 import { PROTOCOL_FULL_LABELS, PROTOCOL_LABELS, effectiveKey } from "@/lib/types";
-import { CxcSelect } from "@/components/ui/select";
 import { errorText } from "@/lib/utils";
 
-export const PROTOCOL_BADGE_CLASSES: Record<Protocol, string> = {
-  chat_completions:
-    "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300",
-  responses:
-    "border-purple-200 bg-purple-50 text-purple-700 dark:border-purple-500/30 dark:bg-purple-500/15 dark:text-purple-300",
-  messages:
-    "border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-500/30 dark:bg-orange-500/15 dark:text-orange-300",
-  genai:
-    "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300",
-};
-
-export function ProtocolBadges({
-  protocols,
-  compact = false,
-}: {
-  protocols: Protocol[];
-  compact?: boolean;
-}) {
-  if (protocols.length === 0) {
-    return (
-      <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-        unknown
-      </span>
-    );
-  }
-  return (
-    <div className="flex flex-wrap items-center gap-1">
-      {protocols.map((protocol) => (
-        <span
-          key={protocol}
-          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${PROTOCOL_BADGE_CLASSES[protocol]} ${compact ? "" : "px-2"}`}
-        >
-          {PROTOCOL_LABELS[protocol]}
-        </span>
-      ))}
-    </div>
-  );
-}
-
 function latencyClass(latency?: number) {
-  if (latency == null) return "text-muted-foreground/60";
-  if (latency < 200) return "text-sticker-green";
-  if (latency < 600) return "text-sticker-orange";
-  return "text-red-500";
+  if (latency == null) return "text-subtle-foreground";
+  if (latency < 400) return "text-status-ok";
+  if (latency < 900) return "text-status-warn";
+  return "text-status-danger";
 }
 
-function statusOf(supplier: Supplier): "ok" | "fail" | "unknown" {
+function statusOf(supplier: Supplier): StatusTone {
   const tested = supplier.models.filter((model) => model.last_ok != null);
-  if (tested.length === 0) return "unknown";
-  return tested.some((model) => model.last_ok) ? "ok" : "fail";
-}
-
-function statusDotClass(status: "ok" | "fail" | "unknown") {
-  if (status === "ok") return "bg-sticker-green shadow-[0_0_6px_rgba(26,174,57,0.35)]";
-  if (status === "fail") return "bg-red-500";
-  return "bg-muted-foreground/30";
+  if (tested.length === 0) return "idle";
+  return tested.some((model) => model.last_ok) ? "ok" : "danger";
 }
 
 function lastLatencyOf(supplier: Supplier): number | undefined {
-  // 按 last_test 时间戳取最近一次成功模型的延迟；若无时间戳则退回首个成功记录。
   const okModels = supplier.models.filter(
     (model) => model.last_ok === true && model.latency_ms != null,
   );
@@ -109,7 +61,6 @@ function lastLatencyOf(supplier: Supplier): number | undefined {
   return okModels[0]?.latency_ms;
 }
 
-/** 中转站延迟列文案：有成功结果显示毫秒，测试过但全失败显示「失败」。 */
 function latencyText(supplier: Supplier, t: Messages): string {
   const latency = lastLatencyOf(supplier);
   if (latency != null) return `${latency} ms`;
@@ -118,17 +69,16 @@ function latencyText(supplier: Supplier, t: Messages): string {
     : t.never;
 }
 
-/** 中转站延迟列配色：成功按延迟分档，全部失败标红，未测试置灰。 */
 function latencyColorClass(supplier: Supplier): string {
   const latency = lastLatencyOf(supplier);
   if (latency != null) return latencyClass(latency);
   return supplier.models.some((model) => model.last_ok != null)
-    ? "text-red-500"
-    : "text-muted-foreground/60";
+    ? "text-status-danger"
+    : "text-subtle-foreground";
 }
 
 function formatTime(value?: string) {
-  if (!value) return "—";
+  if (!value) return "";
   try {
     return new Date(value).toLocaleString();
   } catch {
@@ -136,292 +86,10 @@ function formatTime(value?: string) {
   }
 }
 
-type ViewMode = "list" | "cards";
-const VIEW_STORAGE_KEY = "cxc-supplier-view";
-
-function initialView(): ViewMode {
-  const stored = localStorage.getItem(VIEW_STORAGE_KEY);
-  return stored === "cards" || stored === "list" ? stored : "list";
-}
-
 interface TestProgressState {
   done: number;
   total: number;
   skipped: number;
-}
-
-interface SupplierActionsProps {
-  action?: string;
-  progress?: TestProgressState;
-  t: Messages;
-  onProbe: () => void;
-  onFetchModels: () => void;
-  onTestAll: () => void;
-  onCancelTestAll: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
-}
-
-function SupplierActions({
-  action,
-  progress,
-  t,
-  onProbe,
-  onFetchModels,
-  onTestAll,
-  onCancelTestAll,
-  onEdit,
-  onDelete,
-}: SupplierActionsProps) {
-  const isTesting = action === "test";
-  return (
-    <div className="flex items-center gap-1">
-      {isTesting && progress ? (
-        <span className="mr-0.5 font-mono text-[10px] font-semibold tabular-nums text-primary">
-          {progress.done}/{progress.total}
-        </span>
-      ) : null}
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        disabled={Boolean(action)}
-        onClick={onProbe}
-        title={t.probe}
-      >
-        {action === "probe" ? (
-          <Loader2 className="size-3 animate-spin" />
-        ) : (
-          <RefreshCw className="size-3" />
-        )}
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        disabled={Boolean(action)}
-        onClick={onFetchModels}
-        title={t.fetchModels}
-      >
-        {action === "models" ? (
-          <Loader2 className="size-3 animate-spin" />
-        ) : (
-          <Download className="size-3" />
-        )}
-      </Button>
-      {isTesting ? (
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={onCancelTestAll}
-          className="text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-400"
-          title={t.stopTest}
-          aria-label={t.stopTest}
-        >
-          <Square className="size-3 fill-current" />
-        </Button>
-      ) : (
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          disabled={Boolean(action)}
-          onClick={onTestAll}
-          title={t.testAll}
-        >
-          <Activity className="size-3" />
-        </Button>
-      )}
-      <span className="mx-0.5 h-4 w-px bg-border/60" />
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        disabled={Boolean(action)}
-        onClick={onEdit}
-        title={t.editSupplier}
-      >
-        <Edit2 className="size-3" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        disabled={Boolean(action)}
-        onClick={onDelete}
-        className="text-red-500 hover:bg-red-500/10 hover:text-red-600"
-        title={t.delete}
-      >
-        <Trash2 className="size-3" />
-      </Button>
-    </div>
-  );
-}
-
-function SupplierCard({
-  supplier,
-  action,
-  progress,
-  t,
-  onOpen,
-  onProbe,
-  onFetchModels,
-  onTestAll,
-  onCancelTestAll,
-  onEdit,
-  onDelete,
-}: {
-  supplier: Supplier;
-  action?: string;
-  progress?: TestProgressState;
-  t: Messages;
-  onOpen: () => void;
-  onProbe: () => void;
-  onFetchModels: () => void;
-  onTestAll: () => void;
-  onCancelTestAll: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  const status = statusOf(supplier);
-
-  return (
-    <div
-      className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xs transition-colors hover:border-primary/40"
-      onClick={onOpen}
-    >
-      <div className="flex items-start justify-between gap-3 p-4 pb-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className={`size-2 shrink-0 rounded-full ${statusDotClass(status)}`} />
-            <h3 className="truncate text-sm font-bold text-foreground">{supplier.name}</h3>
-          </div>
-          {supplier.remark ? (
-            <p className="mt-1 line-clamp-1 text-[11px] text-muted-foreground">
-              {supplier.remark}
-            </p>
-          ) : null}
-          <p className="mt-0.5 text-[10px] text-muted-foreground/70">
-            {supplier.keys.length} {t.accountsCount}
-          </p>
-        </div>
-        <ProtocolBadges protocols={supplier.protocols} />
-      </div>
-
-      <div className="space-y-2 px-4 pb-3">
-        <p className="truncate font-mono text-[11px] text-muted-foreground/80">
-          {supplier.base_url}
-        </p>
-        <div className="flex items-center justify-between text-[10.5px]">
-          <span className="font-medium text-muted-foreground/80">
-            {supplier.models.length} {t.modelsCount}
-          </span>
-          <span className={`font-bold ${latencyColorClass(supplier)}`}>
-            {latencyText(supplier, t)}
-          </span>
-        </div>
-        <div className="flex items-center justify-between text-[10px] text-muted-foreground/60">
-          <span>{t.lastProbe}</span>
-          <span>{formatTime(supplier.last_probe)}</span>
-        </div>
-      </div>
-
-      <div
-        className="mt-auto flex items-center justify-end border-t border-white/40 bg-white/10 px-3 py-2 dark:border-white/[0.05] dark:bg-white/[0.02]"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <SupplierActions
-          action={action}
-          progress={progress}
-          t={t}
-          onProbe={onProbe}
-          onFetchModels={onFetchModels}
-          onTestAll={onTestAll}
-          onCancelTestAll={onCancelTestAll}
-          onEdit={onEdit}
-          onDelete={onDelete}
-        />
-      </div>
-    </div>
-  );
-}
-
-function SupplierListRow({
-  supplier,
-  action,
-  progress,
-  t,
-  onOpen,
-  onProbe,
-  onFetchModels,
-  onTestAll,
-  onCancelTestAll,
-  onEdit,
-  onDelete,
-}: {
-  supplier: Supplier;
-  action?: string;
-  progress?: TestProgressState;
-  t: Messages;
-  onOpen: () => void;
-  onProbe: () => void;
-  onFetchModels: () => void;
-  onTestAll: () => void;
-  onCancelTestAll: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  const status = statusOf(supplier);
-
-  return (
-    <tr
-      className="group cursor-pointer border-t border-border transition-colors first:border-t-0 hover:bg-muted/40"
-      onClick={onOpen}
-    >
-      <td className="border-l-2 border-transparent px-4 py-2.5 transition-colors group-hover:border-primary/60">
-        <div className="flex items-center gap-2">
-          <span className={`size-2 shrink-0 rounded-full ${statusDotClass(status)}`} />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="truncate text-xs font-bold text-foreground">
-                {supplier.name}
-              </span>
-              {supplier.remark ? (
-                <span className="hidden truncate text-[10px] text-muted-foreground/70 lg:inline">
-                  {supplier.remark}
-                </span>
-              ) : null}
-            </div>
-            <p className="truncate font-mono text-[10px] text-muted-foreground/70">
-              {supplier.base_url}
-            </p>
-          </div>
-        </div>
-      </td>
-      <td className="px-3 py-2.5">
-        <ProtocolBadges protocols={supplier.protocols} compact />
-      </td>
-      <td className="px-3 py-2.5 text-center font-mono text-[10.5px] text-muted-foreground">
-        {supplier.keys.length}
-      </td>
-      <td className="px-3 py-2.5 text-center font-mono text-[10.5px] text-muted-foreground">
-        {supplier.models.length}
-      </td>
-      <td className={`px-3 py-2.5 text-right font-mono text-[10.5px] font-bold ${latencyColorClass(supplier)}`}>
-        {latencyText(supplier, t)}
-      </td>
-      <td className="px-3 py-2.5" onClick={(event) => event.stopPropagation()}>
-        <div className="flex justify-end">
-          <SupplierActions
-            action={action}
-            progress={progress}
-            t={t}
-            onProbe={onProbe}
-            onFetchModels={onFetchModels}
-            onTestAll={onTestAll}
-            onCancelTestAll={onCancelTestAll}
-            onEdit={onEdit}
-            onDelete={onDelete}
-          />
-        </div>
-      </td>
-    </tr>
-  );
 }
 
 interface SupplierPageProps {
@@ -479,45 +147,13 @@ export function SupplierPage({
   onUpdateModelDefaults,
   onProbeReasoning,
 }: SupplierPageProps) {
-  const [detailId, setDetailId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => config.suppliers[0]?.id ?? null,
+  );
   const [testKeyId, setTestKeyId] = useState<string | undefined>(undefined);
   const [editingModel, setEditingModel] = useState<SupplierModel | null>(null);
-  const [view, setView] = useState<ViewMode>(initialView);
   const [modelQuery, setModelQuery] = useState("");
   const [modelFilter, setModelFilter] = useState<"all" | "ok" | "fail">("all");
-  const detail = config.suppliers.find((supplier) => supplier.id === detailId) ?? null;
-  const testAccount = effectiveKey(detail ?? undefined, testKeyId);
-  const enabledModelsCount = detail
-    ? detail.models.filter((item) => item.enabled !== false).length
-    : 0;
-
-  useEffect(() => {
-    setModelQuery("");
-    setModelFilter("all");
-    setTestKeyId(undefined);
-  }, [detailId]);
-
-  const filteredModels = useMemo(() => {
-    if (!detail) return [];
-    const q = modelQuery.trim().toLowerCase();
-    return detail.models.filter((item) => {
-      if (modelFilter === "ok" && item.last_ok !== true) return false;
-      if (modelFilter === "fail" && item.last_ok !== false) return false;
-      if (q && !item.model.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [detail, modelQuery, modelFilter]);
-
-  const protocolsFor = (model: SupplierModel): Protocol[] => {
-    if (model.protocols.length) return model.protocols;
-    if (detail?.protocols.length) return detail.protocols;
-    return ["chat_completions", "responses", "messages", "genai"];
-  };
-
-  const changeView = (next: ViewMode) => {
-    setView(next);
-    localStorage.setItem(VIEW_STORAGE_KEY, next);
-  };
 
   const suppliers = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -535,15 +171,54 @@ export function SupplierPage({
     });
   }, [config.suppliers, search]);
 
+  const active =
+    suppliers.find((supplier) => supplier.id === selectedId) ??
+    suppliers[0] ??
+    null;
+
+  useEffect(() => {
+    if (active && active.id !== selectedId) {
+      setSelectedId(active.id);
+    }
+  }, [active, selectedId]);
+
+  useEffect(() => {
+    setModelQuery("");
+    setModelFilter("all");
+    setTestKeyId(undefined);
+  }, [active?.id]);
+
+  const testAccount = effectiveKey(active ?? undefined, testKeyId);
+  const enabledModelsCount = active
+    ? active.models.filter((item) => item.enabled !== false).length
+    : 0;
+
+  const filteredModels = useMemo(() => {
+    if (!active) return [];
+    const q = modelQuery.trim().toLowerCase();
+    return active.models.filter((item) => {
+      if (modelFilter === "ok" && item.last_ok !== true) return false;
+      if (modelFilter === "fail" && item.last_ok !== false) return false;
+      if (q && !item.model.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [active, modelQuery, modelFilter]);
+
+  const protocolsFor = (model: SupplierModel): Protocol[] => {
+    if (model.protocols.length) return model.protocols;
+    if (active?.protocols.length) return active.protocols;
+    return ["chat_completions", "responses", "messages", "genai"];
+  };
+
   if (config.suppliers.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/40 bg-card/10 py-20">
-        <Server className="size-9 text-muted-foreground/40" />
-        <div className="text-center">
-          <p className="text-sm font-bold text-foreground/85">{t.noSuppliers}</p>
-          <p className="mt-1.5 text-xs text-muted-foreground">{t.addFirstSupplier}</p>
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-card py-20 text-center">
+        <Server className="size-8 text-subtle-foreground/60" />
+        <div>
+          <p className="text-[13px] font-medium text-foreground">{t.noSuppliers}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{t.addFirstSupplier}</p>
         </div>
-        <Button onClick={onAdd} className="mt-3 h-8 rounded-full px-4 text-xs font-semibold">
+        <Button size="sm" onClick={onAdd} className="mt-1">
           <Plus className="size-3.5" />
           {t.addSupplier}
         </Button>
@@ -551,303 +226,334 @@ export function SupplierPage({
     );
   }
 
-  const rowProps = (supplier: Supplier) => ({
-    supplier,
-    action: busy[supplier.id],
-    progress: testProgress[supplier.id],
-    t,
-    onOpen: () => setDetailId(supplier.id),
-    onProbe: () => onProbe(supplier),
-    onFetchModels: () => onFetchModels(supplier),
-    onTestAll: () => onTestAll(supplier),
-    onCancelTestAll: () => onCancelTestAll(supplier.id),
-    onEdit: () => onEdit(supplier),
-    onDelete: () => onDelete(supplier),
-  });
+  const activeAction = active ? busy[active.id] : undefined;
+  const activeProgress = active ? testProgress[active.id] : undefined;
+  const isTestingActive = activeAction === "test";
 
   return (
-    <>
-      <div className="mb-2.5 flex items-center justify-between">
-        <span className="text-[10px] font-extrabold uppercase tracking-wider text-muted-foreground/70">
-          {suppliers.length} {t.suppliersCount}
-        </span>
-        <div className="flex h-7 items-center rounded-lg border border-border/60 bg-muted/30 p-0.5">
-          {(
-            [
-              { key: "list" as ViewMode, icon: List, label: t.viewList },
-              { key: "cards" as ViewMode, icon: LayoutGrid, label: t.viewCards },
-            ]
-          ).map(({ key, icon: Icon, label }) => (
-            <button
-              key={key}
-              onClick={() => changeView(key)}
-              title={label}
-              aria-label={label}
-              aria-pressed={view === key}
-              className={`flex h-full items-center gap-1 rounded-md px-2 text-[10px] font-bold transition-all ${
-                view === key
-                  ? "border border-border/10 bg-card/70 text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Icon className="size-3" />
-              <span className="hidden sm:inline">{label}</span>
-            </button>
-          ))}
+    <div className="flex h-full min-h-0 w-full flex-col md:flex-row">
+      <nav
+        aria-label={t.sectionSuppliers}
+        className="flex shrink-0 flex-col border-b border-border bg-background md:h-full md:w-[248px] md:border-r md:border-b-0"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-3 pb-2">
+          <span className="truncate text-xs font-medium text-muted-foreground">
+            {t.sectionSuppliers} ({suppliers.length})
+          </span>
+          <Button size="xs" onClick={onAdd} title={t.addSupplier}>
+            <Plus className="size-3" />
+            {t.addShort}
+          </Button>
         </div>
-      </div>
 
-      {suppliers.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border/40 bg-card/10 py-12 text-center text-xs text-muted-foreground">
-          {t.emptySearch}
-        </div>
-      ) : view === "cards" ? (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {suppliers.map((supplier) => (
-            <SupplierCard key={supplier.id} {...rowProps(supplier)} />
-          ))}
-        </div>
-      ) : (
-        <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
-          <table className="w-full text-left">
-            <thead className="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
-              <tr>
-                <th className="px-4 py-2 font-bold">{t.supplierName}</th>
-                <th className="px-3 py-2 font-bold">{t.protocols}</th>
-                <th className="px-3 py-2 text-center font-bold">{t.accounts}</th>
-                <th className="px-3 py-2 text-center font-bold">{t.models}</th>
-                <th className="px-3 py-2 text-right font-bold">{t.latency}</th>
-                <th className="px-3 py-2 text-right font-bold">{t.actions}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {suppliers.map((supplier) => (
-                <SupplierListRow key={supplier.id} {...rowProps(supplier)} />
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+        <div className="max-h-56 min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3 md:max-h-none">
+          {suppliers.length === 0 ? (
+            <p className="px-2 py-6 text-center text-xs text-muted-foreground">
+              {t.emptySearch}
+            </p>
+          ) : (
+            <div className="space-y-0.5">
+              {suppliers.map((supplier) => {
+                const selected = supplier.id === active?.id;
+                const status = statusOf(supplier);
+                const progress = testProgress[supplier.id];
+                const isTesting = busy[supplier.id] === "test";
+                const protoText =
+                  supplier.protocols.length > 0
+                    ? supplier.protocols.map((p) => PROTOCOL_LABELS[p]).join(" / ")
+                    : "—";
+                return (
+                  <button
+                    key={supplier.id}
+                    type="button"
+                    onClick={() => setSelectedId(supplier.id)}
+                    aria-current={selected ? "true" : undefined}
+                    className={`group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
+                      selected
+                        ? "bg-primary/[0.08] text-foreground"
+                        : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                    }`}
+                  >
+                    {selected ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-2 bottom-2 left-0 w-[2.5px] rounded-full bg-primary"
+                      />
+                    ) : null}
 
-      <Dialog open={detail != null} onOpenChange={(open) => !open && setDetailId(null)}>
-        <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden rounded-2xl border-border/50 bg-card/95 p-6 shadow-2xl backdrop-blur-xl sm:max-w-3xl">
-          <DialogHeader className="mb-4 shrink-0 gap-1.5 border-b border-border/30 pb-4">
-            <DialogTitle className="flex items-center gap-2 text-base font-bold tracking-tight">
-              <Server className="size-4 text-primary" />
-              {detail?.name}
-            </DialogTitle>
-            <DialogDescription className="truncate font-mono text-[11px]">
-              {detail?.base_url}
-            </DialogDescription>
-          </DialogHeader>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <StatusDot tone={status} size="sm" />
+                        <span className="truncate text-[13px] font-medium text-foreground">
+                          {supplier.name}
+                        </span>
+                      </span>
+                      <span className="mt-0.5 block truncate pl-3 text-xs text-subtle-foreground">
+                        {supplier.models.length} {t.models} · {protoText}
+                      </span>
+                    </span>
 
-          {detail ? (
-            <div className="min-h-0 overflow-y-auto pr-1">
-              <div className="mb-3 space-y-2">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <ProtocolBadges protocols={detail.protocols} />
-                  <span className="whitespace-nowrap text-[10px] text-muted-foreground">
-                    {t.modelsEnabledSummary(enabledModelsCount, detail.models.length)}
-                  </span>
-                  <span className="text-[10px] text-muted-foreground/40">·</span>
-                  <span className="whitespace-nowrap text-[10px] text-muted-foreground">
-                    {detail.keys.length} {t.accountsCount}
-                  </span>
+                    <span
+                      className={`shrink-0 font-mono text-xs tabular-nums ${
+                        isTesting ? "text-primary" : latencyColorClass(supplier)
+                      }`}
+                    >
+                      {isTesting && progress
+                        ? `${progress.done}/${progress.total}`
+                        : latencyText(supplier, t)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </nav>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
+        {!active ? (
+          <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+            {t.emptySearch}
+          </div>
+        ) : (
+          <>
+            <header className="shrink-0 border-b border-border px-6 pt-4 pb-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                    <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
+                      {active.name}
+                    </h2>
+                    {active.protocols.length > 0 ? (
+                      <span className="text-xs text-muted-foreground">
+                        {active.protocols.map((p) => PROTOCOL_LABELS[p]).join(" · ")}
+                      </span>
+                    ) : null}
+                    {active.remark ? (
+                      <span className="truncate text-xs text-subtle-foreground">
+                        · {active.remark}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div
+                    className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-subtle-foreground"
+                    title={
+                      active.last_probe
+                        ? `${t.lastProbe}: ${formatTime(active.last_probe)}`
+                        : undefined
+                    }
+                  >
+                    <span className="truncate font-mono">{active.base_url}</span>
+                    <span className="text-border-strong">·</span>
+                    <span>
+                      {active.keys.length} {t.accountsCount}
+                    </span>
+                    <span className="text-border-strong">·</span>
+                    <span>
+                      {t.modelsEnabledSummary(enabledModelsCount, active.models.length)}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={Boolean(busy[detail.id])}
-                      onClick={() => onProbe(detail)}
-                    >
-                      {busy[detail.id] === "probe" ? (
-                        <Loader2 className="size-3 animate-spin" />
-                      ) : (
-                        <RefreshCw className="size-3" />
-                      )}
-                      {t.probe}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={Boolean(busy[detail.id])}
-                      onClick={() => onFetchModels(detail)}
-                    >
-                      {busy[detail.id] === "models" ? (
-                        <Loader2 className="size-3 animate-spin" />
-                      ) : (
-                        <Download className="size-3" />
-                      )}
-                      {t.fetchModels}
-                    </Button>
-                  </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={Boolean(activeAction)}
+                    onClick={() => onProbe(active)}
+                  >
+                    {activeAction === "probe" ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="size-3.5" />
+                    )}
+                    {t.probe}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={Boolean(activeAction)}
+                    onClick={() => onFetchModels(active)}
+                  >
+                    {activeAction === "models" ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Download className="size-3.5" />
+                    )}
+                    {t.fetchModels}
+                  </Button>
 
-                  <div className="flex items-center gap-1.5">
-                    <span className="whitespace-nowrap text-[9px] font-bold uppercase tracking-wider text-muted-foreground/70">
-                      {t.testAccount}
-                    </span>
+                  {active.keys.length > 1 ? (
                     <div className="w-24">
                       <CxcSelect
                         value={testAccount?.id ?? ""}
                         onValueChange={(value) => setTestKeyId(value)}
-                        options={detail.keys.map((key) => ({
+                        options={active.keys.map((key) => ({
                           value: key.id,
                           label: key.name,
                         }))}
-                        size="xs"
+                        size="sm"
                       />
                     </div>
-                    {busy[detail.id] === "test" ? (
-                      <>
-                        {testProgress[detail.id] ? (
-                          <span className="font-mono text-[11px] font-semibold tabular-nums text-primary">
-                            {testProgress[detail.id].done}/{testProgress[detail.id].total}
-                          </span>
-                        ) : null}
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => onCancelTestAll(detail.id)}
-                          className="border-amber-300/80 text-amber-700 hover:bg-amber-50 dark:border-amber-500/40 dark:text-amber-300 dark:hover:bg-amber-500/15"
-                        >
-                          <Square className="size-3 fill-current" />
-                          {t.stopTest}
-                        </Button>
-                      </>
-                    ) : (
+                  ) : null}
+
+                  {isTestingActive ? (
+                    <>
+                      {activeProgress ? (
+                        <span className="px-1 font-mono text-xs font-medium tabular-nums text-primary">
+                          {activeProgress.done}/{activeProgress.total}
+                        </span>
+                      ) : null}
                       <Button
                         size="sm"
-                        disabled={Boolean(busy[detail.id])}
-                        onClick={() => onTestAll(detail, testAccount?.id)}
+                        variant="outline"
+                        onClick={() => onCancelTestAll(active.id)}
+                        className="border-border-strong text-status-warn hover:bg-status-warn-bg hover:text-status-warn"
                       >
-                        <Activity className="size-3" />
-                        {t.testAll}
+                        <Square className="size-3 fill-current" />
+                        {t.stopTest}
                       </Button>
-                    )}
-                  </div>
+                    </>
+                  ) : (
+                    <Button
+                      size="sm"
+                      disabled={Boolean(activeAction)}
+                      onClick={() => onTestAll(active, testAccount?.id)}
+                    >
+                      <Activity className="size-3.5" />
+                      {t.testAll}
+                    </Button>
+                  )}
+
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    disabled={Boolean(activeAction)}
+                    onClick={() => onEdit(active)}
+                    title={t.editSupplier}
+                    aria-label={t.editSupplier}
+                  >
+                    <Edit2 className="size-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    disabled={Boolean(activeAction)}
+                    onClick={() => onDelete(active)}
+                    className="text-status-danger hover:bg-status-danger-bg hover:text-status-danger"
+                    title={t.delete}
+                    aria-label={t.delete}
+                  >
+                    <Trash2 className="size-3.5" />
+                  </Button>
                 </div>
               </div>
 
-              {detail.models.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-border py-10 text-center text-xs text-muted-foreground">
+              {active.models.length > 0 ? (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="relative w-56">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-subtle-foreground" />
+                    <Input
+                      value={modelQuery}
+                      onChange={(event) => setModelQuery(event.target.value)}
+                      placeholder={t.filterModelsInSupplier}
+                      className="h-7 pl-8 text-xs"
+                    />
+                  </div>
+                  <SegmentedControl<"all" | "ok" | "fail">
+                    value={modelFilter}
+                    onChange={setModelFilter}
+                    size="sm"
+                    options={[
+                      { value: "all", label: t.filterAll },
+                      { value: "ok", label: t.filterSuccess },
+                      { value: "fail", label: t.filterFailed },
+                    ]}
+                  />
+                </div>
+              ) : null}
+            </header>
+
+            <div className="flex-1 overflow-y-auto overscroll-contain px-6 py-2">
+              {active.models.length === 0 ? (
+                <div className="my-4 rounded-lg border border-dashed border-border py-14 text-center text-xs text-muted-foreground">
                   {t.noModels}
                 </div>
               ) : (
-                <>
-                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <input
-                      value={modelQuery}
-                      onChange={(event) => setModelQuery(event.target.value)}
-                      placeholder={t.searchModelsPlaceholder}
-                      className="h-8 w-52 rounded-md border border-border bg-input px-2.5 text-xs outline-none placeholder:text-muted-foreground/65 focus:border-primary"
-                    />
-                    <div className="flex items-center gap-1 rounded-lg border border-border bg-muted/60 p-0.5">
-                      {(
-                        [
-                          { id: "all" as const, label: t.filterAll },
-                          { id: "ok" as const, label: t.filterSuccess },
-                          { id: "fail" as const, label: t.filterFailed },
-                        ]
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setModelFilter(opt.id)}
-                          className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                            modelFilter === opt.id
-                              ? "bg-card text-foreground shadow-xs"
-                              : "text-muted-foreground hover:text-foreground"
-                          }`}
+                <table className="w-full table-fixed border-collapse text-left">
+                  <thead>
+                    <tr className="border-b border-border text-xs font-medium text-subtle-foreground">
+                      <th className="w-11 py-2 pr-2 font-medium">{t.enableModel.slice(0, 2)}</th>
+                      <th className="px-2 py-2 font-medium">{t.supplierModelsColumn}</th>
+                      <th className="w-32 px-2 py-2 font-medium">{t.status}</th>
+                      <th className="w-20 py-2 pl-2 text-right font-medium">{t.actions}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredModels.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={4}
+                          className="py-10 text-center text-xs text-muted-foreground"
                         >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="overflow-hidden rounded-xl border border-border">
-                    <table className="w-full table-fixed text-left text-xs">
-                      <thead className="bg-muted/50 text-[11px] uppercase tracking-wider text-muted-foreground">
-                        <tr>
-                          <th className="w-11 px-2 py-2 text-center font-semibold">
-                            <span className="sr-only">{t.enableModel}</span>
-                          </th>
-                          <th className="px-3 py-2 font-semibold">{t.model}</th>
-                          <th className="w-[152px] px-3 py-2 font-semibold">{t.status}</th>
-                          <th className="w-[72px] px-2 py-2 text-right font-semibold">
-                            <span className="sr-only">{t.actions}</span>
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {filteredModels.length === 0 ? (
-                          <tr>
-                            <td
-                              colSpan={4}
-                              className="px-3 py-6 text-center text-xs text-muted-foreground"
-                            >
-                              {t.emptySearch}
-                            </td>
-                          </tr>
-                        ) : (
-                          filteredModels.map((model) => (
-                            <ModelRow
-                              key={model.model}
-                              model={model}
-                              protocols={protocolsFor(model)}
-                              busy={Boolean(busy[detail.id])}
-                              keyName={
-                                detail.keys.find((key) => key.id === model.tested_key_id)?.name
-                              }
-                              t={t}
-                              onToggleEnabled={() =>
-                                void onToggleModelEnabled(
-                                  detail.id,
-                                  model.model,
-                                  model.enabled === false,
-                                )
-                              }
-                              onConfigure={() => setEditingModel(model)}
-                              onTestAll={() =>
-                                onTestModelAll(
-                                  detail,
-                                  model.model,
-                                  protocolsFor(model),
-                                  testAccount?.id,
-                                )
-                              }
-                            />
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
+                          {t.emptySearch}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredModels.map((model) => (
+                        <ModelRow
+                          key={model.model}
+                          model={model}
+                          protocols={protocolsFor(model)}
+                          busy={Boolean(activeAction)}
+                          keyName={
+                            active.keys.find((key) => key.id === model.tested_key_id)?.name
+                          }
+                          t={t}
+                          onToggleEnabled={() =>
+                            void onToggleModelEnabled(
+                              active.id,
+                              model.model,
+                              model.enabled === false,
+                            )
+                          }
+                          onConfigure={() => setEditingModel(model)}
+                          onTestAll={() =>
+                            onTestModelAll(
+                              active,
+                              model.model,
+                              protocolsFor(model),
+                              testAccount?.id,
+                            )
+                          }
+                        />
+                      ))
+                    )}
+                  </tbody>
+                </table>
               )}
             </div>
-          ) : null}
-        </DialogContent>
-      </Dialog>
+          </>
+        )}
+      </div>
 
-      {detail && editingModel ? (
+      {active && editingModel ? (
         <ModelDefaultsDialog
-          supplier={detail}
+          supplier={active}
           model={editingModel}
           keyId={testAccount?.id}
           t={t}
           onClose={() => setEditingModel(null)}
           onSave={async (input) => {
-            await onUpdateModelDefaults(detail.id, editingModel.model, input);
+            await onUpdateModelDefaults(active.id, editingModel.model, input);
             setEditingModel(null);
           }}
           onProbeReasoning={(protocol) =>
-            onProbeReasoning(detail.id, editingModel.model, protocol, testAccount?.id)
+            onProbeReasoning(active.id, editingModel.model, protocol, testAccount?.id)
           }
         />
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -968,38 +674,33 @@ function ModelDefaultsDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent
-        className="flex max-h-[85vh] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-6 shadow-2xl sm:max-w-md"
-        data-key-id={keyId ?? ""}
-      >
-        <DialogHeader className="mb-4 shrink-0 border-b border-border pb-3">
-          <DialogTitle className="text-base font-bold">{t.modelDefaultsTitle}</DialogTitle>
-          <DialogDescription className="truncate font-mono text-xs text-muted-foreground">
+      <DialogContent className="max-h-[85vh] sm:max-w-md" data-key-id={keyId ?? ""}>
+        <DialogHeader>
+          <DialogTitle>{t.modelDefaultsTitle}</DialogTitle>
+          <DialogDescription className="truncate font-mono">
             {model.model}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 space-y-3.5 overflow-y-auto pr-1">
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          <p className="text-xs leading-relaxed text-muted-foreground">
             {t.modelDefaultsDesc}
           </p>
 
-          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-muted/35 px-3 py-2.5">
+          <label className="flex cursor-pointer items-center gap-2.5">
             <input
               type="checkbox"
               checked={enabled}
               onChange={(event) => setEnabled(event.target.checked)}
-              className="size-4 rounded border-border accent-primary"
+              className="size-3.5 rounded accent-primary"
             />
-            <span className="text-xs font-semibold text-foreground">
+            <span className="text-[13px] font-medium text-foreground">
               {t.modelEnabledLabel}
             </span>
           </label>
 
-          <div className="space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground">
-              {t.modelDefaultProtocol}
-            </Label>
+          <div className="space-y-1.5 border-t border-border pt-3.5">
+            <Label>{t.modelDefaultProtocol}</Label>
             <CxcSelect
               value={defaultProtocol}
               onValueChange={setDefaultProtocol}
@@ -1013,11 +714,9 @@ function ModelDefaultsDialog({
             />
           </div>
 
-          <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
+          <div className="space-y-3 border-t border-border pt-3.5">
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground">
-                {t.reasoningEffort}
-              </Label>
+              <Label>{t.reasoningEffort}</Label>
               <CxcSelect
                 value={reasoningEffort}
                 onValueChange={setReasoningEffort}
@@ -1031,11 +730,9 @@ function ModelDefaultsDialog({
               />
             </div>
 
-            <div className="space-y-1.5 border-t border-border/60 pt-2">
+            <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <Label className="text-[11px] font-semibold text-muted-foreground">
-                  {t.supportedReasoningLabel}
-                </Label>
+                <Label>{t.supportedReasoningLabel}</Label>
                 <Button
                   type="button"
                   size="xs"
@@ -1059,10 +756,10 @@ function ModelDefaultsDialog({
                       key={lvl}
                       type="button"
                       onClick={() => toggleEffort(lvl)}
-                      className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium transition-colors ${
+                      className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-xs font-medium transition-colors duration-150 ${
                         active
                           ? "border-primary/50 bg-primary/10 text-primary"
-                          : "border-border bg-card text-muted-foreground hover:text-foreground"
+                          : "border-border bg-background text-muted-foreground hover:text-foreground"
                       }`}
                     >
                       {lvl}
@@ -1071,29 +768,23 @@ function ModelDefaultsDialog({
                 })}
               </div>
               {notice ? (
-                <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                  {notice}
-                </p>
+                <p className="text-xs text-status-ok">{notice}</p>
               ) : null}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 border-t border-border pt-3.5">
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground">
-                {t.contextLength}
-              </Label>
+              <Label>{t.contextLength}</Label>
               <Input
                 value={contextLength}
                 onChange={(event) => setContextLength(event.target.value)}
                 placeholder="200k / 500k / 1m"
-                className="h-9 rounded-md border-border bg-input font-mono text-xs"
+                className="font-mono text-xs"
               />
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground">
-                {t.compactRatio}
-              </Label>
+              <Label>{t.compactRatio}</Label>
               <Input
                 type="number"
                 min={70}
@@ -1102,19 +793,19 @@ function ModelDefaultsDialog({
                 value={compactRatio}
                 onChange={(event) => setCompactRatio(event.target.value)}
                 placeholder="70–100"
-                className="h-9 rounded-md border-border bg-input font-mono text-xs"
+                className="font-mono text-xs"
               />
             </div>
           </div>
 
           {error ? (
-            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300">
+            <p className="rounded-md bg-status-danger-bg px-3 py-2 text-xs text-status-danger">
               {error}
             </p>
           ) : null}
         </div>
 
-        <DialogFooter className="mt-4 shrink-0 border-t border-border pt-3">
+        <DialogFooter>
           <Button size="sm" variant="ghost" onClick={onClose} disabled={saving}>
             {t.cancel}
           </Button>
@@ -1140,7 +831,6 @@ function ModelRow({
 }: {
   model: SupplierModel;
   protocols: Protocol[];
-  /** 中转站级操作（探测 / 拉取 / 全部测试）进行中时禁用本行。 */
   busy: boolean;
   keyName?: string;
   t: Messages;
@@ -1148,7 +838,6 @@ function ModelRow({
   onConfigure: () => void;
   onTestAll: () => Promise<void>;
 }) {
-  // 测试状态按行独立：只让被点的那一行转圈。
   const [testing, setTesting] = useState(false);
   const locked = busy || testing;
   const isEnabled = model.enabled !== false;
@@ -1163,85 +852,76 @@ function ModelRow({
     }
   };
 
+  const metaParts: string[] = [];
+  if (protocols.length > 0) {
+    metaParts.push(protocols.map((p) => PROTOCOL_LABELS[p]).join(" / "));
+  }
+  if (model.default_protocol) {
+    metaParts.push(`${t.defaultBadge}: ${PROTOCOL_LABELS[model.default_protocol]}`);
+  }
+  if (model.reasoning_effort) {
+    metaParts.push(`${t.reasoning} ${model.reasoning_effort}`);
+  }
+  if (model.context_length) {
+    metaParts.push(model.context_length);
+  }
+  if (model.compact_ratio) {
+    metaParts.push(`${model.compact_ratio}%`);
+  }
+  if (!isEnabled) {
+    metaParts.push(t.modelDisabledTag);
+  }
+
   return (
-    <tr className={`border-t border-border/40 align-middle transition-colors ${isEnabled ? "" : "opacity-55"}`}>
-      <td className="px-2 py-2 text-center">
+    <tr
+      className={`border-b border-border align-middle transition-colors duration-150 hover:bg-accent/60 ${
+        isEnabled ? "" : "opacity-55"
+      }`}
+    >
+      <td className="py-2.5 pr-2">
         <input
           type="checkbox"
           checked={isEnabled}
           onChange={onToggleEnabled}
           title={isEnabled ? t.disableModel : t.enableModel}
           aria-label={isEnabled ? t.disableModel : t.enableModel}
-          className="size-3.5 cursor-pointer rounded border-border accent-primary"
+          className="size-3.5 cursor-pointer rounded accent-primary"
         />
       </td>
-      <td className="px-3 py-2">
-        <span
-          className="block truncate font-mono text-[10.5px] text-foreground/85"
+      <td className="px-2 py-2.5">
+        <div
+          className="truncate font-mono text-[13px] font-medium text-foreground"
           title={model.model}
         >
           {model.model}
-        </span>
-        <div className="mt-1 flex flex-wrap items-center gap-1">
-          <ProtocolBadges protocols={protocols} compact />
-          {!isEnabled ? (
-            <span className="rounded border border-border bg-muted px-1 py-0 text-[9.5px] font-medium text-muted-foreground">
-              {t.modelDisabledTag}
-            </span>
-          ) : null}
-          {model.default_protocol ? (
-            <span className="rounded border border-border bg-muted/60 px-1 py-0 text-[9.5px] text-muted-foreground">
-              默认:{PROTOCOL_LABELS[model.default_protocol]}
-            </span>
-          ) : null}
-          {model.reasoning_effort ? (
-            <span className="rounded border border-border bg-muted/60 px-1 py-0 text-[9.5px] text-muted-foreground">
-              {model.reasoning_effort}
-            </span>
-          ) : null}
-          {model.context_length ? (
-            <span className="rounded border border-border bg-muted/60 px-1 py-0 font-mono text-[9.5px] text-muted-foreground">
-              {model.context_length}
-            </span>
-          ) : null}
-          {model.compact_ratio ? (
-            <span className="rounded border border-border bg-muted/60 px-1 py-0 font-mono text-[9.5px] text-muted-foreground">
-              {model.compact_ratio}%
-            </span>
-          ) : null}
+        </div>
+        <div className="mt-0.5 truncate text-xs text-subtle-foreground">
+          {metaParts.length > 0 ? metaParts.join(" · ") : t.modelDefaultFollow}
         </div>
       </td>
-      <td className="px-3 py-2">
-        <div
-          className="flex items-center gap-1 whitespace-nowrap"
-          title={model.last_ok === false ? model.last_error : undefined}
-        >
+      <td
+        className="px-2 py-2.5 text-xs"
+        title={model.last_ok === false ? model.last_error : undefined}
+      >
+        <div className="whitespace-nowrap font-mono tabular-nums">
           {model.last_ok == null ? (
-            <AlertCircle className="size-3 shrink-0 text-muted-foreground/40" />
+            <span className="text-subtle-foreground">{t.never}</span>
           ) : model.last_ok ? (
-            <CheckCircle2 className="size-3 shrink-0 text-sticker-green" />
-          ) : (
-            <XCircle className="size-3 shrink-0 text-red-500" />
-          )}
-          <span className="text-[10.5px] text-muted-foreground">
-            {model.last_ok == null ? t.never : model.last_ok ? t.success : t.failed}
-          </span>
-          {model.last_ok === true && model.latency_ms != null ? (
-            <span
-              className={`font-mono text-[10px] font-bold tabular-nums ${latencyClass(model.latency_ms)}`}
-            >
-              {model.latency_ms} ms
+            <span className="text-status-ok">
+              {model.latency_ms != null ? `${model.latency_ms} ms` : t.success}
             </span>
-          ) : null}
+          ) : (
+            <span className="text-status-danger">{t.failed}</span>
+          )}
         </div>
         {keyName ? (
-          <span className="mt-0.5 block truncate text-[9px] text-muted-foreground/60">
+          <span className="mt-0.5 block truncate text-xs text-subtle-foreground">
             {keyName}
           </span>
         ) : null}
       </td>
-      <td className="px-2 py-2 text-right">
-        <div className="flex items-center justify-end gap-0.5">
+      <td className="py-2.5 pl-2 text-right">
+        <div className="inline-flex items-center gap-0.5">
           <Button
             variant="ghost"
             size="icon-sm"
@@ -1249,7 +929,7 @@ function ModelRow({
             title={t.configureModelDefaults}
             aria-label={t.configureModelDefaults}
           >
-            <SlidersHorizontal className="size-3" />
+            <SlidersHorizontal className="size-3.5" />
           </Button>
           <Button
             variant="ghost"
@@ -1257,11 +937,12 @@ function ModelRow({
             disabled={locked}
             onClick={() => void runTest()}
             title={t.testThisModel}
+            aria-label={t.testThisModel}
           >
             {testing ? (
-              <Loader2 className="size-3 animate-spin" />
+              <Loader2 className="size-3.5 animate-spin" />
             ) : (
-              <Activity className="size-3" />
+              <Activity className="size-3.5" />
             )}
           </Button>
         </div>

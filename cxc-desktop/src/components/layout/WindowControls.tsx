@@ -19,18 +19,24 @@ export function WindowControls() {
   return (
     <div className="mr-1 flex items-center gap-1.5">
       <button
+        type="button"
         onClick={() => run("close")}
-        className="size-3 rounded-full border border-black/10 bg-[#ff5f57] transition-transform hover:scale-110"
+        aria-label="Close"
+        className="size-3 rounded-full border border-black/10 bg-[#ff5f57] transition-transform duration-150 hover:scale-110"
         title="Close"
       />
       <button
+        type="button"
         onClick={() => run("minimize")}
-        className="size-3 rounded-full border border-black/10 bg-[#febc2e] transition-transform hover:scale-110"
+        aria-label="Minimize"
+        className="size-3 rounded-full border border-black/10 bg-[#febc2e] transition-transform duration-150 hover:scale-110"
         title="Minimize"
       />
       <button
+        type="button"
         onClick={() => run("maximize")}
-        className="size-3 rounded-full border border-black/10 bg-[#28c840] transition-transform hover:scale-110"
+        aria-label="Maximize"
+        className="size-3 rounded-full border border-black/10 bg-[#28c840] transition-transform duration-150 hover:scale-110"
         title="Maximize"
       />
     </div>
@@ -41,24 +47,30 @@ export function WindowsWindowControls() {
   if (isMac) return null;
 
   return (
-    <div className="ml-1 flex h-8 shrink-0 items-center gap-0.5 border-l border-border/40 pl-1">
+    <div className="ml-1 flex h-7 shrink-0 items-center gap-0.5 border-l border-border pl-1.5">
       <button
+        type="button"
         onClick={() => run("minimize")}
-        className="flex size-7 items-center justify-center rounded-md text-foreground/70 transition-colors hover:bg-muted/80 hover:text-foreground"
+        aria-label="Minimize"
+        className="flex size-6 items-center justify-center rounded text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground"
         title="Minimize"
       >
         <Minus className="size-3.5" />
       </button>
       <button
+        type="button"
         onClick={() => run("maximize")}
-        className="flex size-7 items-center justify-center rounded-md text-foreground/70 transition-colors hover:bg-muted/80 hover:text-foreground"
+        aria-label="Maximize"
+        className="flex size-6 items-center justify-center rounded text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground"
         title="Maximize"
       >
         <Square className="size-3" />
       </button>
       <button
+        type="button"
         onClick={() => run("close")}
-        className="flex size-7 items-center justify-center rounded-md text-foreground/70 transition-colors hover:bg-red-500 hover:text-white"
+        aria-label="Close"
+        className="flex size-6 items-center justify-center rounded text-muted-foreground transition-colors duration-150 hover:bg-red-500 hover:text-white"
         title="Close"
       >
         <X className="size-3.5" />

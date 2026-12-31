@@ -1,0 +1,92 @@
+:root {
+  /* Surfaces */
+  --background: #f5f7fa;
+  --foreground: #11141a;
+  --card: #ffffff;
+  --card-foreground: #11141a;
+  --popover: #ffffff;
+  --popover-foreground: #11141a;
+
+  /* Brand & interactive */
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: #1e293b;
+  --secondary-foreground: #ffffff;
+  --muted: #eef1f5;
+  --muted-foreground: #525b6a;
+  --subtle-foreground: #6c7686;
+  --accent: #f1f4f8;
+  --accent-foreground: #11141a;
+  --destructive: #dc2626;
+
+  /* Borders & fields */
+  --border: #e3e7ee;
+  --border-strong: #cfd6e2;
+  --input: #f8f9fb;
+  --ring: #2563eb;
+  --radius: 0.5rem;
+
+  /* Semantic status */
+  --status-ok: #15803d;
+  --status-ok-dot: #16a34a;
+  --status-ok-bg: rgba(22, 163, 74, 0.1);
+  --status-warn: #b45309;
+  --status-warn-dot: #d97706;
+  --status-warn-bg: rgba(217, 119, 6, 0.1);
+  --status-danger: #dc2626;
+  --status-danger-bg: rgba(220, 38, 38, 0.09);
+
+  /* Motion & type scale */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --text-title: 1rem;
+  --text-body: 0.8125rem;
+  --text-meta: 0.75rem;
+
+  /* Scrollbars */
+  --scrollbar-thumb: rgba(17, 20, 26, 0.16);
+  --scrollbar-thumb-hover: rgba(17, 20, 26, 0.28);
+  --scrollbar-thumb-active: rgba(17, 20, 26, 0.42);
+}
+
+.dark {
+  /* Surfaces */
+  --background: #0d1015;
+  --foreground: #eef1f6;
+  --card: #141820;
+  --card-foreground: #eef1f6;
+  --popover: #181d27;
+  --popover-foreground: #eef1f6;
+
+  /* Brand & interactive */
+  --primary: #4f8cff;
+  --primary-foreground: #09111e;
+  --secondary: #222733;
+  --secondary-foreground: #eef1f6;
+  --muted: #1b202b;
+  --muted-foreground: #9ba4b4;
+  --subtle-foreground: #768092;
+  --accent: #1b202b;
+  --accent-foreground: #eef1f6;
+  --destructive: #f87171;
+
+  /* Borders & fields */
+  --border: #222733;
+  --border-strong: #313847;
+  --input: #0f1218;
+  --ring: #4f8cff;
+
+  /* Semantic status */
+  --status-ok: #4ade80;
+  --status-ok-dot: #22c55e;
+  --status-ok-bg: rgba(34, 197, 94, 0.14);
+  --status-warn: #fbbf24;
+  --status-warn-dot: #f59e0b;
+  --status-warn-bg: rgba(245, 158, 11, 0.15);
+  --status-danger: #f87171;
+  --status-danger-bg: rgba(248, 113, 113, 0.14);
+
+  /* Scrollbars */
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
+  --scrollbar-thumb-active: rgba(255, 255, 255, 0.4);
+}

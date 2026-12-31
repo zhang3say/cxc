@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { CxcSelect } from "@/components/ui/select";
 import { ModelPicker } from "@/components/ui/model-picker";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { errorText } from "@/lib/utils";
 import type { Messages } from "@/lib/i18n";
 import type {
@@ -603,10 +604,10 @@ export function BindingDialog({
         onEscapeKeyDown={(event) => {
           if (pickerOpen) event.preventDefault();
         }}
-        className="flex max-h-[88vh] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-6 shadow-2xl sm:max-w-lg"
+        className="max-h-[88vh] sm:max-w-lg"
       >
-        <DialogHeader className="mb-4 shrink-0 gap-1.5 border-b border-border pb-4">
-          <DialogTitle className="text-base font-bold tracking-tight">
+        <DialogHeader>
+          <DialogTitle>
             {supplierBinding
               ? t.editSupplierBinding
               : binding
@@ -615,45 +616,31 @@ export function BindingDialog({
                   ? t.newSupplierBinding
                   : t.newBinding}
           </DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
+          <DialogDescription>
             {AGENT_LABELS[agent]} · {envLabel ?? ENV_LABELS[env]}
             {isDefault ? ` · ${t.defaultBadge}` : ""}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {!isEditing ? (
-            <div className="flex rounded-lg border border-border bg-muted/60 p-0.5">
-              {(
-                [
-                  { id: "relay" as const, label: t.bindingModeRelay },
-                  { id: "single" as const, label: t.bindingModeSingle },
-                ]
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    setMode(opt.id);
-                    setError(null);
-                  }}
-                  className={`flex-1 rounded-md py-1.5 text-xs font-semibold transition-colors ${
-                    mode === opt.id
-                      ? "bg-card text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl<"relay" | "single">
+              value={mode}
+              onChange={(next) => {
+                setMode(next);
+                setError(null);
+              }}
+              fullWidth
+              options={[
+                { value: "relay", label: t.bindingModeRelay },
+                { value: "single", label: t.bindingModeSingle },
+              ]}
+            />
           ) : null}
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground">
-                {t.protocols}
-              </Label>
+              <Label>{t.protocols}</Label>
               <CxcSelect
                 value={protocol}
                 onValueChange={(value) => chooseProtocol(value as Protocol)}
@@ -664,9 +651,7 @@ export function BindingDialog({
               />
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground">
-                {t.selectSupplier}
-              </Label>
+              <Label>{t.selectSupplier}</Label>
               <CxcSelect
                 value={supplierId}
                 onValueChange={chooseSupplier}
@@ -684,9 +669,7 @@ export function BindingDialog({
 
           {supplier && supplier.keys.length > 0 ? (
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground">
-                {t.selectAccount}
-              </Label>
+              <Label>{t.selectAccount}</Label>
               <CxcSelect
                 value={keyId}
                 onValueChange={setKeyId}
@@ -707,35 +690,33 @@ export function BindingDialog({
           ) : null}
 
           {compatibleSuppliers.length === 0 ? (
-            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
+            <p className="rounded-md bg-status-warn-bg px-3 py-2 text-xs text-status-warn">
               {t.protocolMissing}
             </p>
           ) : null}
 
           {mode === "relay" ? (
-            <div className="rounded-lg border border-border bg-muted/35 px-3 py-2.5 text-xs">
-              <p className="font-semibold text-foreground">
+            <div className="border-t border-border pt-3.5 text-xs">
+              <p className="font-medium text-foreground">
                 {t.supplierModelsPreviewCount(
                   relayEnabledModelCount,
                   supplier?.models.length ?? 0,
                 )}
               </p>
-              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+              <p className="mt-1 leading-relaxed text-muted-foreground">
                 {t.supplierBindingHint}
               </p>
               {(agent === "antigravity" || agent === "agy") &&
               relayEnabledModelCount > 32 ? (
-                <p className="mt-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                <p className="mt-1.5 font-medium text-status-warn">
                   {t.antigravityLimitWarn(relayEnabledModelCount)}
                 </p>
               ) : null}
             </div>
           ) : (
-            <>
+            <div className="space-y-3.5 border-t border-border pt-3.5">
               <div className="space-y-1.5">
-                <Label className="text-xs font-semibold text-muted-foreground">
-                  {t.model}
-                </Label>
+                <Label>{t.model}</Label>
                 <ModelPicker
                   value={model}
                   models={supplier?.models ?? []}
@@ -767,9 +748,7 @@ export function BindingDialog({
               </div>
 
               <div className="space-y-1.5">
-                <Label className="text-xs font-semibold text-muted-foreground">
-                  {t.aliasLabel}
-                </Label>
+                <Label>{t.aliasLabel}</Label>
                 <Input
                   value={alias}
                   onChange={(event) => {
@@ -777,39 +756,39 @@ export function BindingDialog({
                     setAlias(event.target.value);
                   }}
                   placeholder={t.aliasPlaceholder}
-                  className={`h-9 rounded-md bg-input font-mono text-xs ${
+                  className={`font-mono text-xs ${
                     alias.trim() && aliasError
-                      ? "border-red-400 focus-visible:ring-red-400/30"
-                      : "border-border"
+                      ? "border-status-danger focus-visible:border-status-danger focus-visible:ring-destructive/20"
+                      : ""
                   }`}
                 />
                 {alias.trim() && aliasError ? (
-                  <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                  <p className="text-xs font-medium text-status-danger">
                     {aliasError}
                   </p>
                 ) : overridesRelayModel ? (
-                  <p className="text-[11px] font-medium text-primary">
+                  <p className="text-xs font-medium text-primary">
                     {t.overrideHint}
                   </p>
                 ) : (
-                  <p className="text-[11px] text-muted-foreground">{t.aliasHint}</p>
+                  <p className="text-xs text-subtle-foreground">{t.aliasHint}</p>
                 )}
               </div>
-            </>
+            </div>
           )}
 
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/35 p-3">
+          <label className="flex cursor-pointer items-start gap-2.5 border-t border-border pt-3.5">
             <input
               type="checkbox"
               checked={enabled}
               onChange={(event) => setEnabled(event.target.checked)}
-              className="mt-0.5 size-4 rounded border-border accent-primary"
+              className="mt-0.5 size-3.5 rounded accent-primary"
             />
             <span className="space-y-0.5">
-              <span className="block text-xs font-semibold text-foreground">
+              <span className="block text-[13px] font-medium text-foreground">
                 {t.routeEnabledLabel}
               </span>
-              <span className="block text-[11px] leading-relaxed text-muted-foreground">
+              <span className="block text-xs leading-relaxed text-muted-foreground">
                 {t.routeEnabledHint}
               </span>
             </span>
@@ -819,10 +798,10 @@ export function BindingDialog({
             <div
               role="status"
               aria-live="polite"
-              className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+              className={`rounded-md px-3 py-2 text-xs font-medium ${
                 testResult.ok
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
-                  : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300"
+                  ? "bg-status-ok-bg text-status-ok"
+                  : "bg-status-danger-bg text-status-danger"
               }`}
             >
               {testResult.ok ? t.success : t.failed} · {testResult.latency_ms} ms
@@ -831,10 +810,8 @@ export function BindingDialog({
           ) : null}
 
           {agent === "claude" || agent === "claude_desktop" ? (
-            <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3">
-              <Label className="text-xs font-semibold text-muted-foreground">
-                {t.claudeBehavesAsLabel}
-              </Label>
+            <div className="space-y-1.5 border-t border-border pt-3.5">
+              <Label>{t.claudeBehavesAsLabel}</Label>
               <CxcSelect
                 value={claudeBehavesAs}
                 onValueChange={setClaudeBehavesAs}
@@ -846,19 +823,17 @@ export function BindingDialog({
                   })),
                 ]}
               />
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-xs text-subtle-foreground">
                 {t.claudeBehavesAsHint}
               </p>
             </div>
           ) : null}
 
           {capabilities.reasoning_effort ? (
-            <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
+            <div className="space-y-3 border-t border-border pt-3.5">
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold text-muted-foreground">
-                    {t.reasoningEffort}
-                  </Label>
+                  <Label>{t.reasoningEffort}</Label>
                   <CxcSelect
                     value={reasoning}
                     onValueChange={setReasoning}
@@ -873,9 +848,7 @@ export function BindingDialog({
                 </div>
                 {capabilities.plan_reasoning_effort ? (
                   <div className="space-y-1.5">
-                    <Label className="text-xs font-semibold text-muted-foreground">
-                      {t.planReasoningEffort}
-                    </Label>
+                    <Label>{t.planReasoningEffort}</Label>
                     <CxcSelect
                       value={planReasoning}
                       onValueChange={setPlanReasoning}
@@ -892,66 +865,64 @@ export function BindingDialog({
               </div>
 
               {mode === "single" ? (
-                <div className="space-y-1.5 border-t border-border/60 pt-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <Label className="text-[11px] font-semibold text-muted-foreground">
-                    {t.supportedReasoningLabel}
-                  </Label>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={probingReasoning || saving || !supplierId || !model.trim()}
-                    onClick={() => void runProbeReasoning()}
-                  >
-                    {probingReasoning ? (
-                      <Loader2 className="size-3 animate-spin" />
-                    ) : (
-                      <Sparkles className="size-3" />
-                    )}
-                    {probingReasoning ? t.probingReasoning : t.probeReasoning}
-                  </Button>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {REASONING_OPTIONS[agent].map((lvl) => {
-                    const active = supportedEfforts?.includes(lvl) ?? false;
-                    return (
-                      <button
-                        key={lvl}
-                        type="button"
-                        onClick={() => toggleSupportedEffort(lvl)}
-                        className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium transition-colors ${
-                          active
-                            ? "border-primary/50 bg-primary/10 text-primary"
-                            : "border-border bg-card text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        {lvl}
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  {t.supportedReasoningHint}
-                </p>
-                {reasoningNotice ? (
-                  <p
-                    role="status"
-                    aria-live="polite"
-                    className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium ${
-                      reasoningNotice.kind === "ok"
-                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
-                        : reasoningNotice.kind === "warn"
-                          ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200"
-                          : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300"
-                    }`}
-                  >
-                    {reasoningNotice.text}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label>{t.supportedReasoningLabel}</Label>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={probingReasoning || saving || !supplierId || !model.trim()}
+                      onClick={() => void runProbeReasoning()}
+                    >
+                      {probingReasoning ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="size-3" />
+                      )}
+                      {probingReasoning ? t.probingReasoning : t.probeReasoning}
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {REASONING_OPTIONS[agent].map((lvl) => {
+                      const active = supportedEfforts?.includes(lvl) ?? false;
+                      return (
+                        <button
+                          key={lvl}
+                          type="button"
+                          onClick={() => toggleSupportedEffort(lvl)}
+                          className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-xs font-medium transition-colors duration-150 ${
+                            active
+                              ? "border-primary/50 bg-primary/10 text-primary"
+                              : "border-border bg-background text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {lvl}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-xs leading-relaxed text-subtle-foreground">
+                    {t.supportedReasoningHint}
                   </p>
-                ) : null}
+                  {reasoningNotice ? (
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      className={`rounded-md px-2.5 py-1.5 text-xs font-medium ${
+                        reasoningNotice.kind === "ok"
+                          ? "bg-status-ok-bg text-status-ok"
+                          : reasoningNotice.kind === "warn"
+                            ? "bg-status-warn-bg text-status-warn"
+                            : "bg-status-danger-bg text-status-danger"
+                      }`}
+                    >
+                      {reasoningNotice.text}
+                    </p>
+                  ) : null}
                 </div>
               ) : (
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-subtle-foreground">
                   {t.supplierFallbackDefaults}
                 </p>
               )}
@@ -959,20 +930,20 @@ export function BindingDialog({
           ) : null}
 
           {capabilities.claude_effort_lock || capabilities.claude_auth_mode ? (
-            <div className="space-y-3 rounded-lg border border-border bg-muted/40 p-3">
+            <div className="space-y-3 border-t border-border pt-3.5">
               {capabilities.claude_effort_lock ? (
                 <label className="flex cursor-pointer items-start gap-2.5">
                   <input
                     type="checkbox"
                     checked={claudeLockEffortEnv}
                     onChange={(event) => setClaudeLockEffortEnv(event.target.checked)}
-                    className="mt-0.5 size-4 rounded border-border accent-primary"
+                    className="mt-0.5 size-3.5 rounded accent-primary"
                   />
                   <span className="space-y-0.5">
-                    <span className="block text-xs font-semibold text-foreground">
+                    <span className="block text-[13px] font-medium text-foreground">
                       {t.claudeLockEffortEnv}
                     </span>
-                    <span className="block text-[11px] leading-relaxed text-muted-foreground">
+                    <span className="block text-xs leading-relaxed text-muted-foreground">
                       {t.claudeLockEffortEnvHint}
                     </span>
                   </span>
@@ -980,9 +951,7 @@ export function BindingDialog({
               ) : null}
               {capabilities.claude_auth_mode ? (
                 <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold text-muted-foreground">
-                    {t.claudeAuthMode}
-                  </Label>
+                  <Label>{t.claudeAuthMode}</Label>
                   <CxcSelect
                     value={claudeAuthMode}
                     onValueChange={(value) => setClaudeAuthMode(value as ClaudeAuthMode)}
@@ -996,55 +965,51 @@ export function BindingDialog({
             </div>
           ) : null}
 
-          <div className="grid grid-cols-2 gap-3">
-            {capabilities.context_length ? (
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold text-muted-foreground">
-                  {t.contextLength}
-                </Label>
-                {agent === "claude" || agent === "claude_desktop" ? (
-                  <CxcSelect
-                    value={context}
-                    onValueChange={setContext}
-                    options={[
-                      { value: "", label: t.none },
-                      { value: "1m", label: "1m" },
-                    ]}
-                  />
-                ) : (
+          {capabilities.context_length || capabilities.compact_ratio ? (
+            <div className="grid grid-cols-2 gap-3 border-t border-border pt-3.5">
+              {capabilities.context_length ? (
+                <div className="space-y-1.5">
+                  <Label>{t.contextLength}</Label>
+                  {agent === "claude" || agent === "claude_desktop" ? (
+                    <CxcSelect
+                      value={context}
+                      onValueChange={setContext}
+                      options={[
+                        { value: "", label: t.none },
+                        { value: "1m", label: "1m" },
+                      ]}
+                    />
+                  ) : (
+                    <Input
+                      value={context}
+                      onChange={(event) => setContext(event.target.value)}
+                      placeholder="200k / 500k / 1m"
+                      className="font-mono text-xs"
+                    />
+                  )}
+                </div>
+              ) : null}
+              {capabilities.compact_ratio ? (
+                <div className="space-y-1.5">
+                  <Label>{t.compactRatio}</Label>
                   <Input
-                    value={context}
-                    onChange={(event) => setContext(event.target.value)}
-                    placeholder="200k / 500k / 1m"
-                    className="h-9 rounded-md border-border bg-input font-mono text-xs"
+                    type="number"
+                    min={70}
+                    max={100}
+                    step={1}
+                    value={compact}
+                    onChange={(event) => setCompact(event.target.value)}
+                    placeholder="70–100"
+                    className="font-mono text-xs"
                   />
-                )}
-              </div>
-            ) : null}
-            {capabilities.compact_ratio ? (
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold text-muted-foreground">
-                  {t.compactRatio}
-                </Label>
-                <Input
-                  type="number"
-                  min={70}
-                  max={100}
-                  step={1}
-                  value={compact}
-                  onChange={(event) => setCompact(event.target.value)}
-                  placeholder="70–100"
-                  className="h-9 rounded-md border-border bg-input font-mono text-xs"
-                />
-              </div>
-            ) : null}
-          </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {capabilities.claude_models ? (
-            <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
-              <Label className="text-xs font-semibold text-muted-foreground">
-                {t.claudeModels}
-              </Label>
+            <div className="space-y-2 border-t border-border pt-3.5">
+              <Label>{t.claudeModels}</Label>
               <div className="grid grid-cols-2 gap-2">
                 {[
                   { label: t.opus, value: opus, set: setOpus },
@@ -1058,19 +1023,17 @@ export function BindingDialog({
                     value={item.value}
                     onChange={(event) => item.set(event.target.value)}
                     placeholder={item.label}
-                    className="h-8 rounded-md border-border bg-card font-mono text-xs"
+                    className="h-7 font-mono text-xs"
                   />
                 ))}
               </div>
-              <p className="text-[11px] text-muted-foreground">{t.claudeModelsHint}</p>
+              <p className="text-xs text-subtle-foreground">{t.claudeModelsHint}</p>
             </div>
           ) : null}
 
           {capabilities.grok_web_search ? (
-            <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
-              <Label className="text-xs font-semibold text-muted-foreground">
-                {t.webSearch}
-              </Label>
+            <div className="space-y-2 border-t border-border pt-3.5">
+              <Label>{t.webSearch}</Label>
               <CxcSelect
                 value={webSearchMode}
                 onValueChange={(value) => setWebSearchMode(value as GrokWebSearch["mode"])}
@@ -1086,20 +1049,20 @@ export function BindingDialog({
                   value={webSearchModel}
                   onChange={(event) => setWebSearchModel(event.target.value)}
                   placeholder={t.model}
-                  className="h-8 rounded-md border-border bg-card font-mono text-xs"
+                  className="h-7 font-mono text-xs"
                 />
               ) : null}
             </div>
           ) : null}
 
           {error ? (
-            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300">
+            <p className="rounded-md bg-status-danger-bg px-3 py-2 text-xs text-status-danger">
               {error}
             </p>
           ) : null}
         </div>
 
-        <DialogFooter className="mt-4 shrink-0 gap-2 border-t border-border pt-4">
+        <DialogFooter>
           <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
             {t.cancel}
           </Button>

@@ -10,8 +10,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { errorText } from "@/lib/utils";
 import { Label } from "@/components/ui/label";
+import { errorText } from "@/lib/utils";
 import type { Messages } from "@/lib/i18n";
 import type { Supplier, SupplierInput, SupplierKeyInput } from "@/lib/types";
 
@@ -29,11 +29,8 @@ interface KeyDraft {
   name: string;
   apiKey: string;
   remark: string;
-  /** 已有账号的 Key 掩码，用于提示「留空保留」。 */
   masked: string;
-  /** 已保存的完整 Key，仅用于点眼睛查看；新建账号为空。 */
   savedKey: string;
-  /** 当前是否明文显示 Key。 */
   revealed: boolean;
 }
 
@@ -111,7 +108,6 @@ export function SupplierDialog({
     ]);
   };
 
-  /** 切换明文查看：显示时填入已保存的 Key，隐藏时若未改动则清空以保留原 Key。 */
   const toggleReveal = (index: number) => {
     setKeys((current) =>
       current.map((key, position) => {
@@ -178,57 +174,45 @@ export function SupplierDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="flex max-h-[88vh] flex-col gap-0 overflow-hidden rounded-2xl border-border/50 bg-card/95 p-6 shadow-2xl backdrop-blur-xl sm:max-w-lg">
-        <DialogHeader className="mb-4 shrink-0 gap-1.5 border-b border-border/30 pb-4">
-          <DialogTitle className="text-base font-bold tracking-tight">
-            {supplier ? t.editSupplier : t.addSupplier}
-          </DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
-            {t.supplierDialogHint}
-          </DialogDescription>
+      <DialogContent className="max-h-[88vh] sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{supplier ? t.editSupplier : t.addSupplier}</DialogTitle>
+          <DialogDescription>{t.supplierDialogHint}</DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           <div className="space-y-1.5">
-            <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
-              {t.supplierName}
-            </Label>
+            <Label>{t.supplierName}</Label>
             <Input
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="openrouter"
-              className="h-9 rounded-md border-border/30 bg-muted/10 text-xs focus:border-primary/60 focus:bg-background/80 focus-visible:ring-primary/40"
             />
           </div>
 
           <div className="space-y-1.5">
-            <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
-              {t.baseUrl}
-            </Label>
+            <Label>{t.baseUrl}</Label>
             <Input
               value={baseUrl}
               onChange={(event) => setBaseUrl(event.target.value)}
               placeholder="https://api.example.com/v1"
-              className="h-9 rounded-md border-border/30 bg-muted/10 font-mono text-xs focus:border-primary/60 focus:bg-background/80 focus-visible:ring-primary/40"
+              className="font-mono text-xs"
             />
           </div>
 
           <div className="space-y-1.5">
-            <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
-              {t.remark}
-            </Label>
+            <Label>{t.remark}</Label>
             <Input
               value={remark}
               onChange={(event) => setRemark(event.target.value)}
               placeholder={t.remark}
-              className="h-9 rounded-md border-border/30 bg-muted/10 text-xs focus:border-primary/60 focus:bg-background/80 focus-visible:ring-primary/40"
             />
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2 border-t border-border pt-3.5">
             <div className="flex items-center justify-between">
-              <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
-                {t.accounts} {keys.length}
+              <Label>
+                {t.accounts} ({keys.length})
               </Label>
               <Button size="xs" variant="outline" onClick={addKey} disabled={saving}>
                 <Plus className="size-3" />
@@ -236,14 +220,14 @@ export function SupplierDialog({
               </Button>
             </div>
 
-            <div className="space-y-2">
+            <div className="divide-y divide-border">
               {keys.map((key, index) => {
                 const isDefault = key.id != null && key.id === defaultKeyId;
                 return (
                   <div
                     key={key.id ?? `new-${index}`}
                     data-account-index={index}
-                    className="rounded-lg border border-border/40 bg-muted/10 p-2.5"
+                    className="space-y-2 py-3 first:pt-1 last:pb-1"
                   >
                     <div className="flex items-center gap-1.5">
                       <Input
@@ -252,11 +236,11 @@ export function SupplierDialog({
                           updateKey(index, { name: event.target.value })
                         }
                         placeholder={t.accountName}
-                        className="h-8 flex-1 rounded-md border-border/30 bg-card text-[11px] focus:border-primary/60 focus-visible:ring-primary/40"
+                        className="h-7 flex-1 text-xs"
                       />
                       {isDefault ? (
-                        <span className="flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-primary">
-                          <Check className="size-2.5" />
+                        <span className="inline-flex shrink-0 items-center gap-1 px-1.5 text-xs font-medium text-primary">
+                          <Check className="size-3" />
                           {t.defaultAccount}
                         </span>
                       ) : (
@@ -272,18 +256,19 @@ export function SupplierDialog({
                         </Button>
                       )}
                       <Button
-                        size="icon-sm"
+                        size="icon-xs"
                         variant="ghost"
                         disabled={saving || keys.length <= 1}
                         onClick={() => removeKey(index)}
-                        className="text-red-500 hover:bg-red-500/10 hover:text-red-600"
+                        className="text-status-danger hover:bg-status-danger-bg hover:text-status-danger"
                         title={t.delete}
+                        aria-label={t.delete}
                       >
                         <Trash2 className="size-3" />
                       </Button>
                     </div>
 
-                    <div className="mt-1.5 flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5">
                       <div className="relative flex-1">
                         <Input
                           type={key.revealed ? "text" : "password"}
@@ -294,7 +279,7 @@ export function SupplierDialog({
                           placeholder={
                             key.masked ? `${key.masked}（${t.keepKeyHint}）` : "sk-..."
                           }
-                          className="h-8 w-full rounded-md border-border/30 bg-card pr-8 font-mono text-[10px] focus:border-primary/60 focus-visible:ring-primary/40"
+                          className="h-7 pr-8 font-mono text-xs"
                         />
                         <Button
                           type="button"
@@ -304,7 +289,7 @@ export function SupplierDialog({
                           onClick={() => toggleReveal(index)}
                           aria-label={key.revealed ? t.hideKey : t.showKey}
                           title={key.revealed ? t.hideKey : t.showKey}
-                          className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                          className="absolute top-1/2 right-0.5 -translate-y-1/2"
                         >
                           {key.revealed ? (
                             <EyeOff className="size-3" />
@@ -319,7 +304,7 @@ export function SupplierDialog({
                           updateKey(index, { remark: event.target.value })
                         }
                         placeholder={t.remark}
-                        className="h-8 w-32 rounded-md border-border/30 bg-card text-[10px] focus:border-primary/60 focus-visible:ring-primary/40"
+                        className="h-7 w-32 text-xs"
                       />
                     </div>
                   </div>
@@ -328,29 +313,23 @@ export function SupplierDialog({
             </div>
           </div>
 
-          <div className="space-y-2">
-            <Label className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground/80">
-              {t.protocols}
-            </Label>
-            <p className="rounded-md border border-border/40 bg-muted/10 px-3 py-2 text-[10px] leading-normal text-muted-foreground/70">
-              {t.protocolAutoProbe}
-            </p>
-          </div>
+          <p className="border-t border-border pt-3 text-xs leading-relaxed text-subtle-foreground">
+            {t.protocolAutoProbe}
+          </p>
 
+          {error ? (
+            <p className="rounded-md bg-status-danger-bg px-3 py-2 text-xs text-status-danger">
+              {error}
+            </p>
+          ) : null}
         </div>
 
-        {error ? (
-          <p className="mt-3 shrink-0 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-600 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-400">
-            {error}
-          </p>
-        ) : null}
-
-        <DialogFooter className="mt-4 shrink-0 gap-2 border-t border-border/30 pt-4">
+        <DialogFooter>
           <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
             {t.cancel}
           </Button>
           <Button size="sm" onClick={() => void submit()} disabled={saving}>
-            {saving ? <Loader2 className="size-3 animate-spin" /> : null}
+            {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
             {saving ? t.saving : t.save}
           </Button>
         </DialogFooter>

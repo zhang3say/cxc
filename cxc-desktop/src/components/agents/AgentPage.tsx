@@ -25,6 +25,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import {
   Tooltip,
   TooltipContent,
@@ -120,15 +122,15 @@ function readOrder(): string[] {
   }
 }
 
-function stateDotClass(
+function statusToneOf(
   state?: DetectedAgent["managed_state"],
   connected?: boolean,
   installed?: boolean,
-) {
-  if (!installed) return "bg-muted-foreground/30";
-  if (state === "drifted") return "bg-amber-500";
-  if (connected || state === "active") return "bg-emerald-500";
-  return "bg-muted-foreground/40";
+): StatusTone {
+  if (!installed) return "idle";
+  if (state === "drifted") return "warn";
+  if (connected || state === "active") return "ok";
+  return "idle";
 }
 
 function sourceLabel(detection: DetectedAgent | undefined, t: Messages): string {
@@ -549,10 +551,7 @@ export function AgentPage({
     setPreviewState((current) => ({ ...current, open: false }));
   };
 
-  const copyText = async (
-    text: string,
-    setter: (value: boolean) => void,
-  ) => {
+  const copyText = async (text: string, setter: (value: boolean) => void) => {
     if (!text || !navigator.clipboard) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -565,14 +564,21 @@ export function AgentPage({
 
   if (navigation.length === 0 && undetected.length === 0) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 py-20 text-center">
-        <p className="text-sm font-medium text-muted-foreground">{t.noInstalledAgents}</p>
-        <p className="text-xs text-muted-foreground/70">{t.noInstalledAgentsHint}</p>
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-card py-20 text-center">
+        <p className="text-[13px] font-medium text-muted-foreground">
+          {t.noInstalledAgents}
+        </p>
+        <p className="text-xs text-subtle-foreground">{t.noInstalledAgentsHint}</p>
       </div>
     );
   }
 
   const isDrifted = detection?.managed_state === "drifted";
+  const activeTone: StatusTone = isDrifted
+    ? "warn"
+    : connected
+      ? "ok"
+      : "idle";
   const compactVersion = detection?.version
     ? detection.version.replace(/\s*[([].*$/, "").trim()
     : "";
@@ -590,21 +596,21 @@ export function AgentPage({
       <TooltipProvider delayDuration={200}>
         <nav
           aria-label={t.sectionAgents}
-          className={`flex shrink-0 flex-col border-b border-border bg-card transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none md:h-full md:border-b-0 md:border-r ${
-            collapsed ? "md:w-[60px]" : "md:w-60"
+          className={`flex shrink-0 flex-col border-b border-border bg-background transition-[width] duration-200 ease-[var(--ease-out)] motion-reduce:transition-none md:h-full md:border-b-0 md:border-r ${
+            collapsed ? "md:w-[58px]" : "md:w-[248px]"
           }`}
         >
           <div
-            className={`flex shrink-0 items-center px-3 pt-3 pb-1.5 ${
+            className={`flex shrink-0 items-center px-3 pt-3 pb-2 ${
               collapsed ? "md:justify-center md:px-2" : "justify-between"
             }`}
           >
             <span
-              className={`text-xs font-semibold text-muted-foreground ${
+              className={`truncate text-xs font-medium text-muted-foreground ${
                 collapsed ? "md:hidden" : ""
               }`}
             >
-              {t.sectionAgents}
+              {t.detectedAgentsHeader(navigation.length)}
             </span>
             <button
               type="button"
@@ -613,7 +619,7 @@ export function AgentPage({
               aria-expanded={!collapsed}
               aria-controls="agent-nav-items"
               title={collapsed ? t.expandAgents : t.collapseAgents}
-              className="hidden shrink-0 rounded-md p-1 text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 md:block"
+              className="hidden shrink-0 cursor-pointer rounded-md p-1 text-subtle-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 md:block"
             >
               {collapsed ? (
                 <PanelLeftOpen className="size-3.5" />
@@ -636,7 +642,7 @@ export function AgentPage({
                     : item.connected
                       ? (item.defaultAlias ?? t.statusActive)
                       : t.statusDisconnected;
-                const dotColor = stateDotClass(
+                const tone = statusToneOf(
                   item.detection?.managed_state,
                   item.connected,
                   item.detection?.installed,
@@ -667,10 +673,8 @@ export function AgentPage({
                         aria-label={`${itemName}, ${t.bindings} ${item.count}`}
                         aria-current={selected ? "true" : undefined}
                         aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                        className={`group relative flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
-                          collapsed
-                            ? "md:flex-col md:justify-center md:gap-1 md:px-1"
-                            : ""
+                        className={`group relative flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
+                          collapsed ? "md:justify-center md:px-1" : ""
                         } ${draggingKey === item.key ? "cursor-grabbing opacity-40" : ""} ${
                           dropTarget?.key === item.key
                             ? dropTarget.after
@@ -679,58 +683,62 @@ export function AgentPage({
                             : ""
                         } ${
                           selected
-                            ? "bg-primary/[0.09] text-foreground"
-                            : "text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                            ? "bg-primary/[0.08] text-foreground"
+                            : "text-muted-foreground hover:bg-accent hover:text-foreground"
                         }`}
                       >
                         {selected ? (
                           <span
                             aria-hidden="true"
-                            className={`absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-primary ${
+                            className={`absolute top-2 bottom-2 left-0 w-[2.5px] rounded-full bg-primary ${
                               collapsed ? "md:hidden" : ""
                             }`}
                           />
                         ) : null}
+
                         <span className="relative shrink-0">
                           <AgentMark agent={item.kind} />
                           {collapsed ? (
-                            <span
-                              className={`absolute -right-0.5 -bottom-0.5 hidden size-2 rounded-full ring-2 ring-card md:block ${dotColor}`}
+                            <StatusDot
+                              tone={tone}
                               title={dotTitle}
+                              className="absolute -right-0.5 -bottom-0.5 hidden ring-2 ring-background md:block"
                             />
                           ) : null}
                         </span>
+
                         <span
                           className={`min-w-0 flex-1 leading-tight ${
                             collapsed ? "md:hidden" : ""
                           }`}
                         >
-                          <span className="flex items-center gap-1.5">
-                            <span className="truncate text-[13px] font-semibold text-foreground">
+                          <span className="flex items-center gap-1">
+                            <span className="truncate text-[13px] font-medium text-foreground">
                               {AGENT_LABELS[item.kind]}
                             </span>
                             {item.info.host ? null : (
-                              <span className="shrink-0 rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
-                                {ENV_SHORT(item.info.label)}
+                              <span className="shrink-0 text-xs text-subtle-foreground">
+                                · {ENV_SHORT(item.info.label)}
                               </span>
                             )}
                           </span>
                           <span
-                            className={`mt-0.5 block truncate font-mono text-[11px] ${
+                            className={`mt-0.5 block truncate font-mono text-xs ${
                               item.detection?.managed_state === "drifted"
-                                ? "font-semibold text-amber-600 dark:text-amber-400"
-                                : "text-muted-foreground"
+                                ? "font-medium text-status-warn"
+                                : "text-subtle-foreground"
                             }`}
                           >
                             {subtitle}
                           </span>
                         </span>
-                        <span
-                          className={`size-2 shrink-0 rounded-full ${dotColor} ${
-                            collapsed ? "md:hidden" : ""
-                          }`}
+
+                        <StatusDot
+                          tone={tone}
                           title={dotTitle}
+                          className={collapsed ? "md:hidden" : ""}
                         />
+
                         <span
                           onPointerDown={(event) => startPointerDrag(event, item.key)}
                           onPointerMove={movePointerDrag}
@@ -741,23 +749,22 @@ export function AgentPage({
                             event.preventDefault();
                             event.stopPropagation();
                           }}
-                          className={`shrink-0 cursor-grab touch-none select-none items-center rounded p-0.5 active:cursor-grabbing ${
-                            collapsed ? "hidden" : "hidden md:flex"
+                          className={`shrink-0 cursor-grab touch-none select-none items-center rounded active:cursor-grabbing ${
+                            collapsed
+                              ? "hidden"
+                              : draggingKey === item.key
+                                ? "hidden md:flex md:w-3.5"
+                                : "hidden overflow-hidden md:flex md:w-0 md:group-hover:w-3.5"
                           }`}
                           title={t.dragToReorder}
                         >
                           <GripVertical
-                            className={`size-3 text-muted-foreground/50 transition-opacity duration-150 group-hover:opacity-100 ${
-                              draggingKey === item.key ? "opacity-100" : "opacity-0"
+                            className={`size-3 text-subtle-foreground/70 ${
+                              draggingKey === item.key ? "opacity-100" : "opacity-0 group-hover:opacity-100"
                             }`}
                             aria-hidden="true"
                           />
                         </span>
-                        {collapsed && !item.info.host ? (
-                          <span className="hidden text-[10px] font-medium text-muted-foreground md:block">
-                            {ENV_SHORT(item.info.label)}
-                          </span>
-                        ) : null}
                       </button>
                     </TooltipTrigger>
                     {collapsed ? (
@@ -767,7 +774,7 @@ export function AgentPage({
                         className="hidden md:inline-flex"
                       >
                         <span className="font-semibold">{itemName}</span>
-                        <span className="text-background/70">
+                        <span className="opacity-75">
                           {t.bindings} {item.count}
                         </span>
                       </TooltipContent>
@@ -778,11 +785,11 @@ export function AgentPage({
             </div>
 
             {undetected.length > 0 && !collapsed ? (
-              <div className="mt-2.5 border-t border-border/70 pt-2.5">
+              <div className="mt-2.5 border-t border-border pt-2.5">
                 <button
                   type="button"
                   onClick={() => setShowUndetected((v) => !v)}
-                  className="flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] font-semibold text-muted-foreground transition-colors duration-150 hover:bg-muted/70 hover:text-foreground"
+                  className="flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1 text-xs font-medium text-subtle-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground"
                 >
                   <span>
                     {t.undetectedAgents} ({undetected.length})
@@ -802,19 +809,19 @@ export function AgentPage({
                           key={item.key}
                           type="button"
                           onClick={() => onSelect(item.kind, item.info.env)}
-                          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors duration-150 ${
+                          className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors duration-150 ${
                             selected
-                              ? "bg-muted font-semibold text-foreground"
-                              : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                              ? "bg-accent font-medium text-foreground"
+                              : "text-muted-foreground hover:bg-accent/70 hover:text-foreground"
                           }`}
                         >
-                          <span className="opacity-50">
+                          <span className="opacity-55">
                             <AgentMark agent={item.kind} />
                           </span>
                           <span className="min-w-0 flex-1 truncate">
                             {AGENT_LABELS[item.kind]}
                           </span>
-                          <span className="shrink-0 text-[10px] text-muted-foreground/80">
+                          <span className="shrink-0 text-xs text-subtle-foreground">
                             {ENV_SHORT(item.info.label)}
                           </span>
                         </button>
@@ -828,44 +835,33 @@ export function AgentPage({
         </nav>
       </TooltipProvider>
 
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="mx-auto w-full max-w-[960px] space-y-3 px-6 py-5">
-        <header className="border-b border-border pb-3.5">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
+        <header className="shrink-0 border-b border-border px-6 pt-4 pb-3.5">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <div className="flex min-w-0 items-center gap-2.5">
               <AgentMark agent={activeAgent} />
-              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                <h2 className="truncate text-base font-bold tracking-tight text-foreground">
-                  {selectedTitle}
-                </h2>
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${
-                    isDrifted
-                      ? "text-amber-700 dark:text-amber-300"
-                      : connected
-                        ? "text-emerald-700 dark:text-emerald-400"
-                        : "text-muted-foreground"
-                  }`}
-                >
-                  <span
-                    className={`size-1.5 rounded-full ${
-                      isDrifted
-                        ? "bg-amber-500"
-                        : connected
-                          ? "bg-emerald-500"
-                          : "bg-muted-foreground/45"
-                    }`}
-                  />
-                  {isDrifted
-                    ? t.statusDrifted
+              <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
+                {selectedTitle}
+              </h2>
+              <span
+                className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${
+                  isDrifted
+                    ? "text-status-warn"
                     : connected
-                      ? t.statusActive
-                      : t.statusDisconnected}
-                </span>
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                  {t.bindings} {expandedRoutes.length}
-                </span>
-              </div>
+                      ? "text-status-ok"
+                      : "text-subtle-foreground"
+                }`}
+              >
+                <StatusDot tone={activeTone} size="sm" />
+                {isDrifted
+                  ? t.statusDrifted
+                  : connected
+                    ? t.statusActive
+                    : t.statusDisconnected}
+              </span>
+              <span className="shrink-0 text-xs tabular-nums text-subtle-foreground">
+                · {expandedRoutes.length} {t.bindings}
+              </span>
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
@@ -878,7 +874,6 @@ export function AgentPage({
                       disabled={busy || saving || !hasEnabled}
                       onClick={() => void openPreview()}
                       aria-label={t.previewWrite}
-                      className="text-muted-foreground hover:text-foreground"
                     >
                       <Eye className="size-3.5" />
                     </Button>
@@ -896,7 +891,6 @@ export function AgentPage({
                           disabled={busy || saving || !hasEnabled}
                           onClick={() => void onRewrite()}
                           aria-label={t.rewrite}
-                          className="text-muted-foreground hover:text-foreground"
                         >
                           <RefreshCw className="size-3.5" />
                         </Button>
@@ -911,7 +905,7 @@ export function AgentPage({
                           disabled={busy || saving}
                           onClick={() => void onDisconnect()}
                           aria-label={t.disconnect}
-                          className="text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-400"
+                          className="text-status-warn hover:bg-status-warn-bg hover:text-status-warn"
                         >
                           <Unplug className="size-3.5" />
                         </Button>
@@ -925,7 +919,7 @@ export function AgentPage({
                     variant="outline"
                     disabled={busy || saving || !hasEnabled}
                     onClick={() => void onConnect()}
-                    className="mr-1 border-emerald-300/80 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-500/40 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
+                    className="mr-1 border-border-strong text-status-ok hover:bg-status-ok-bg hover:text-status-ok"
                     title={!hasEnabled ? t.noEnabledRoutesHint : undefined}
                   >
                     <Plug className="size-3.5" />
@@ -945,7 +939,7 @@ export function AgentPage({
                   })
                 }
                 disabled={busy || saving}
-                className="ml-1 gap-1.5 bg-primary text-primary-foreground hover:bg-primary/90"
+                className="ml-1"
               >
                 <Plus className="size-3.5" />
                 {t.newBinding}
@@ -953,89 +947,75 @@ export function AgentPage({
             </div>
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">
+          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             {compactVersion ? (
-              <span
-                className="shrink-0 font-mono text-[11px]"
-                title={versionMetaTitle}
-              >
+              <span className="shrink-0 font-mono" title={versionMetaTitle}>
                 {compactVersion}
               </span>
             ) : (
-              <span className="shrink-0 text-[11px]" title={versionMetaTitle}>
+              <span className="shrink-0" title={versionMetaTitle}>
                 {sourceLabel(detection, t)}
               </span>
             )}
 
             {displayPath ? (
               <>
-                <span className="text-border">·</span>
+                <span className="text-border-strong">·</span>
                 <button
                   type="button"
                   onClick={() => void copyText(displayPath, setCopiedPath)}
-                  className="inline-flex max-w-[260px] items-center gap-1 font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-                  title={`${t.copyPath}：${displayPath}`}
+                  className="inline-flex max-w-[260px] cursor-pointer items-center gap-1 font-mono text-muted-foreground transition-colors hover:text-foreground hover:underline"
+                  title={`${t.copyPath}: ${displayPath}`}
                 >
                   <span className="truncate">{displayPath}</span>
                   {copiedPath ? (
-                    <Check className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <Check className="size-3 shrink-0 text-status-ok" />
                   ) : (
-                    <Copy className="size-2.5 shrink-0 opacity-60" />
+                    <Copy className="size-3 shrink-0 text-subtle-foreground opacity-70" />
                   )}
                 </button>
               </>
             ) : null}
 
-            <span className="text-border">·</span>
+            <span className="text-border-strong">·</span>
             <button
               type="button"
               onClick={() => void copyText(localProxyUrl, setCopiedProxyUrl)}
-              className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-foreground/80 transition-colors hover:text-primary"
-              title={`${t.copyUrl}：${localProxyUrl}`}
+              className="inline-flex max-w-full cursor-pointer items-center gap-1 font-mono text-foreground transition-colors hover:text-primary hover:underline"
+              title={`${t.copyUrl}: ${localProxyUrl}`}
             >
               <span className="truncate">{compactProxyLabel}</span>
               {copiedProxyUrl ? (
-                <Check className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <Check className="size-3 shrink-0 text-status-ok" />
               ) : (
-                <Copy className="size-2.5 shrink-0 opacity-60" />
+                <Copy className="size-3 shrink-0 text-subtle-foreground opacity-70" />
               )}
             </button>
           </div>
 
           {isAntigravityShared ? (
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
-              <div className="min-w-0">
-                <span className="text-[11px] font-semibold text-foreground">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
+              <div className="min-w-0 text-xs">
+                <span className="font-medium text-foreground">
                   {t.antigravityWireLabel}
                 </span>
-                <span className="ml-2 text-[11px] text-muted-foreground">
+                <span className="ml-2 text-muted-foreground">
                   {t.antigravitySharedHint}
                 </span>
               </div>
-              <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-muted/60 p-0.5">
-                {(
-                  [
-                    { value: "chat_completions" as Protocol, label: t.antigravityWireOpenai },
-                    { value: "genai" as Protocol, label: t.antigravityWireGenai },
-                  ] as const
-                ).map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    disabled={busy || saving}
-                    onClick={() => void onSetWireProtocol(option.value)}
-                    className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                      sharedWireProtocol === option.value
-                        ? "bg-card text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl<Protocol>
+                value={sharedWireProtocol}
+                onChange={(next) => void onSetWireProtocol(next)}
+                size="sm"
+                disabled={busy || saving}
+                ariaLabel={t.antigravityWireLabel}
+                options={[
+                  { value: "chat_completions", label: t.antigravityWireOpenai },
+                  { value: "genai", label: t.antigravityWireGenai },
+                ]}
+              />
               {sharedEnabledCount > 32 ? (
-                <p className="w-full text-[11px] text-amber-700 dark:text-amber-300">
+                <p className="w-full text-xs text-status-warn">
                   {t.antigravityLimitWarn(sharedEnabledCount)}
                 </p>
               ) : null}
@@ -1043,12 +1023,12 @@ export function AgentPage({
           ) : null}
 
           {isDrifted && connected ? (
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300/80 bg-amber-50/80 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-status-warn-bg px-3 py-2 text-xs text-status-warn">
               <div className="flex min-w-0 items-center gap-2">
                 <AlertTriangle className="size-3.5 shrink-0" />
                 <span className="font-medium">{t.driftedBanner}</span>
                 {detection?.drift_reason ? (
-                  <span className="truncate font-mono text-[11px] opacity-85">
+                  <span className="truncate font-mono opacity-85">
                     ({detection.drift_reason})
                   </span>
                 ) : null}
@@ -1066,13 +1046,13 @@ export function AgentPage({
           ) : null}
 
           {detection?.warnings?.length ? (
-            <div className="mt-2 space-y-1">
+            <div className="mt-2.5 space-y-1">
               {detection.warnings.map((warning, index) => (
                 <div
                   key={`${index}-${warning}`}
-                  className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+                  className="flex items-start gap-1.5 text-xs text-status-warn"
                 >
-                  <AlertTriangle className="mt-0.5 size-3 shrink-0" />
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
                   <span>{warning}</span>
                 </div>
               ))}
@@ -1080,97 +1060,127 @@ export function AgentPage({
           ) : null}
         </header>
 
-        <div className="space-y-2">
-          {bindings.length === 0 && supplierBindings.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-card py-14 text-center">
-              <p className="text-sm text-muted-foreground">{t.noBindings}</p>
-              <Button
-                size="sm"
-                onClick={() =>
-                  setDialog({
-                    open: true,
-                    binding: null,
-                    supplierBinding: null,
-                    prefill: null,
-                  })
-                }
-              >
-                <Plus className="size-3.5" />
-                {t.newBinding}
-              </Button>
-            </div>
-          ) : visible.length === 0 && visibleSupplierBindings.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border bg-card py-12 text-center text-xs text-muted-foreground">
-              {t.emptySearch}
-            </div>
-          ) : (
-            <>
-              {visibleSupplierBindings.map((sb) => (
-                <SupplierBindingCard
-                  key={sb.id}
-                  binding={sb}
-                  supplier={config.suppliers.find(
-                    (item) => item.id === sb.supplier_id,
-                  )}
-                  expandedRoutes={expandedRoutes}
-                  singleBindings={bindings}
-                  defaultAliasValue={currentDefaultAlias}
-                  busy={busy || saving}
-                  t={t}
-                  onToggleEnabled={() => void onToggleSupplierBindingEnabled(sb)}
-                  onEdit={() =>
-                    setDialog({
-                      open: true,
-                      binding: null,
-                      supplierBinding: sb,
-                      prefill: null,
-                    })
-                  }
-                  onDelete={() => onDeleteSupplierBinding(sb)}
-                  onSetDefaultAlias={(alias) => void onSetDefaultAlias(alias)}
-                  onOverrideModel={(supplierId, model, protocol, keyId) =>
+        <div className="flex-1 overflow-y-auto overscroll-contain px-6 py-4">
+          <div className="w-full space-y-6">
+            {bindings.length === 0 && supplierBindings.length === 0 ? (
+              <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border py-14 text-center">
+                <p className="text-[13px] text-muted-foreground">{t.noBindings}</p>
+                <Button
+                  size="sm"
+                  onClick={() =>
                     setDialog({
                       open: true,
                       binding: null,
                       supplierBinding: null,
-                      prefill: {
-                        supplier_id: supplierId,
-                        model,
-                        protocol,
-                        key_id: keyId,
-                      },
-                    })
-                  }
-                />
-              ))}
-              {visible.map((binding) => (
-                <BindingRow
-                  key={binding.id}
-                  binding={binding}
-                  supplier={config.suppliers.find(
-                    (item) => item.id === binding.supplier_id,
-                  )}
-                  isDefault={binding.id === defaultId}
-                  busy={busy || saving}
-                  testing={testingId === binding.id}
-                  t={t}
-                  onSetDefault={() => void onSetDefault(binding)}
-                  onToggleEnabled={() => void onToggleEnabled(binding)}
-                  onEdit={() =>
-                    setDialog({
-                      open: true,
-                      binding,
-                      supplierBinding: null,
                       prefill: null,
                     })
                   }
-                  onDelete={() => void onDelete(binding)}
-                  onTest={() => void test(binding)}
-                />
-              ))}
-            </>
-          )}
-        </div>
+                >
+                  <Plus className="size-3.5" />
+                  {t.newBinding}
+                </Button>
+              </div>
+            ) : visible.length === 0 && visibleSupplierBindings.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-border py-12 text-center text-xs text-muted-foreground">
+                {t.emptySearch}
+              </div>
+            ) : (
+              <>
+                {visible.length > 0 ? (
+                  <section>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2 text-xs">
+                      <span className="font-medium text-muted-foreground">
+                        {t.sectionSingleRoutes}
+                      </span>
+                      <span className="text-subtle-foreground">
+                        {t.sectionSingleRoutesHint}
+                      </span>
+                    </div>
+                    <div>
+                      {visible.map((binding) => (
+                        <BindingRow
+                          key={binding.id}
+                          binding={binding}
+                          supplier={config.suppliers.find(
+                            (item) => item.id === binding.supplier_id,
+                          )}
+                          isDefault={binding.id === defaultId}
+                          busy={busy || saving}
+                          testing={testingId === binding.id}
+                          t={t}
+                          onSetDefault={() => void onSetDefault(binding)}
+                          onToggleEnabled={() => void onToggleEnabled(binding)}
+                          onEdit={() =>
+                            setDialog({
+                              open: true,
+                              binding,
+                              supplierBinding: null,
+                              prefill: null,
+                            })
+                          }
+                          onDelete={() => void onDelete(binding)}
+                          onTest={() => void test(binding)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ) : null}
+
+                {visibleSupplierBindings.length > 0 ? (
+                  <section>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2 text-xs">
+                      <span className="font-medium text-muted-foreground">
+                        {t.sectionRelayBindings}
+                      </span>
+                      <span className="text-subtle-foreground">
+                        {t.sectionRelayBindingsHint}
+                      </span>
+                    </div>
+                    <div>
+                      {visibleSupplierBindings.map((sb) => (
+                        <SupplierBindingCard
+                          key={sb.id}
+                          binding={sb}
+                          supplier={config.suppliers.find(
+                            (item) => item.id === sb.supplier_id,
+                          )}
+                          expandedRoutes={expandedRoutes}
+                          singleBindings={bindings}
+                          defaultAliasValue={currentDefaultAlias}
+                          busy={busy || saving}
+                          t={t}
+                          onToggleEnabled={() => void onToggleSupplierBindingEnabled(sb)}
+                          onEdit={() =>
+                            setDialog({
+                              open: true,
+                              binding: null,
+                              supplierBinding: sb,
+                              prefill: null,
+                            })
+                          }
+                          onDelete={() => onDeleteSupplierBinding(sb)}
+                          onSetDefaultAlias={(alias) => void onSetDefaultAlias(alias)}
+                          onOverrideModel={(supplierId, model, protocol, keyId) =>
+                            setDialog({
+                              open: true,
+                              binding: null,
+                              supplierBinding: null,
+                              prefill: {
+                                supplier_id: supplierId,
+                                model,
+                                protocol,
+                                key_id: keyId,
+                              },
+                            })
+                          }
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ) : null}
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1209,24 +1219,22 @@ export function AgentPage({
           if (!open) closePreview();
         }}
       >
-        <DialogContent className="flex max-h-[82vh] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-6 shadow-xl sm:max-w-xl">
-          <DialogHeader className="mb-4 shrink-0 border-b border-border pb-3">
-            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+        <DialogContent className="max-h-[82vh] sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
               <FileCode2 className="size-4 text-primary" />
               {t.previewWriteTitle}
             </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
-              {t.previewWriteDesc}
-            </DialogDescription>
+            <DialogDescription>{t.previewWriteDesc}</DialogDescription>
           </DialogHeader>
 
-          <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
             {previewState.loading ? (
               <p className="py-6 text-center text-xs text-muted-foreground">
                 {t.loading}
               </p>
             ) : previewState.error ? (
-              <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300">
+              <p className="rounded-lg bg-status-danger-bg px-3 py-2 text-xs text-status-danger">
                 {previewState.error}
               </p>
             ) : previewState.data ? (
@@ -1236,11 +1244,11 @@ export function AgentPage({
                     key={file.path}
                     className="overflow-hidden rounded-lg border border-border"
                   >
-                    <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-2">
-                      <span className="truncate font-mono text-[11px] font-medium text-foreground">
+                    <div className="flex items-center justify-between gap-2 border-b border-border bg-background px-3 py-2">
+                      <span className="truncate font-mono text-xs font-medium text-foreground">
                         {file.path}
                       </span>
-                      <span className="shrink-0 rounded bg-card px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                      <span className="shrink-0 text-xs text-subtle-foreground">
                         {file.exists ? t.fileExists : t.fileNew}
                       </span>
                     </div>
@@ -1248,7 +1256,7 @@ export function AgentPage({
                       {file.changes.map((change) => (
                         <div
                           key={change.key}
-                          className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-3 px-3 py-2 font-mono text-[11px]"
+                          className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-3 px-3 py-2 font-mono text-xs"
                         >
                           <span className="truncate text-muted-foreground">
                             {change.key}
@@ -1266,7 +1274,7 @@ export function AgentPage({
                     {previewState.data.notes.map((note, index) => (
                       <p
                         key={`${index}-${note}`}
-                        className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200"
+                        className="rounded-md bg-status-warn-bg px-3 py-2 text-xs text-status-warn"
                       >
                         {note}
                       </p>
@@ -1277,7 +1285,7 @@ export function AgentPage({
             ) : null}
           </div>
 
-          <DialogFooter className="mt-4 shrink-0 border-t border-border pt-3">
+          <DialogFooter>
             <Button size="sm" variant="outline" onClick={closePreview}>
               {t.close}
             </Button>

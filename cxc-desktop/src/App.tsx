@@ -87,7 +87,7 @@ export default function App() {
   const envInitialized = useRef(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [section, setSection] = useState<Section>("suppliers");
+  const [section, setSection] = useState<Section>("agents");
   const [agent, setAgent] = useState<AgentKind>("codex");
   const [env, setEnv] = useState<Env>("wsl");
   const [search, setSearch] = useState("");
@@ -784,7 +784,7 @@ export default function App() {
         <>
           <span className="block">{t.disconnectConfirmDesc(label)}</span>
           {isShared ? (
-            <span className="mt-2 block rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
+            <span className="mt-2 block rounded-md bg-status-warn-bg px-3 py-2 text-xs text-status-warn">
               {t.disconnectSharedWarn}
             </span>
           ) : null}
@@ -818,7 +818,7 @@ export default function App() {
       description: (
         <>
           <span className="block">{t.deleteBindingConfirm}</span>
-          <span className="mt-2 block rounded-md border border-border/40 bg-muted/20 px-2.5 py-2">
+          <span className="mt-2 block rounded-md border border-border bg-background px-3 py-2">
             <span className="block font-mono font-semibold text-foreground">
               {binding.alias || binding.model || "—"}
             </span>
@@ -829,7 +829,7 @@ export default function App() {
               {PROTOCOL_LABELS[binding.protocol]} · {t.accounts}: {account}
             </span>
           </span>
-          <span className="mt-2 block text-[10px] text-muted-foreground/80">
+          <span className="mt-2 block text-xs text-subtle-foreground">
             {t.deleteBindingHint}
           </span>
         </>
@@ -1014,8 +1014,7 @@ export default function App() {
     );
   };
   const content = renderContent();
-  const isFullBleedAgents =
-    section === "agents" && !loading && !loadError && config != null;
+  const isFullBleed = !loading && !loadError && config != null;
 
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground">
@@ -1024,8 +1023,6 @@ export default function App() {
         onSection={setSection}
         search={search}
         onSearch={setSearch}
-        onAdd={() => setSupplierDialog({ open: true, supplier: null })}
-        addLabel={t.addSupplier}
         onRedetect={() => void reload()}
         onSettings={() => openSettings("general")}
         onOpenProxySettings={() => openSettings("proxy")}
@@ -1035,11 +1032,11 @@ export default function App() {
         t={t}
       />
 
-      {isFullBleedAgents ? (
+      {isFullBleed ? (
         <main className="flex min-h-0 flex-1 overflow-hidden">{content}</main>
       ) : (
         <main className="flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-[1200px] px-5 py-5">{content}</div>
+          <div className="mx-auto w-full max-w-[1200px] px-5 py-6">{content}</div>
         </main>
       )}
 
@@ -1091,63 +1088,55 @@ export default function App() {
       />
 
       <Dialog open={confirm != null} onOpenChange={(open) => !open && setConfirm(null)}>
-        <DialogContent className="gap-0 overflow-hidden rounded-2xl border-border bg-card p-6 shadow-2xl sm:max-w-md">
-          <div className="flex items-start gap-3.5">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-full border border-red-200 bg-red-50 text-red-600 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-400">
-              <AlertTriangle className="size-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <DialogHeader className="gap-1 pb-0">
-                <DialogTitle className="text-base font-bold tracking-tight text-foreground">
-                  {confirm?.title}
-                </DialogTitle>
-                <DialogDescription className="pt-1 text-xs leading-relaxed text-muted-foreground">
-                  {confirm?.description}
-                </DialogDescription>
-              </DialogHeader>
-            </div>
-          </div>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="size-4 shrink-0 text-status-danger" />
+              <span>{confirm?.title}</span>
+            </DialogTitle>
+            <DialogDescription className="pt-1 text-xs leading-relaxed text-muted-foreground">
+              {confirm?.description}
+            </DialogDescription>
+          </DialogHeader>
 
-          <DialogFooter className="mt-5 border-t border-border pt-4">
-            <div className="flex w-full justify-end gap-2">
-              {confirm?.blocked ? (
+          <DialogFooter>
+            {confirm?.blocked ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirm(null)}
+              >
+                {t.close}
+              </Button>
+            ) : (
+              <>
                 <Button
                   type="button"
                   variant="outline"
+                  size="sm"
                   onClick={() => setConfirm(null)}
-                  className="h-8 px-4 text-xs font-semibold"
                 >
-                  {t.close}
+                  {t.cancel}
                 </Button>
-              ) : (
-                <>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setConfirm(null)}
-                    className="h-8 px-4 text-xs font-semibold"
-                  >
-                    {t.cancel}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    onClick={() => {
-                      const action = confirm?.onConfirm;
-                      setConfirm(null);
-                      if (action) {
-                        void action().catch((error) =>
-                          showToast(errorText(error), "error"),
-                        );
-                      }
-                    }}
-                    className="h-8 bg-red-600 px-4 text-xs font-semibold text-white hover:bg-red-700"
-                  >
-                    {confirm?.confirmLabel}
-                  </Button>
-                </>
-              )}
-            </div>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => {
+                    const action = confirm?.onConfirm;
+                    setConfirm(null);
+                    if (action) {
+                      void action().catch((error) =>
+                        showToast(errorText(error), "error"),
+                      );
+                    }
+                  }}
+                >
+                  {confirm?.confirmLabel}
+                </Button>
+              </>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1156,12 +1145,12 @@ export default function App() {
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            className={`pointer-events-auto flex items-start gap-2 rounded-lg border bg-card px-3 py-2.5 text-xs shadow-lg ${
+            className={`pointer-events-auto flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs shadow-lg ${
               toast.kind === "error"
-                ? "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-950/90 dark:text-red-200"
+                ? "border-status-danger/30 bg-card text-status-danger"
                 : toast.kind === "success"
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-950/90 dark:text-emerald-200"
-                  : "border-border text-foreground"
+                  ? "border-status-ok/30 bg-card text-status-ok"
+                  : "border-border-strong bg-card text-foreground"
             }`}
           >
             {toast.kind === "error" ? (
@@ -1169,14 +1158,16 @@ export default function App() {
             ) : (
               <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" />
             )}
-            <span className="flex-1 leading-snug">{toast.message}</span>
+            <span className="flex-1 leading-snug text-foreground">{toast.message}</span>
             <button
+              type="button"
               onClick={() =>
                 setToasts((current) => current.filter((item) => item.id !== toast.id))
               }
-              className="text-muted-foreground/50 hover:text-foreground"
+              aria-label={t.close}
+              className="text-subtle-foreground transition-colors hover:text-foreground"
             >
-              <X className="size-3" />
+              <X className="size-3.5" />
             </button>
           </div>
         ))}

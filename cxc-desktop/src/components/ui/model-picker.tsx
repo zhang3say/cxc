@@ -53,7 +53,6 @@ export function ModelPicker({
   } | null>(null);
 
   const updateRect = useCallback(() => {
-    // 面板宽度对齐模型输入框本身，不含右侧刷新按钮。
     const node = inputRef.current;
     if (!node) return;
     const box = node.getBoundingClientRect();
@@ -117,7 +116,6 @@ export function ModelPicker({
   const truncated = filtered.length > MAX_RENDERED;
   const rendered = truncated ? filtered.slice(0, MAX_RENDERED) : filtered;
   const customValue = text.trim();
-  // 只在没有任何匹配时才提供自定义入口，避免有结果时多出一行干扰。
   const customOption =
     dirty &&
     customValue.length > 0 &&
@@ -144,7 +142,6 @@ export function ModelPicker({
     node?.scrollIntoView({ block: "nearest" });
   }, [highlight, open]);
 
-  // 刷新成功后，输入为空时自动填入第一项。
   useEffect(() => {
     const wasRefreshing = previousRefreshing.current;
     previousRefreshing.current = refreshing;
@@ -205,8 +202,6 @@ export function ModelPicker({
     }
   };
 
-  // 失焦只提交输入值；关闭由 Radix 的 outside 交互负责，
-  // 否则内容挂载时抢焦点会让下拉刚打开就收起。
   const handleBlur = () => {
     setDirty(false);
     const next = text.trim();
@@ -226,22 +221,21 @@ export function ModelPicker({
         top: rect.flip ? undefined : rect.top + 4,
         bottom: rect.flip ? window.innerHeight - rect.top + 4 : undefined,
         zIndex: 80,
-        // Radix Dialog 会把 body 设为 pointer-events: none，面板挂在 body 上需要显式恢复。
         pointerEvents: "auto",
       }}
-      className="overflow-hidden rounded-lg border border-border/60 bg-card shadow-xl"
+      className="overflow-hidden rounded-lg border border-border-strong bg-popover shadow-xl"
     >
-      <div className="flex items-center justify-between border-b border-border/40 bg-muted/20 px-2.5 py-1.5">
-        <span className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground/70">
+      <div className="flex items-center justify-between border-b border-border bg-background/60 px-2.5 py-1.5 text-xs text-subtle-foreground">
+        <span>
           {dirty && text.trim() ? `${t.matchingModels} ${filtered.length}` : t.allModels}
         </span>
-        <span className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground/60">
+        <span className="tabular-nums">
           {t.totalModels} {models.length}
         </span>
       </div>
 
       {refreshError ? (
-        <p className="border-b border-red-200 bg-red-50 px-2.5 py-1.5 text-[10px] text-red-600 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-400">
+        <p className="border-b border-status-danger/25 bg-status-danger-bg px-2.5 py-1.5 text-xs text-status-danger">
           {refreshError}
         </p>
       ) : null}
@@ -253,7 +247,7 @@ export function ModelPicker({
         onMouseDown={(event) => event.preventDefault()}
       >
         {optionCount === 0 ? (
-          <p className="px-2.5 py-3 text-center text-[10px] text-muted-foreground">
+          <p className="px-2.5 py-3 text-center text-xs text-muted-foreground">
             {models.length === 0 ? t.noModelsYet : t.emptySearch}
           </p>
         ) : (
@@ -265,18 +259,18 @@ export function ModelPicker({
                 data-index={index}
                 onMouseEnter={() => setHighlight(index)}
                 onClick={() => choose(index)}
-                className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors ${
-                  highlight === index ? "bg-primary/[0.07]" : "hover:bg-muted/30"
+                className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors duration-100 ${
+                  highlight === index ? "bg-accent" : "hover:bg-accent/70"
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-1.5">
                   {entry.model === value ? (
-                    <Check className="size-2.5 shrink-0 text-primary" />
+                    <Check className="size-3.5 shrink-0 text-primary" />
                   ) : (
-                    <span className="size-2.5 shrink-0" />
+                    <span className="size-3.5 shrink-0" />
                   )}
                   <span
-                    className="truncate font-mono text-[10.5px] text-foreground/85"
+                    className="truncate font-mono text-[13px] text-foreground"
                     title={entry.model}
                   >
                     {entry.model}
@@ -284,13 +278,13 @@ export function ModelPicker({
                 </span>
                 {entry.last_ok != null ? (
                   <span
-                    className={`shrink-0 font-mono text-[9px] font-bold ${
-                      entry.last_ok ? "text-sticker-green" : "text-red-500"
+                    className={`shrink-0 font-mono text-xs tabular-nums ${
+                      entry.last_ok ? "text-status-ok" : "text-status-danger"
                     }`}
                     title={entry.last_error}
                   >
                     {entry.last_ok
-                      ? `${t.success} · ${entry.latency_ms ?? 0} ms`
+                      ? `${entry.latency_ms ?? 0} ms`
                       : t.failed}
                   </span>
                 ) : null}
@@ -303,12 +297,12 @@ export function ModelPicker({
                 data-index={rendered.length}
                 onMouseEnter={() => setHighlight(rendered.length)}
                 onClick={() => choose(rendered.length)}
-                className={`flex w-full items-center gap-1.5 border-t border-border/40 px-2.5 py-1.5 text-left transition-colors ${
-                  highlight === rendered.length ? "bg-primary/[0.07]" : "hover:bg-muted/30"
+                className={`flex w-full items-center gap-1.5 border-t border-border px-2.5 py-1.5 text-left transition-colors duration-100 ${
+                  highlight === rendered.length ? "bg-accent" : "hover:bg-accent/70"
                 }`}
               >
-                <span className="size-2.5 shrink-0" />
-                <span className="truncate font-mono text-[10.5px] text-primary">
+                <span className="size-3.5 shrink-0" />
+                <span className="truncate font-mono text-xs text-primary">
                   {t.useCustomModel} “{customOption}”
                 </span>
               </button>
@@ -318,7 +312,7 @@ export function ModelPicker({
       </div>
 
       {truncated ? (
-        <p className="border-t border-border/40 bg-muted/20 px-2.5 py-1.5 text-[9px] text-muted-foreground/70">
+        <p className="border-t border-border bg-background/60 px-2.5 py-1.5 text-xs text-subtle-foreground">
           {t.truncatedModels}
         </p>
       ) : null}
@@ -344,17 +338,16 @@ export function ModelPicker({
               setDirty(false);
             }}
             onClick={() => {
-              // Esc 收起后输入框仍有焦点，再点一次要能重新展开。
               setOpen(true);
               setDirty(false);
             }}
             onBlur={handleBlur}
             onKeyDown={handleKeyDown}
-            className="h-9 rounded-md border-border/30 bg-muted/10 pr-8 font-mono text-xs focus:border-primary/60 focus:bg-background/80 focus-visible:ring-primary/40"
+            className="pr-8 font-mono text-xs"
           />
           <ChevronDown
             aria-hidden
-            className={`pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/50 transition-transform duration-150 ${
+            className={`pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-subtle-foreground transition-transform duration-150 ${
               open ? "rotate-180" : ""
             }`}
           />
@@ -366,8 +359,8 @@ export function ModelPicker({
           disabled={disabled || refreshing}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => void onRefresh()}
-          className="size-9 shrink-0 border-border/40"
           title={t.refreshModels}
+          aria-label={t.refreshModels}
         >
           {refreshing ? (
             <Loader2 className="size-3.5 animate-spin" />
@@ -378,7 +371,7 @@ export function ModelPicker({
       </div>
 
       {missingCurrent ? (
-        <p className="mt-1 text-[10px] text-amber-600 dark:text-amber-400">
+        <p className="mt-1 text-xs text-status-warn">
           {t.modelNotInList}
         </p>
       ) : null}

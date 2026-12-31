@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import type { Messages } from "@/lib/i18n";
 import type {
   AgentConfig,
@@ -33,20 +34,25 @@ interface SupplierBindingCardProps {
   onEdit: () => void;
   onDelete: () => void;
   onSetDefaultAlias: (alias: string) => void;
-  onOverrideModel: (supplierId: string, model: string, protocol: SupplierBinding["protocol"], keyId?: string) => void;
+  onOverrideModel: (
+    supplierId: string,
+    model: string,
+    protocol: SupplierBinding["protocol"],
+    keyId?: string,
+  ) => void;
 }
 
-function fallbackChips(binding: SupplierBinding, t: Messages): string[] {
-  const list: string[] = [];
-  if (binding.reasoning_effort) list.push(`${t.reasoning}: ${binding.reasoning_effort}`);
-  if (binding.plan_reasoning_effort) list.push(`plan: ${binding.plan_reasoning_effort}`);
-  if (binding.context_length) list.push(`${t.context}: ${binding.context_length}`);
-  if (binding.compact_ratio) list.push(`${t.compact}: ${binding.compact_ratio}%`);
-  if (binding.claude_behaves_as) list.push(`behavesAs: ${binding.claude_behaves_as}`);
-  if (binding.claude_lock_effort_env) list.push("env lock");
-  if (binding.claude_auth_mode === "api_key") list.push("x-api-key");
-  if (binding.grok_web_search) list.push(`web_search: ${binding.grok_web_search.mode}`);
-  return list;
+function fallbackParts(binding: SupplierBinding, t: Messages): string[] {
+  const parts: string[] = [];
+  if (binding.reasoning_effort) parts.push(`${t.reasoning} ${binding.reasoning_effort}`);
+  if (binding.plan_reasoning_effort) parts.push(`plan ${binding.plan_reasoning_effort}`);
+  if (binding.context_length) parts.push(`${t.context} ${binding.context_length}`);
+  if (binding.compact_ratio) parts.push(`${t.compact} ${binding.compact_ratio}%`);
+  if (binding.claude_behaves_as) parts.push(`behavesAs ${binding.claude_behaves_as}`);
+  if (binding.claude_lock_effort_env) parts.push("env lock");
+  if (binding.claude_auth_mode === "api_key") parts.push("x-api-key");
+  if (binding.grok_web_search) parts.push(`web_search ${binding.grok_web_search.mode}`);
+  return parts;
 }
 
 export function SupplierBindingCard({
@@ -118,80 +124,81 @@ export function SupplierBindingCard({
     try {
       await navigator.clipboard.writeText(alias);
       setCopiedAlias(alias);
-      window.setTimeout(() => setCopiedAlias((cur) => (cur === alias ? null : cur)), 1500);
+      window.setTimeout(
+        () => setCopiedAlias((cur) => (cur === alias ? null : cur)),
+        1500,
+      );
     } catch {
       // ignore clipboard errors
     }
   };
 
-  const chips = fallbackChips(binding, t);
+  const defaults = fallbackParts(binding, t);
   const containsDefault = ownRoutes.some((r) => r.alias === defaultAliasValue);
+
+  const summaryParts = [
+    PROTOCOL_LABELS[binding.protocol],
+    t.supplierExposedCount(ownRoutes.length),
+    ...(overriddenCount > 0 ? [t.supplierOverriddenCount(overriddenCount)] : []),
+    ...(!binding.enabled ? [t.routeDisabledBadge] : []),
+  ];
+
+  const subParts = [
+    ...(supplier?.base_url ? [supplier.base_url] : []),
+    accountName ? `${t.selectAccount}: ${accountName}` : t.followDefault,
+    ...defaults,
+  ];
 
   return (
     <div
-      className={`rounded-xl border transition-colors ${
-        !binding.enabled
-          ? "border-border/70 bg-muted/25 opacity-65"
-          : containsDefault
-            ? "border-primary/45 bg-primary/[0.04]"
-            : "border-border bg-card"
+      className={`relative border-b border-border px-1 py-3 transition-colors duration-150 ${
+        !binding.enabled ? "opacity-55" : ""
       }`}
     >
-      <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-3.5">
+      {containsDefault && binding.enabled ? (
+        <span
+          aria-hidden="true"
+          className="absolute top-2.5 bottom-2.5 left-0 w-[2.5px] rounded-full bg-primary"
+        />
+      ) : null}
+
+      <div className={`flex flex-wrap items-center justify-between gap-3 ${containsDefault && binding.enabled ? "pl-2" : ""}`}>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[13px] font-bold text-foreground">
-              <Server className="size-3.5 text-primary" />
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <Server className="size-3.5 shrink-0 text-primary" />
+            <span className="text-[13px] font-semibold text-foreground">
               {supplier?.name ?? t.unknownSupplier}
             </span>
-
-            <span className="rounded border border-border bg-muted/70 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-              {PROTOCOL_LABELS[binding.protocol]}
-            </span>
-
-            <span className="text-[11px] font-medium tabular-nums text-muted-foreground">
-              {t.supplierExposedCount(ownRoutes.length)}
-            </span>
-
-            {overriddenCount > 0 ? (
-              <span className="text-[11px] font-medium tabular-nums text-primary/85">
-                · {t.supplierOverriddenCount(overriddenCount)}
-              </span>
-            ) : null}
-
-            {!binding.enabled ? (
-              <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
-                {t.routeDisabledBadge}
-              </span>
-            ) : null}
-          </div>
-
-          <p className="mt-1 truncate text-xs text-muted-foreground">
-            {accountName ? `${t.selectAccount}: ${accountName}` : t.followDefault}
-            {supplier?.base_url ? ` · ${supplier.base_url}` : ""}
-          </p>
-
-          {chips.length ? (
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {chips.map((chip) => (
-                <span
-                  key={chip}
-                  className="rounded-md border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
-                >
-                  {chip}
+            <span className="text-xs text-muted-foreground">
+              {summaryParts.map((part, index) => (
+                <span key={`${index}-${part}`}>
+                  {" · "}
+                  <span
+                    className={
+                      part === t.supplierOverriddenCount(overriddenCount)
+                        ? "text-primary"
+                        : ""
+                    }
+                  >
+                    {part}
+                  </span>
                 </span>
               ))}
-            </div>
-          ) : null}
+            </span>
+          </div>
+
+          <p className="mt-1 truncate font-mono text-xs text-subtle-foreground">
+            {subParts.join(" · ")}
+          </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           <Button
             variant="ghost"
             size="sm"
             disabled={ownRoutes.length === 0}
             onClick={() => setExpanded((v) => !v)}
-            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            className="text-muted-foreground hover:text-foreground"
           >
             {expanded ? (
               <ChevronDown className="size-3.5" />
@@ -210,8 +217,8 @@ export function SupplierBindingCard({
             onClick={onToggleEnabled}
             className={
               binding.enabled
-                ? "text-emerald-600 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-400"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                ? "text-status-ok hover:bg-status-ok-bg hover:text-status-ok"
+                : "text-muted-foreground hover:text-foreground"
             }
             title={binding.enabled ? t.disableRoute : t.enableRoute}
             aria-label={binding.enabled ? t.disableRoute : t.enableRoute}
@@ -235,7 +242,7 @@ export function SupplierBindingCard({
             size="icon-sm"
             disabled={busy}
             onClick={onDelete}
-            className="text-red-600 hover:bg-red-500/10 hover:text-red-700 dark:text-red-400"
+            className="text-status-danger hover:bg-status-danger-bg hover:text-status-danger"
             title={t.delete}
             aria-label={t.delete}
           >
@@ -245,19 +252,19 @@ export function SupplierBindingCard({
       </div>
 
       {expanded && ownRoutes.length > 0 ? (
-        <div className="border-t border-border/70 px-4 py-2.5">
+        <div className="mt-2.5 ml-4 border-l border-border pl-3.5">
           {ownRoutes.length > 10 ? (
             <div className="mb-2">
-              <input
+              <Input
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
                 placeholder={t.searchExpandedPlaceholder}
-                className="h-7 w-full max-w-xs rounded-md border border-border bg-input px-2.5 text-xs outline-none placeholder:text-muted-foreground/65 focus:border-primary"
+                className="h-7 w-full max-w-xs text-xs"
               />
             </div>
           ) : null}
 
-          <div className="max-h-64 divide-y divide-border/50 overflow-y-auto pr-1">
+          <div className="max-h-64 space-y-0.5 overflow-y-auto pr-1">
             {previewRows.length === 0 ? (
               <p className="py-4 text-center text-xs text-muted-foreground">
                 {t.emptySearch}
@@ -266,41 +273,39 @@ export function SupplierBindingCard({
               previewRows.map((route) => {
                 const isDef = route.alias === defaultAliasValue;
                 const isCopied = copiedAlias === route.alias;
+                const routeMeta = [route.reasoning_effort, route.context_length]
+                  .filter(Boolean)
+                  .join(" · ");
                 return (
                   <div
                     key={route.alias}
-                    className="flex flex-wrap items-center justify-between gap-2 py-1.5"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1.5 transition-colors duration-100 hover:bg-accent/70"
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2">
                       <button
                         type="button"
                         onClick={() => void copyAlias(route.alias)}
                         title={t.copyAlias}
-                        className="inline-flex min-w-0 max-w-full items-center gap-1 rounded px-1 py-0.5 font-mono text-[11.5px] text-foreground transition-colors hover:bg-muted"
+                        className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 font-mono text-xs text-foreground hover:underline"
                       >
                         <span className="truncate">{route.alias}</span>
                         {isCopied ? (
-                          <Check className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          <Check className="size-3 shrink-0 text-status-ok" />
                         ) : (
-                          <Copy className="size-2.5 shrink-0 opacity-45" />
+                          <Copy className="size-3 shrink-0 text-subtle-foreground opacity-55" />
                         )}
                       </button>
-                      {route.reasoning_effort ? (
-                        <span className="shrink-0 text-[10.5px] text-muted-foreground">
-                          {route.reasoning_effort}
-                        </span>
-                      ) : null}
-                      {route.context_length ? (
-                        <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
-                          {route.context_length}
+                      {routeMeta ? (
+                        <span className="shrink-0 text-xs text-subtle-foreground">
+                          {routeMeta}
                         </span>
                       ) : null}
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-0.5">
                       {isDef ? (
-                        <span className="inline-flex h-6 items-center gap-1 rounded border border-primary/25 bg-primary/10 px-2 text-[10.5px] font-semibold text-primary">
-                          <Star className="size-2.5 fill-current" />
+                        <span className="inline-flex h-6 items-center gap-1 px-2 text-xs font-medium text-primary">
+                          <Star className="size-3 fill-current" />
                           {t.defaultBadge}
                         </span>
                       ) : (
@@ -311,7 +316,6 @@ export function SupplierBindingCard({
                           onClick={() => onSetDefaultAlias(route.alias)}
                           className="text-muted-foreground hover:text-primary"
                         >
-                          <Star className="size-3" />
                           {t.setAsDefault}
                         </Button>
                       )}
