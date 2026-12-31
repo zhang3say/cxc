@@ -20,6 +20,9 @@ struct AppState {
     proxy: ProxyManager,
     wsl_bridge: WslBridgeManager,
     tray_status_item: std::sync::Mutex<Option<MenuItem<tauri::Wry>>>,
+    bulk_test_cancels: std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    >,
 }
 
 #[derive(Serialize, Clone)]
@@ -61,6 +64,18 @@ struct ModelTestResponse {
 struct BulkTestResponse {
     config: Config,
     outcomes: Vec<ModelTestOutcome>,
+    total: usize,
+    skipped: usize,
+    cancelled: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct BulkTestProgress {
+    supplier_id: String,
+    done: usize,
+    total: usize,
+    skipped: usize,
+    outcome: ModelTestOutcome,
 }
 
 #[derive(Serialize)]
@@ -644,6 +659,7 @@ async fn test_supplier_model(
 
 #[tauri::command]
 async fn test_supplier_models(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     id: String,
     key_id: Option<String>,
@@ -661,26 +677,127 @@ async fn test_supplier_models(
         };
         (supplier, key_id_resolved, api_key)
     };
-    let outcomes = connectivity::test_supplier_models(&supplier, &api_key, &state.http).await;
+
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        if let Ok(mut map) = state.bulk_test_cancels.lock() {
+            if let Some(prev) = map.insert(id.clone(), cancel.clone()) {
+                prev.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    let progress_app = app.clone();
+    let progress_supplier_id = id.clone();
+    let summary = connectivity::test_supplier_models_with_progress(
+        &supplier,
+        &api_key,
+        &state.http,
+        cancel.clone(),
+        move |done, total, skipped, outcome| {
+            let _ = progress_app.emit(
+                "supplier-test-progress",
+                &BulkTestProgress {
+                    supplier_id: progress_supplier_id.clone(),
+                    done,
+                    total,
+                    skipped,
+                    outcome: outcome.clone(),
+                },
+            );
+        },
+    )
+    .await;
+
+    if let Ok(mut map) = state.bulk_test_cancels.lock() {
+        let should_remove = map
+            .get(&id)
+            .map(|entry| std::sync::Arc::ptr_eq(entry, &cancel))
+            .unwrap_or(false);
+        if should_remove {
+            map.remove(&id);
+        }
+    }
 
     let _guard = state.config_lock.lock().await;
     let mut cfg = load_config()?;
-    for outcome in &outcomes {
-        let _ = supplier::record_model_test(
-            &mut cfg,
-            &id,
-            &outcome.model,
-            outcome.protocol,
-            Some(&key_id_resolved),
-            outcome.result.ok,
-            outcome.result.latency_ms,
-            outcome.result.error.clone(),
-        );
-    }
+    let _ =
+        supplier::record_model_outcomes(&mut cfg, &id, Some(&key_id_resolved), &summary.outcomes);
     save_config(&cfg)?;
+    let _ = app.emit("config-updated", &cfg);
+    Ok(BulkTestResponse {
+        config: cfg,
+        outcomes: summary.outcomes,
+        total: summary.total,
+        skipped: summary.skipped,
+        cancelled: summary.cancelled,
+    })
+}
+
+#[tauri::command]
+fn cancel_supplier_test(state: tauri::State<'_, AppState>, id: String) -> bool {
+    let flag = state
+        .bulk_test_cancels
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).cloned());
+    if let Some(cancel) = flag {
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        true
+    } else {
+        false
+    }
+}
+
+#[tauri::command]
+async fn test_supplier_model_all(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    model: String,
+    protocols: Vec<String>,
+    key_id: Option<String>,
+) -> Result<BulkTestResponse, String> {
+    let mut parsed_protocols = Vec::with_capacity(protocols.len());
+    for raw in protocols {
+        parsed_protocols.push(parse_protocol(&raw)?);
+    }
+
+    let (supplier, key_id_resolved, api_key) = {
+        let cfg = load_config()?;
+        let supplier = cfg
+            .supplier(&id)
+            .cloned()
+            .ok_or_else(|| format!("供应商不存在：{id}"))?;
+        let (key_id_resolved, api_key) = {
+            let key = supplier::effective_key(&supplier, key_id.as_deref())
+                .ok_or_else(|| format!("中转站没有可用账号：{id}"))?;
+            (key.id.clone(), key.api_key.clone())
+        };
+        (supplier, key_id_resolved, api_key)
+    };
+
+    let outcomes = connectivity::test_model_protocols(
+        &supplier,
+        &api_key,
+        &model,
+        &parsed_protocols,
+        &state.http,
+    )
+    .await;
+
+    let _guard = state.config_lock.lock().await;
+    let mut cfg = load_config()?;
+    let _ = supplier::record_model_outcomes(&mut cfg, &id, Some(&key_id_resolved), &outcomes);
+    save_config(&cfg)?;
+    let _ = app.emit("config-updated", &cfg);
+    let total = outcomes.len();
     Ok(BulkTestResponse {
         config: cfg,
         outcomes,
+        total,
+        skipped: 0,
+        cancelled: false,
     })
 }
 
@@ -1231,6 +1348,7 @@ pub fn run() {
             proxy: ProxyManager::new(),
             wsl_bridge: WslBridgeManager::new(),
             tray_status_item: std::sync::Mutex::new(None),
+            bulk_test_cancels: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -1346,7 +1464,9 @@ pub fn run() {
             probe_supplier,
             fetch_supplier_models,
             test_supplier_model,
+            test_supplier_model_all,
             test_supplier_models,
+            cancel_supplier_test,
             add_binding,
             edit_binding,
             delete_binding,

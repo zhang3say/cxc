@@ -879,35 +879,96 @@ export async function mockInvoke<T>(
       return { config: clone(config), result } as T;
     }
 
-    case "test_supplier_models": {
-      await delay(1000);
+    case "test_supplier_model_all": {
+      await delay(500);
       const supplier = supplierOf(config, payload.id as string);
+      const model = payload.model as string;
+      const protocols = (payload.protocols as Protocol[]) ?? [];
       const account = effectiveKey(supplier, payload.keyId as string | undefined);
       if (!account) throw new Error("中转站没有可用账号");
-      const outcomes: ModelTestOutcome[] = [];
-      for (const entry of supplier.models) {
-        const protocols = entry.protocols.length
-          ? entry.protocols
-          : supplier.protocols;
-        for (const protocol of protocols) {
-          const ok = !entry.model.toLowerCase().includes("bad");
-          const result = {
+      const outcomes: ModelTestOutcome[] = protocols.map((protocol) => {
+        const ok = !model.toLowerCase().includes("bad");
+        return {
+          model,
+          protocol,
+          result: {
             ok,
             latency_ms: Math.floor(Math.random() * 260) + 40,
             status: ok ? 200 : 429,
             error: ok ? undefined : "HTTP 429: rate limited",
-          };
-          entry.last_test = new Date().toISOString();
-          entry.latency_ms = result.latency_ms;
-          entry.last_ok = ok;
-          entry.last_error = result.error;
-          entry.tested_key_id = account.id;
-          outcomes.push({ model: entry.model, protocol, result });
+          },
+        };
+      });
+      let entry = supplier.models.find((item) => item.model === model);
+      if (!entry) {
+        entry = { model, protocols: [] };
+        supplier.models.push(entry);
+      }
+      const bestOk = outcomes.find((item) => item.result.ok);
+      const chosen = bestOk ?? outcomes[outcomes.length - 1];
+      if (chosen) {
+        entry.last_test = new Date().toISOString();
+        entry.latency_ms = chosen.result.latency_ms;
+        entry.last_ok = chosen.result.ok;
+        entry.last_error = chosen.result.ok ? undefined : chosen.result.error;
+        entry.tested_key_id = account.id;
+      }
+      for (const item of outcomes) {
+        if (item.result.ok && !entry.protocols.includes(item.protocol)) {
+          entry.protocols.push(item.protocol);
         }
       }
       save(config);
-      return { config: clone(config), outcomes } as T;
+      return {
+        config: clone(config),
+        outcomes,
+        total: outcomes.length,
+        skipped: 0,
+        cancelled: false,
+      } as T;
     }
+
+    case "test_supplier_models": {
+      await delay(800);
+      const supplier = supplierOf(config, payload.id as string);
+      const account = effectiveKey(supplier, payload.keyId as string | undefined);
+      if (!account) throw new Error("中转站没有可用账号");
+      const outcomes: ModelTestOutcome[] = [];
+      let skipped = 0;
+      for (const entry of supplier.models) {
+        if (/image|speech|tts|seedance|embedding/i.test(entry.model)) {
+          skipped += 1;
+          continue;
+        }
+        const protocol =
+          entry.protocols[0] ?? supplier.protocols[0] ?? "chat_completions";
+        const ok = !entry.model.toLowerCase().includes("bad");
+        const result = {
+          ok,
+          latency_ms: Math.floor(Math.random() * 260) + 40,
+          status: ok ? 200 : 429,
+          error: ok ? undefined : "HTTP 429: rate limited",
+        };
+        entry.last_test = new Date().toISOString();
+        entry.latency_ms = result.latency_ms;
+        entry.last_ok = ok;
+        entry.last_error = result.error;
+        entry.tested_key_id = account.id;
+        if (ok && !entry.protocols.includes(protocol)) entry.protocols.push(protocol);
+        outcomes.push({ model: entry.model, protocol, result });
+      }
+      save(config);
+      return {
+        config: clone(config),
+        outcomes,
+        total: outcomes.length,
+        skipped,
+        cancelled: false,
+      } as T;
+    }
+
+    case "cancel_supplier_test":
+      return false as T;
 
     case "add_binding": {
       const agent = agentKey(payload.agent as string);

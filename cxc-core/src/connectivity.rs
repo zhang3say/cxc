@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -9,6 +10,11 @@ use crate::protocol::{self, Protocol};
 use crate::supplier::Supplier;
 
 pub use crate::protocol::fetch_models;
+
+/// 单次模型连通性测试超时（缩短长尾拖慢）。
+pub const TEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// 批量模型测试默认并发度（按模型粒度）。
+pub const BULK_TEST_CONCURRENCY: usize = 16;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ModelTestResult {
@@ -25,6 +31,114 @@ pub struct ModelTestOutcome {
     pub result: ModelTestResult,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct BulkTestSummary {
+    pub outcomes: Vec<ModelTestOutcome>,
+    pub total: usize,
+    pub skipped: usize,
+    pub cancelled: bool,
+}
+
+/// 识别明显的非文本对话模型（生图 / 语音 / 视频 / 向量 / 审核），避免批量探测浪费请求与触发超时。
+pub fn is_non_chat_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "gpt-image",
+        "dall-e",
+        "imagen",
+        "flux",
+        "midjourney",
+        "seedream",
+        "stable-diffusion",
+        "image-01",
+        "speech-",
+        "tts",
+        "whisper",
+        "transcribe",
+        "audio-",
+        "sora",
+        "veo",
+        "seedance",
+        "hailuo",
+        "kling",
+        "vidu",
+        "video-",
+        "embedding",
+        "embed-",
+        "bge-",
+        "rerank",
+        "moderation",
+    ];
+    KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+/// 为模型生成按家族优化的协议探测顺序。
+/// 若模型已有已确认协议，直接返回去重副本；否则按模型名将最可能命中的协议排在最前。
+pub fn preferred_protocols_for_model(
+    model: &str,
+    entry_protocols: &[Protocol],
+    supplier_protocols: &[Protocol],
+) -> Vec<Protocol> {
+    if !entry_protocols.is_empty() {
+        return Protocol::normalize_all(entry_protocols.iter().copied());
+    }
+
+    let pool = if supplier_protocols.is_empty() {
+        Protocol::ALL.to_vec()
+    } else {
+        Protocol::normalize_all(supplier_protocols.iter().copied())
+    };
+
+    let lower = model.trim().to_ascii_lowercase();
+    let priority: &[Protocol] = if lower.contains("claude") {
+        &[
+            Protocol::Messages,
+            Protocol::ChatCompletions,
+            Protocol::Responses,
+            Protocol::Genai,
+        ]
+    } else if lower.contains("gemini") {
+        &[
+            Protocol::Genai,
+            Protocol::ChatCompletions,
+            Protocol::Responses,
+            Protocol::Messages,
+        ]
+    } else if lower.contains("gpt")
+        || lower.contains("codex")
+        || lower.contains("o1")
+        || lower.contains("o3")
+        || lower.contains("o4")
+    {
+        &[
+            Protocol::Responses,
+            Protocol::ChatCompletions,
+            Protocol::Messages,
+            Protocol::Genai,
+        ]
+    } else {
+        &[
+            Protocol::ChatCompletions,
+            Protocol::Responses,
+            Protocol::Messages,
+            Protocol::Genai,
+        ]
+    };
+
+    let mut ordered = Vec::with_capacity(pool.len());
+    for p in priority {
+        if pool.contains(p) && !ordered.contains(p) {
+            ordered.push(*p);
+        }
+    }
+    for p in pool {
+        if !ordered.contains(&p) {
+            ordered.push(p);
+        }
+    }
+    ordered
+}
+
 pub async fn test_model(
     supplier: &Supplier,
     api_key: &str,
@@ -36,7 +150,7 @@ pub async fn test_model(
     let url = protocol.endpoint_for_model(&supplier.base_url, model);
     let request = client
         .post(&url)
-        .timeout(Duration::from_secs(20))
+        .timeout(TEST_TIMEOUT)
         .json(&protocol.request_body(model, false));
     let request = protocol.apply_headers(request, api_key);
 
@@ -81,41 +195,26 @@ pub async fn test_model(
     }
 }
 
-/// 批量测试供应商模型。并发上限 4。
-pub async fn test_supplier_models(
+/// 对单个模型的多个协议真正并行执行连通性测试。
+pub async fn test_model_protocols(
     supplier: &Supplier,
     api_key: &str,
+    model: &str,
+    protocols: &[Protocol],
     client: &reqwest::Client,
 ) -> Vec<ModelTestOutcome> {
-    let mut tasks: Vec<(String, Protocol)> = Vec::new();
-    for entry in &supplier.models {
-        let protocols = if entry.protocols.is_empty() {
-            if supplier.protocols.is_empty() {
-                Protocol::ALL.to_vec()
-            } else {
-                supplier.protocols.clone()
-            }
-        } else {
-            entry.protocols.clone()
-        };
-        for protocol in protocols {
-            tasks.push((entry.model.clone(), protocol));
-        }
-    }
-
-    if tasks.is_empty() {
+    let normalized = Protocol::normalize_all(protocols.iter().copied());
+    if normalized.is_empty() {
         return Vec::new();
     }
 
-    let semaphore = Arc::new(Semaphore::new(4));
     let mut set = JoinSet::new();
-    for (model, protocol) in tasks {
-        let permit = semaphore.clone().acquire_owned().await.unwrap();
+    for protocol in normalized {
         let supplier = supplier.clone();
         let api_key = api_key.to_string();
+        let model = model.to_string();
         let client = client.clone();
         set.spawn(async move {
-            let _permit = permit;
             let result = test_model(&supplier, &api_key, &model, protocol, &client).await;
             ModelTestOutcome {
                 model,
@@ -126,17 +225,131 @@ pub async fn test_supplier_models(
     }
 
     let mut outcomes = Vec::new();
-    while let Some(result) = set.join_next().await {
-        if let Ok(outcome) = result {
+    while let Some(res) = set.join_next().await {
+        if let Ok(outcome) = res {
             outcomes.push(outcome);
         }
     }
+    outcomes.sort_by_key(|item| item.protocol);
+    outcomes
+}
+
+/// 批量并发测试供应商模型（并发度 16、单模型首协议命中短路、跳过非对话模型、支持取消与实时进度回调）。
+pub async fn test_supplier_models_with_progress<F>(
+    supplier: &Supplier,
+    api_key: &str,
+    client: &reqwest::Client,
+    cancel: Arc<AtomicBool>,
+    mut on_progress: F,
+) -> BulkTestSummary
+where
+    F: FnMut(usize, usize, usize, &ModelTestOutcome),
+{
+    let mut skipped = 0usize;
+    let mut tasks: Vec<(String, Vec<Protocol>)> = Vec::new();
+    for entry in &supplier.models {
+        if is_non_chat_model(&entry.model) {
+            skipped += 1;
+            continue;
+        }
+        let protocols =
+            preferred_protocols_for_model(&entry.model, &entry.protocols, &supplier.protocols);
+        if !protocols.is_empty() {
+            tasks.push((entry.model.clone(), protocols));
+        }
+    }
+
+    let total = tasks.len();
+    if total == 0 {
+        return BulkTestSummary {
+            outcomes: Vec::new(),
+            total: 0,
+            skipped,
+            cancelled: false,
+        };
+    }
+
+    let semaphore = Arc::new(Semaphore::new(BULK_TEST_CONCURRENCY));
+    let mut set = JoinSet::new();
+    for (model, protocols) in tasks {
+        let permit_sem = semaphore.clone();
+        let supplier = supplier.clone();
+        let api_key = api_key.to_string();
+        let client = client.clone();
+        let cancel_flag = cancel.clone();
+        set.spawn(async move {
+            let Ok(_permit) = permit_sem.acquire_owned().await else {
+                return None;
+            };
+            if cancel_flag.load(Ordering::Relaxed) {
+                return None;
+            }
+            let mut last_failure: Option<ModelTestOutcome> = None;
+            for protocol in protocols {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let result = test_model(&supplier, &api_key, &model, protocol, &client).await;
+                let ok = result.ok;
+                let outcome = ModelTestOutcome {
+                    model: model.clone(),
+                    protocol,
+                    result,
+                };
+                if ok {
+                    return Some(outcome);
+                }
+                last_failure = Some(outcome);
+            }
+            last_failure
+        });
+    }
+
+    let mut outcomes = Vec::new();
+    let mut done = 0usize;
+    let mut cancelled = false;
+    loop {
+        if !cancelled && cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            set.abort_all();
+        }
+        match set.join_next().await {
+            Some(Ok(Some(outcome))) => {
+                done += 1;
+                on_progress(done, total, skipped, &outcome);
+                outcomes.push(outcome);
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        cancelled = true;
+    }
+
     outcomes.sort_by(|left, right| {
         left.model
             .cmp(&right.model)
             .then(left.protocol.cmp(&right.protocol))
     });
-    outcomes
+    BulkTestSummary {
+        outcomes,
+        total,
+        skipped,
+        cancelled,
+    }
+}
+
+/// 批量测试供应商模型（无回调便捷包装）。
+pub async fn test_supplier_models(
+    supplier: &Supplier,
+    api_key: &str,
+    client: &reqwest::Client,
+) -> Vec<ModelTestOutcome> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    test_supplier_models_with_progress(supplier, api_key, client, cancel, |_, _, _, _| {})
+        .await
+        .outcomes
 }
 
 pub fn extract_text(protocol: Protocol, body: &str) -> Option<String> {
@@ -298,7 +511,7 @@ fn truncate(value: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::supplier::Supplier;
+    use crate::supplier::{Supplier, SupplierModel};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -366,6 +579,159 @@ mod tests {
         .await;
         assert!(!result.ok);
         assert!(result.error.unwrap().contains("鉴权"));
+    }
+
+    #[test]
+    fn non_chat_model_filter_skips_media_and_embedding_models() {
+        assert!(is_non_chat_model("gpt-image-2.6-flare"));
+        assert!(is_non_chat_model("speech-2.8-hd"));
+        assert!(is_non_chat_model("doubao-seedance-2-5-260628"));
+        assert!(is_non_chat_model("text-embedding-3-large"));
+        assert!(!is_non_chat_model("gpt-6.3-astra"));
+        assert!(!is_non_chat_model("claude-sonnet-4-5"));
+        assert!(!is_non_chat_model("gemini-4-neon"));
+    }
+
+    #[test]
+    fn preferred_protocols_orders_by_model_family() {
+        let all = &[
+            Protocol::ChatCompletions,
+            Protocol::Responses,
+            Protocol::Messages,
+            Protocol::Genai,
+        ];
+        assert_eq!(
+            preferred_protocols_for_model("claude-sonnet-4-5", &[], all)[0],
+            Protocol::Messages
+        );
+        assert_eq!(
+            preferred_protocols_for_model("gemini-4-neon", &[], all)[0],
+            Protocol::Genai
+        );
+        assert_eq!(
+            preferred_protocols_for_model("gpt-6.3-astra", &[], all)[0],
+            Protocol::Responses
+        );
+        assert_eq!(
+            preferred_protocols_for_model("deepseek-v4.1-flash", &[], all)[0],
+            Protocol::ChatCompletions
+        );
+    }
+
+    #[tokio::test]
+    async fn bulk_test_short_circuits_on_first_ok_and_skips_non_chat() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "output_text": "ok"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{ "message": { "content": "ok" } }]
+            })))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let mut supplier = test_supplier(server.uri());
+        supplier.protocols = vec![Protocol::ChatCompletions, Protocol::Responses];
+        supplier.models = vec![
+            SupplierModel {
+                model: "gpt-6.3-astra".to_string(),
+                ..SupplierModel::default()
+            },
+            SupplierModel {
+                model: "gpt-image-2.6-flare".to_string(),
+                ..SupplierModel::default()
+            },
+        ];
+
+        let mut progress_hits = 0usize;
+        let summary = test_supplier_models_with_progress(
+            &supplier,
+            "sk-test",
+            &reqwest::Client::new(),
+            Arc::new(AtomicBool::new(false)),
+            |done, total, skipped, outcome| {
+                progress_hits += 1;
+                assert_eq!(done, 1);
+                assert_eq!(total, 1);
+                assert_eq!(skipped, 1);
+                assert!(outcome.result.ok);
+                assert_eq!(outcome.protocol, Protocol::Responses);
+            },
+        )
+        .await;
+
+        assert_eq!(progress_hits, 1);
+        assert_eq!(summary.total, 1);
+        assert_eq!(summary.skipped, 1);
+        assert!(!summary.cancelled);
+        assert_eq!(summary.outcomes.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn bulk_test_respects_cancel_flag() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{ "message": { "content": "ok" } }]
+            })))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let mut supplier = test_supplier(server.uri());
+        supplier.models = vec![SupplierModel {
+            model: "deepseek-v4".to_string(),
+            ..SupplierModel::default()
+        }];
+        let cancel = Arc::new(AtomicBool::new(true));
+        let summary = test_supplier_models_with_progress(
+            &supplier,
+            "sk-test",
+            &reqwest::Client::new(),
+            cancel,
+            |_, _, _, _| {},
+        )
+        .await;
+        assert!(summary.cancelled);
+        assert!(summary.outcomes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_model_protocols_runs_all_requested_protocols() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{ "message": { "content": "ok" } }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("not found"))
+            .mount(&server)
+            .await;
+
+        let outcomes = test_model_protocols(
+            &test_supplier(server.uri()),
+            "sk-test",
+            "demo-model",
+            &[Protocol::ChatCompletions, Protocol::Responses],
+            &reqwest::Client::new(),
+        )
+        .await;
+        assert_eq!(outcomes.len(), 2);
+        assert!(outcomes[0].result.ok);
+        assert!(!outcomes[1].result.ok);
     }
 
     #[test]

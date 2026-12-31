@@ -480,6 +480,87 @@ pub fn record_model_test(
     Ok(())
 }
 
+/// 批量写回同一次测试产生的多个模型/协议结果。
+/// 同一模型下若任一协议成功，优先保留延迟最低的成功结果，避免同批失败协议覆盖成功状态。
+pub fn record_model_outcomes(
+    cfg: &mut Config,
+    supplier_id: &str,
+    key_id: Option<&str>,
+    outcomes: &[crate::connectivity::ModelTestOutcome],
+) -> Result<(), SupplierError> {
+    use std::collections::BTreeMap;
+
+    if outcomes.is_empty() {
+        return Ok(());
+    }
+    let supplier = cfg
+        .supplier_mut(supplier_id)
+        .ok_or_else(|| SupplierError::NotFound(supplier_id.to_string()))?;
+
+    let mut grouped: BTreeMap<&str, Vec<&crate::connectivity::ModelTestOutcome>> = BTreeMap::new();
+    for outcome in outcomes {
+        let model = outcome.model.trim();
+        if !model.is_empty() {
+            grouped.entry(model).or_default().push(outcome);
+        }
+    }
+
+    let now = Local::now();
+    let tested_key_id = key_id.map(str::to_string);
+
+    for (model, items) in grouped {
+        let ok_protocols: Vec<Protocol> = items
+            .iter()
+            .filter(|o| o.result.ok)
+            .map(|o| o.protocol)
+            .collect();
+        let best_ok = items
+            .iter()
+            .filter(|o| o.result.ok)
+            .min_by_key(|o| o.result.latency_ms);
+        let chosen = best_ok.or_else(|| items.last());
+        let Some(chosen) = chosen else {
+            continue;
+        };
+
+        if let Some(entry) = supplier.models.iter_mut().find(|e| e.model == model) {
+            entry.last_test = Some(now);
+            entry.latency_ms = Some(chosen.result.latency_ms);
+            entry.last_ok = Some(chosen.result.ok);
+            entry.last_error = if chosen.result.ok {
+                None
+            } else {
+                chosen.result.error.clone()
+            };
+            entry.tested_key_id = tested_key_id.clone();
+            if !ok_protocols.is_empty() {
+                entry.protocols = Protocol::normalize_all(
+                    entry
+                        .protocols
+                        .iter()
+                        .copied()
+                        .chain(ok_protocols.iter().copied()),
+                );
+            }
+        } else {
+            supplier.models.push(SupplierModel {
+                model: model.to_string(),
+                protocols: Protocol::normalize_all(ok_protocols),
+                last_test: Some(now),
+                latency_ms: Some(chosen.result.latency_ms),
+                last_ok: Some(chosen.result.ok),
+                last_error: if chosen.result.ok {
+                    None
+                } else {
+                    chosen.result.error.clone()
+                },
+                tested_key_id: tested_key_id.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 pub fn find_model<'a>(supplier: &'a Supplier, model: &str) -> Option<&'a SupplierModel> {
     supplier.models.iter().find(|entry| entry.model == model)
 }

@@ -23,6 +23,7 @@ import type {
   AgentConfig,
   AgentConfigInput,
   AgentKind,
+  BulkTestProgress,
   Config,
   ConfigActionResponse,
   DetectedAgent,
@@ -92,6 +93,9 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [busy, setBusy] = useState<Record<string, string>>({});
+  const [testProgress, setTestProgress] = useState<
+    Record<string, { done: number; total: number; skipped: number }>
+  >({});
   const [saving, setSaving] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
@@ -204,6 +208,7 @@ export default function App() {
     let active = true;
     let unlistenConfig: (() => void) | undefined;
     let unlistenProxy: (() => void) | undefined;
+    let unlistenProgress: (() => void) | undefined;
 
     void listen<Config>("config-updated", (event) => {
       if (!active) return;
@@ -227,10 +232,57 @@ export default function App() {
       else fn();
     });
 
+    void listen<BulkTestProgress>("supplier-test-progress", (event) => {
+      if (!active) return;
+      const payload = event.payload;
+      setTestProgress((current) => ({
+        ...current,
+        [payload.supplier_id]: {
+          done: payload.done,
+          total: payload.total,
+          skipped: payload.skipped,
+        },
+      }));
+      setConfig((current) => {
+        if (!current) return current;
+        const supplierIndex = current.suppliers.findIndex(
+          (item) => item.id === payload.supplier_id,
+        );
+        if (supplierIndex < 0) return current;
+        const supplier = current.suppliers[supplierIndex];
+        const modelIndex = supplier.models.findIndex(
+          (item) => item.model === payload.outcome.model,
+        );
+        if (modelIndex < 0) return current;
+        const existing = supplier.models[modelIndex];
+        const outcome = payload.outcome;
+        const nextProtocols = outcome.result.ok
+          ? Array.from(new Set([...existing.protocols, outcome.protocol]))
+          : existing.protocols;
+        const nextModel = {
+          ...existing,
+          protocols: nextProtocols,
+          last_ok: outcome.result.ok,
+          latency_ms: outcome.result.latency_ms,
+          last_error: outcome.result.ok ? undefined : outcome.result.error,
+          last_test: new Date().toISOString(),
+        };
+        const nextModels = [...supplier.models];
+        nextModels[modelIndex] = nextModel;
+        const nextSuppliers = [...current.suppliers];
+        nextSuppliers[supplierIndex] = { ...supplier, models: nextModels };
+        return { ...current, suppliers: nextSuppliers };
+      });
+    }).then((fn) => {
+      if (active) unlistenProgress = fn;
+      else fn();
+    });
+
     return () => {
       active = false;
       unlistenConfig?.();
       unlistenProxy?.();
+      unlistenProgress?.();
     };
   }, []);
 
@@ -371,11 +423,27 @@ export default function App() {
 
   const testAll = async (supplier: Supplier, keyId?: string) => {
     setBusy((current) => ({ ...current, [supplier.id]: "test" }));
+    setTestProgress((current) => ({
+      ...current,
+      [supplier.id]: { done: 0, total: supplier.models.length, skipped: 0 },
+    }));
     try {
       const result = await api.testSupplierModels(supplier.id, keyId);
       setConfig(result.config);
       const ok = result.outcomes.filter((outcome) => outcome.result.ok).length;
-      showToast(`${t.testDone}: ${ok}/${result.outcomes.length}`, "success");
+      const skippedText =
+        result.skipped > 0 ? `（${t.testSkippedNote(result.skipped)}）` : "";
+      if (result.cancelled) {
+        showToast(
+          `${t.testCancelled}: ${ok}/${result.outcomes.length}${skippedText}`,
+          "info",
+        );
+      } else {
+        showToast(
+          `${t.testDone}: ${ok}/${result.outcomes.length}${skippedText}`,
+          ok > 0 || result.outcomes.length === 0 ? "success" : "error",
+        );
+      }
     } catch (error) {
       showToast(errorText(error), "error");
     } finally {
@@ -384,7 +452,16 @@ export default function App() {
         delete next[supplier.id];
         return next;
       });
+      setTestProgress((current) => {
+        const next = { ...current };
+        delete next[supplier.id];
+        return next;
+      });
     }
+  };
+
+  const cancelTestAll = (supplierId: string) => {
+    void api.cancelSupplierTest(supplierId).catch(() => {});
   };
 
   const refreshModels = async (supplierId: string) => {
@@ -428,27 +505,22 @@ export default function App() {
   ) => {
     if (protocols.length === 0) return;
     try {
-      const results: { protocol: Protocol; ok: boolean; latency: number }[] = [];
-      let last: Config | null = null;
-      for (const protocol of protocols) {
-        const result = await api.testSupplierModel(supplier.id, model, protocol, keyId);
-        last = result.config;
-        results.push({
-          protocol,
-          ok: result.result.ok,
-          latency: result.result.latency_ms,
-        });
-      }
-      if (last) setConfig(last);
-      const detail = results
+      const res = await api.testSupplierModelAll(
+        supplier.id,
+        model,
+        protocols,
+        keyId,
+      );
+      setConfig(res.config);
+      const detail = res.outcomes
         .map(
           (item) =>
-            `${PROTOCOL_LABELS[item.protocol]} ${item.ok ? "✓" : "✗"} ${item.latency} ms`,
+            `${PROTOCOL_LABELS[item.protocol]} ${item.result.ok ? "✓" : "✗"} ${item.result.latency_ms} ms`,
         )
         .join(" · ");
       showToast(
         `${model} · ${detail}`,
-        results.some((item) => item.ok) ? "success" : "error",
+        res.outcomes.some((item) => item.result.ok) ? "success" : "error",
       );
     } catch (error) {
       showToast(errorText(error), "error");
@@ -768,12 +840,14 @@ export default function App() {
         search={search}
         t={t}
         busy={busy}
+        testProgress={testProgress}
         onAdd={() => setSupplierDialog({ open: true, supplier: null })}
         onEdit={(supplier) => setSupplierDialog({ open: true, supplier })}
         onDelete={deleteSupplier}
         onProbe={probeSupplier}
         onFetchModels={fetchModels}
         onTestAll={testAll}
+        onCancelTestAll={cancelTestAll}
         onTestModelAll={testModelAllProtocols}
       />
     );

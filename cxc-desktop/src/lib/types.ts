@@ -232,6 +232,22 @@ export interface ModelTestOutcome {
   result: ModelTestResult;
 }
 
+export interface BulkTestResponse {
+  config: Config;
+  outcomes: ModelTestOutcome[];
+  total: number;
+  skipped: number;
+  cancelled: boolean;
+}
+
+export interface BulkTestProgress {
+  supplier_id: string;
+  done: number;
+  total: number;
+  skipped: number;
+  outcome: ModelTestOutcome;
+}
+
 export interface MergeReport {
   suppliers_added: number;
   suppliers_updated: number;

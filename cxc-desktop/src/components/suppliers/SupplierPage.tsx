@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  Square,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -130,27 +131,43 @@ function initialView(): ViewMode {
   return stored === "cards" || stored === "list" ? stored : "list";
 }
 
+interface TestProgressState {
+  done: number;
+  total: number;
+  skipped: number;
+}
+
 interface SupplierActionsProps {
   action?: string;
+  progress?: TestProgressState;
   t: Messages;
   onProbe: () => void;
   onFetchModels: () => void;
   onTestAll: () => void;
+  onCancelTestAll: () => void;
   onEdit: () => void;
   onDelete: () => void;
 }
 
 function SupplierActions({
   action,
+  progress,
   t,
   onProbe,
   onFetchModels,
   onTestAll,
+  onCancelTestAll,
   onEdit,
   onDelete,
 }: SupplierActionsProps) {
+  const isTesting = action === "test";
   return (
     <div className="flex items-center gap-1">
+      {isTesting && progress ? (
+        <span className="mr-0.5 font-mono text-[10px] font-semibold tabular-nums text-primary">
+          {progress.done}/{progress.total}
+        </span>
+      ) : null}
       <Button
         variant="ghost"
         size="icon-sm"
@@ -177,19 +194,28 @@ function SupplierActions({
           <Download className="size-3" />
         )}
       </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        disabled={Boolean(action)}
-        onClick={onTestAll}
-        title={t.testAll}
-      >
-        {action === "test" ? (
-          <Loader2 className="size-3 animate-spin" />
-        ) : (
+      {isTesting ? (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={onCancelTestAll}
+          className="text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-400"
+          title={t.stopTest}
+          aria-label={t.stopTest}
+        >
+          <Square className="size-3 fill-current" />
+        </Button>
+      ) : (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          disabled={Boolean(action)}
+          onClick={onTestAll}
+          title={t.testAll}
+        >
           <Activity className="size-3" />
-        )}
-      </Button>
+        </Button>
+      )}
       <span className="mx-0.5 h-4 w-px bg-border/60" />
       <Button
         variant="ghost"
@@ -217,21 +243,25 @@ function SupplierActions({
 function SupplierCard({
   supplier,
   action,
+  progress,
   t,
   onOpen,
   onProbe,
   onFetchModels,
   onTestAll,
+  onCancelTestAll,
   onEdit,
   onDelete,
 }: {
   supplier: Supplier;
   action?: string;
+  progress?: TestProgressState;
   t: Messages;
   onOpen: () => void;
   onProbe: () => void;
   onFetchModels: () => void;
   onTestAll: () => void;
+  onCancelTestAll: () => void;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -284,10 +314,12 @@ function SupplierCard({
       >
         <SupplierActions
           action={action}
+          progress={progress}
           t={t}
           onProbe={onProbe}
           onFetchModels={onFetchModels}
           onTestAll={onTestAll}
+          onCancelTestAll={onCancelTestAll}
           onEdit={onEdit}
           onDelete={onDelete}
         />
@@ -299,21 +331,25 @@ function SupplierCard({
 function SupplierListRow({
   supplier,
   action,
+  progress,
   t,
   onOpen,
   onProbe,
   onFetchModels,
   onTestAll,
+  onCancelTestAll,
   onEdit,
   onDelete,
 }: {
   supplier: Supplier;
   action?: string;
+  progress?: TestProgressState;
   t: Messages;
   onOpen: () => void;
   onProbe: () => void;
   onFetchModels: () => void;
   onTestAll: () => void;
+  onCancelTestAll: () => void;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -360,10 +396,12 @@ function SupplierListRow({
         <div className="flex justify-end">
           <SupplierActions
             action={action}
+            progress={progress}
             t={t}
             onProbe={onProbe}
             onFetchModels={onFetchModels}
             onTestAll={onTestAll}
+            onCancelTestAll={onCancelTestAll}
             onEdit={onEdit}
             onDelete={onDelete}
           />
@@ -378,12 +416,14 @@ interface SupplierPageProps {
   search: string;
   t: Messages;
   busy: Record<string, string>;
+  testProgress: Record<string, TestProgressState>;
   onAdd: () => void;
   onEdit: (supplier: Supplier) => void;
   onDelete: (supplier: Supplier) => void;
   onProbe: (supplier: Supplier) => void;
   onFetchModels: (supplier: Supplier) => void;
   onTestAll: (supplier: Supplier, keyId?: string) => void;
+  onCancelTestAll: (supplierId: string) => void;
   onTestModelAll: (
     supplier: Supplier,
     model: string,
@@ -397,12 +437,14 @@ export function SupplierPage({
   search,
   t,
   busy,
+  testProgress,
   onAdd,
   onEdit,
   onDelete,
   onProbe,
   onFetchModels,
   onTestAll,
+  onCancelTestAll,
   onTestModelAll,
 }: SupplierPageProps) {
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -476,11 +518,13 @@ export function SupplierPage({
   const rowProps = (supplier: Supplier) => ({
     supplier,
     action: busy[supplier.id],
+    progress: testProgress[supplier.id],
     t,
     onOpen: () => setDetailId(supplier.id),
     onProbe: () => onProbe(supplier),
     onFetchModels: () => onFetchModels(supplier),
     onTestAll: () => onTestAll(supplier),
+    onCancelTestAll: () => onCancelTestAll(supplier.id),
     onEdit: () => onEdit(supplier),
     onDelete: () => onDelete(supplier),
   });
@@ -620,18 +664,33 @@ export function SupplierPage({
                         size="xs"
                       />
                     </div>
-                    <Button
-                      size="sm"
-                      disabled={Boolean(busy[detail.id])}
-                      onClick={() => onTestAll(detail, testAccount?.id)}
-                    >
-                      {busy[detail.id] === "test" ? (
-                        <Loader2 className="size-3 animate-spin" />
-                      ) : (
+                    {busy[detail.id] === "test" ? (
+                      <>
+                        {testProgress[detail.id] ? (
+                          <span className="font-mono text-[11px] font-semibold tabular-nums text-primary">
+                            {testProgress[detail.id].done}/{testProgress[detail.id].total}
+                          </span>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => onCancelTestAll(detail.id)}
+                          className="border-amber-300/80 text-amber-700 hover:bg-amber-50 dark:border-amber-500/40 dark:text-amber-300 dark:hover:bg-amber-500/15"
+                        >
+                          <Square className="size-3 fill-current" />
+                          {t.stopTest}
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        size="sm"
+                        disabled={Boolean(busy[detail.id])}
+                        onClick={() => onTestAll(detail, testAccount?.id)}
+                      >
                         <Activity className="size-3" />
-                      )}
-                      {t.testAll}
-                    </Button>
+                        {t.testAll}
+                      </Button>
+                    )}
                   </div>
                 </div>
               </div>

@@ -4,12 +4,12 @@ import type {
   AgentConfigInput,
   AgentKind,
   ApplyPreview,
+  BulkTestResponse,
   Config,
   ConfigActionResponse,
   DetectedAgent,
   Env,
   EnvInfo,
-  ModelTestOutcome,
   ModelTestResult,
   ProbeReport,
   Protocol,
@@ -67,11 +67,25 @@ export const api = {
       protocol,
       keyId,
     }),
+  testSupplierModelAll: (
+    id: string,
+    model: string,
+    protocols: Protocol[],
+    keyId?: string,
+  ) =>
+    call<BulkTestResponse>("test_supplier_model_all", {
+      id,
+      model,
+      protocols,
+      keyId,
+    }),
   testSupplierModels: (id: string, keyId?: string) =>
-    call<{ config: Config; outcomes: ModelTestOutcome[] }>("test_supplier_models", {
+    call<BulkTestResponse>("test_supplier_models", {
       id,
       keyId,
     }),
+  cancelSupplierTest: (id: string) =>
+    call<boolean>("cancel_supplier_test", { id }),
 
   addBinding: (
     agent: AgentKind,
